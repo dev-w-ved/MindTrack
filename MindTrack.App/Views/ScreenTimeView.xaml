@@ -1,0 +1,409 @@
+<UserControl x:Class="MindTrack.App.Views.ScreenTimeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:lvc="clr-namespace:LiveChartsCore.SkiaSharpView.WPF;assembly=LiveChartsCore.SkiaSharpView.WPF"
+             xmlns:conv="clr-namespace:MindTrack.App.Converters">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
+        <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+        <conv:NullToVisibilityConverter x:Key="NullToVis" Invert="True"/>
+        <conv:CategoryToBrushConverter x:Key="CategoryToBrush"/>
+
+        <Style x:Key="PresetButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="FontSize" Value="12.5"/>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="28,20,28,28">
+            <!-- Header & Export Actions -->
+            <Grid Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="Screen Time &amp; Analytics"
+                               FontFamily="{StaticResource DisplayFontFamily}"
+                               FontSize="24"
+                               FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding RangeTitle}"
+                               FontSize="13"
+                               Foreground="{DynamicResource SecondaryTextBrush}"
+                               Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="Export CSV" Command="{Binding ExportCsvCommand}" Margin="0,0,8,0"/>
+                    <Button Style="{StaticResource PrimaryButtonStyle}" Command="{Binding ExportPdfCommand}" Margin="0,0,8,0">
+                        <TextBlock Text="Export PDF" Foreground="#FFFFFF" FontWeight="SemiBold"/>
+                    </Button>
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Command="{Binding RefreshCommand}" ToolTip="Refresh analytics">
+                        <Path Data="{StaticResource IconRefresh}" Stroke="{DynamicResource PrimaryTextBrush}" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- Export confirmation banner -->
+            <Border Background="{DynamicResource SecondaryAccentSoftBrush}"
+                    CornerRadius="8"
+                    Padding="12,8"
+                    Margin="0,0,0,14"
+                    Visibility="{Binding ExportStatusMessage, Converter={StaticResource NotNullToVis}}">
+                <TextBlock Text="{Binding ExportStatusMessage}" FontSize="12.5"/>
+            </Border>
+
+            <!-- Date Range Filter Bar -->
+            <Grid Margin="0,0,0,16">
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="Today" Command="{Binding SelectPresetCommand}" CommandParameter="Today" Margin="0,0,6,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsTodayPreset}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Content="Last 7 Days" Command="{Binding SelectPresetCommand}" CommandParameter="7D" Margin="0,0,6,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Is7DaysPreset}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Content="Last 30 Days" Command="{Binding SelectPresetCommand}" CommandParameter="30D" Margin="0,0,6,0">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Is30DaysPreset}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Content="Custom Range" Command="{Binding SelectPresetCommand}" CommandParameter="Custom">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCustomPreset}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal"
+                            HorizontalAlignment="Right"
+                            Visibility="{Binding IsCustomRange, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="From" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,6,0"/>
+                    <DatePicker SelectedDate="{Binding FromDateTime, Mode=TwoWay}" Margin="0,0,10,0"/>
+                    <TextBlock Text="To" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,6,0"/>
+                    <DatePicker SelectedDate="{Binding ToDateTime, Mode=TwoWay}" Margin="0,0,8,0"/>
+                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="Apply" Command="{Binding ApplyCustomRangeCommand}"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Summary Strip -->
+            <UniformGrid Columns="4" Margin="0,0,0,16">
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16" Margin="0,0,10,0">
+                    <StackPanel>
+                        <TextBlock Text="ACTIVE SCREEN TIME" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text="{Binding ActiveTimeText}" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentBrush}" Margin="0,5,0,2"/>
+                        <TextBlock Text="{Binding DailyAverageText}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16" Margin="0,0,10,0">
+                    <StackPanel>
+                        <TextBlock Text="PRODUCTIVE VS UNPRODUCTIVE" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,5,0,2">
+                            <TextBlock Text="{Binding ProductiveTimeText}" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentBrush}"/>
+                            <TextBlock Text=" / " FontSize="18" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Bottom"/>
+                            <TextBlock Text="{Binding UnproductiveTimeText}" FontSize="18" FontWeight="Medium" Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Bottom"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding ProductiveRatioText}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16" Margin="0,0,10,0">
+                    <StackPanel>
+                        <TextBlock Text="IDLE &amp; ELAPSED" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text="{Binding IdleTimeText}" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" Margin="0,5,0,2"/>
+                        <TextBlock Text="{Binding ElapsedTimeText}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="SESSIONS &amp; FOCUS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text="{Binding SessionCountText}" FontSize="24" FontWeight="SemiBold" Margin="0,5,0,2"/>
+                        <TextBlock Text="{Binding FocusCountText}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- Charts Row: Trend + Category Breakdown -->
+            <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.35*"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="1*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Screen-Time Trend Chart -->
+                <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}" MinHeight="270">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="SCREEN-TIME TREND" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"/>
+
+                        <lvc:CartesianChart Grid.Row="1"
+                                            Height="210"
+                                            Series="{Binding TrendSeries}"
+                                            XAxes="{Binding TrendXAxes}"
+                                            YAxes="{Binding TrendYAxes}"
+                                            TooltipBackgroundPaint="{Binding TooltipBackgroundPaint}"
+                                            TooltipTextPaint="{Binding TooltipTextPaint}"/>
+
+                        <TextBlock Grid.Row="1"
+                                   Text="No active usage recorded in this date range."
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   Visibility="{Binding HasTrendData, Converter={StaticResource InvBoolToVis}}"/>
+                    </Grid>
+                </Border>
+
+                <!-- Category Breakdown Chart + Legend -->
+                <Border Grid.Column="2" Style="{StaticResource SurfaceCardStyle}" MinHeight="270">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="CATEGORY BREAKDOWN" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"/>
+
+                        <TextBlock Grid.Row="1"
+                                   Text="No categorized usage in this range."
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   Visibility="{Binding HasCategories, Converter={StaticResource InvBoolToVis}}"/>
+
+                        <Grid Grid.Row="1" Visibility="{Binding HasCategories, Converter={StaticResource BoolToVis}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1*"/>
+                                <ColumnDefinition Width="1*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <lvc:PieChart Grid.Column="0"
+                                          Height="195"
+                                          Series="{Binding CategorySeries}"
+                                          TooltipBackgroundPaint="{Binding TooltipBackgroundPaint}"
+                                          TooltipTextPaint="{Binding TooltipTextPaint}"/>
+
+                            <ItemsControl Grid.Column="1" ItemsSource="{Binding CategoryLegend}" VerticalAlignment="Center" Margin="8,0,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,0,0,7">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{Binding Category, Converter={StaticResource CategoryToBrush}}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Detailed Table Toggle: Applications in Range | Session Timeline -->
+            <Border Style="{StaticResource SurfaceCardStyle}" Padding="0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="18,14,18,10">
+                        <Button Content="Application Usage" Command="{Binding SwitchSubTabCommand}" CommandParameter="Apps" Margin="0,0,8,0">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowApplicationsTab}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button Content="Session Timeline (End Date)" Command="{Binding SwitchSubTabCommand}" CommandParameter="Timeline">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ShowTimelineTab}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Applications in Range -->
+                    <Grid Grid.Row="1" Visibility="{Binding ShowApplicationsTab, Converter={StaticResource BoolToVis}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="20,6,20,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*"/>
+                                <ColumnDefinition Width="1*"/>
+                                <ColumnDefinition Width="0.9*"/>
+                                <ColumnDefinition Width="0.8*"/>
+                                <ColumnDefinition Width="0.8*"/>
+                                <ColumnDefinition Width="0.9*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="APPLICATION" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="1" Text="CATEGORY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="2" Text="ACTIVE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="3" Text="SHARE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="4" Text="SESSIONS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="5" Text="LONGEST" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </Grid>
+
+                        <TextBlock Grid.Row="1"
+                                   Text="No application activity recorded in this period."
+                                   HorizontalAlignment="Center"
+                                   Margin="0,24,0,28"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   Visibility="{Binding HasApps, Converter={StaticResource InvBoolToVis}}"/>
+
+                        <ItemsControl Grid.Row="1" ItemsSource="{Binding RangeApplications}" Visibility="{Binding HasApps, Converter={StaticResource BoolToVis}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="20,10">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="2*"/>
+                                                <ColumnDefinition Width="1*"/>
+                                                <ColumnDefinition Width="0.9*"/>
+                                                <ColumnDefinition Width="0.8*"/>
+                                                <ColumnDefinition Width="0.8*"/>
+                                                <ColumnDefinition Width="0.9*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Width="26" Height="26" CornerRadius="6" Background="{DynamicResource CardElevatedBrush}" Margin="0,0,10,0">
+                                                    <Grid>
+                                                        <Image Source="{Binding Icon}" Width="18" Height="18" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
+                                                        <TextBlock Text="{Binding Initial}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                                    </Grid>
+                                                </Border>
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Ellipse Width="7" Height="7" Fill="{Binding Category, Converter={StaticResource CategoryToBrush}}" Margin="0,0,6,0"/>
+                                                <TextBlock Text="{Binding CategoryLabel}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" Text="{Binding ActiveText}" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding ShareText}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="4" Text="{Binding Sessions}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="5" Text="{Binding LongestText}" FontSize="12.5" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Grid>
+
+                    <!-- Session Timeline -->
+                    <Grid Grid.Row="1" Visibility="{Binding ShowTimelineTab, Converter={StaticResource BoolToVis}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="20,6,20,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="2*"/>
+                                <ColumnDefinition Width="1.4*"/>
+                                <ColumnDefinition Width="1*"/>
+                                <ColumnDefinition Width="1*"/>
+                                <ColumnDefinition Width="1*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="APPLICATION" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="1" Text="TIME WINDOW" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="2" Text="ACTIVE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="3" Text="IDLE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Grid.Column="4" Text="REASON" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </Grid>
+
+                        <TextBlock Grid.Row="1"
+                                   Text="No persisted sessions for the selected end date."
+                                   HorizontalAlignment="Center"
+                                   Margin="0,24,0,28"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   Visibility="{Binding HasSessions, Converter={StaticResource InvBoolToVis}}"/>
+
+                        <ItemsControl Grid.Row="1" ItemsSource="{Binding Sessions}" Visibility="{Binding HasSessions, Converter={StaticResource BoolToVis}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="20,9">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="2*"/>
+                                                <ColumnDefinition Width="1.4*"/>
+                                                <ColumnDefinition Width="1*"/>
+                                                <ColumnDefinition Width="1*"/>
+                                                <ColumnDefinition Width="1*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Width="24" Height="24" CornerRadius="6" Background="{DynamicResource CardElevatedBrush}" Margin="0,0,10,0">
+                                                    <Grid>
+                                                        <Image Source="{Binding Icon}" Width="16" Height="16" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
+                                                        <TextBlock Text="{Binding Initial}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                                    </Grid>
+                                                </Border>
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding TimeRangeText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding ActiveDurationText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding IdleDurationText}" FontSize="12" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="4" Text="{Binding EndReasonText}" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Grid>
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

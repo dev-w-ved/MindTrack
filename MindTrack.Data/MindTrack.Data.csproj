@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(MindTrackCoreTargetFramework)</TargetFramework>
+    <RootNamespace>MindTrack.Data</RootNamespace>
+    <AssemblyName>MindTrack.Data</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MindTrack.Core\MindTrack.Core.csproj" />
+  </ItemGroup>
+</Project>

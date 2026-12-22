@@ -1,0 +1,209 @@
+<UserControl x:Class="MindTrack.App.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:MindTrack.App.Converters">
+    <UserControl.Resources>
+        <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="28,20,28,28" MaxWidth="820" HorizontalAlignment="Left">
+            <TextBlock Text="Settings"
+                       FontFamily="{StaticResource DisplayFontFamily}"
+                       FontSize="24"
+                       FontWeight="SemiBold"/>
+            <TextBlock Text="Configure tracking preferences, local storage, and appearance."
+                       FontSize="13"
+                       Foreground="{DynamicResource SecondaryTextBrush}"
+                       Margin="0,4,0,18"/>
+
+            <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
+                    CornerRadius="8"
+                    Padding="12,9"
+                    Margin="0,0,0,16"
+                    Visibility="{Binding StatusMessage, Converter={StaticResource NotNullToVis}}">
+                <TextBlock Text="{Binding StatusMessage}"
+                           FontSize="12.5"
+                           Foreground="{DynamicResource PrimaryTextBrush}"/>
+            </Border>
+
+            <!-- General -->
+            <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="GENERAL" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,14"/>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Dark appearance" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Switch between MindTrack Dark (default) and Light mode" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding IsDarkTheme, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Start with Windows" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Launch MindTrack minimized to the system tray when you sign in" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding StartWithWindows, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="Minimize to system tray on close" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Keep background tracking running when the window is closed" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding MinimizeToTray, Mode=TwoWay}"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Tracking -->
+            <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="TRACKING &amp; GOALS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,14"/>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Enable application tracking" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Monitor foreground window changes and active usage locally" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding TrackingEnabled, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Enable website domain tracking" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Receive active website domain duration from the Chrome/Edge extension" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding WebsiteTrackingEnabled, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Inactivity idle threshold" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Pause active counting after no keyboard or mouse input" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <ComboBox Style="{StaticResource ModernComboBoxStyle}"
+                                  Width="210"
+                                  HorizontalAlignment="Right"
+                                  ItemsSource="{Binding IdleOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedItem="{Binding SelectedIdleOption, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="Daily screen-time goal" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="{Binding DailyGoalFormatted, StringFormat='Target active screen time: {0}'}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <Slider Width="210"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Minimum="60"
+                                Maximum="720"
+                                TickFrequency="30"
+                                IsSnapToTickEnabled="True"
+                                Value="{Binding DailyGoalMinutes, Mode=TwoWay}"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Notifications -->
+            <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="NOTIFICATIONS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,14"/>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Break reminders" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Notify when eye-care, movement, or long-session intervals are reached" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding ShowBreakReminders, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Usage limit alerts" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Show warnings at 75%, 90%, and 100% of daily app limits" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding ShowLimitAlerts, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="Focus mode notifications" FontSize="13.5" FontWeight="Medium"/>
+                            <TextBlock Text="Notify when focus sessions finish or distractions are blocked" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding ShowFocusNotifications, Mode=TwoWay}"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Privacy & Data -->
+            <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <TextBlock Text="PRIVACY &amp; LOCAL DATA" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,12"/>
+
+                    <TextBlock Text="All data stays on your device in SQLite. MindTrack never captures keystrokes, screenshots, passwords, or telemetry."
+                               FontSize="12.5"
+                               Foreground="{DynamicResource SecondaryTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
+                               Margin="0,0,0,14"/>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Local SQLite Database" FontSize="13" FontWeight="Medium"/>
+                            <TextBlock Text="{Binding DatabasePath}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding DatabaseSizeText}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="Data retention period" FontSize="13" FontWeight="Medium"/>
+                            <TextBlock Text="Automatically prune usage sessions older than the selected period" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <ComboBox Style="{StaticResource ModernComboBoxStyle}"
+                                  Width="210"
+                                  HorizontalAlignment="Right"
+                                  ItemsSource="{Binding RetentionOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedItem="{Binding SelectedRetentionOption, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <WrapPanel>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Back Up Database" Command="{Binding BackupNowCommand}" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Export Today (CSV)" Command="{Binding ExportCsvCommand}" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Open Data Folder" Command="{Binding OpenDataFolderCommand}" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Reset Settings" Command="{Binding ResetSettingsCommand}" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}"
+                                Content="{Binding DeleteHistoryLabel}"
+                                Foreground="{DynamicResource DangerBrush}"
+                                Command="{Binding DeleteHistoryCommand}"
+                                Margin="0,0,0,8"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- About -->
+            <Border Style="{StaticResource SurfaceCardStyle}">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="MindTrack Digital Wellbeing" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock Text="Privacy-first screen time &amp; digital habits manager for Windows 10 &amp; 11." FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding AppVersion}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <WrapPanel>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Privacy Policy" Command="{Binding OpenPrivacyCommand}" Margin="0,0,8,0"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="MIT License" Command="{Binding OpenLicenseCommand}" Margin="0,0,8,0"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Release Notes" Command="{Binding OpenChangelogCommand}"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>MindTrack Companion</title>
+  <style>
+    body {
+      margin: 0;
+      width: 300px;
+      padding: 16px;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #101114;
+      color: #F4F4F5;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .brand {
+      font-size: 15px;
+      font-weight: 600;
+      color: #F4F4F5;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #1C1F25;
+      color: #92949D;
+    }
+    .badge.ok {
+      background: rgba(84, 214, 181, 0.16);
+      color: #54D6B5;
+    }
+    .card {
+      background: #1C1F25;
+      border: 1px solid #282D38;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .label {
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #92949D;
+      margin-bottom: 4px;
+    }
+    .value {
+      font-size: 14px;
+      font-weight: 600;
+      word-break: break-all;
+    }
+    button {
+      width: 100%;
+      padding: 9px 12px;
+      border: 0;
+      border-radius: 8px;
+      background: #8B7CFF;
+      color: #FFFFFF;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.paused {
+      background: #22262F;
+      border: 1px solid #282D38;
+      color: #F4F4F5;
+    }
+    .footer {
+      margin-top: 10px;
+      font-size: 11px;
+      color: #92949D;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="brand">MindTrack</span>
+    <span id="statusBadge" class="badge">Checking...</span>
+  </div>
+
+  <div class="card">
+    <div class="label">Active Domain</div>
+    <div id="activeDomain" class="value">—</div>
+  </div>
+
+  <button id="toggleBtn">Enable Website Tracking</button>
+
+  <div class="footer">
+    Privacy-first: only active website domains and durations are sent locally to MindTrack. No URLs, page contents, or incognito tabs are recorded.
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(MindTrackCoreTargetFramework)</TargetFramework>
+    <RootNamespace>MindTrack.Core</RootNamespace>
+    <AssemblyName>MindTrack.Core</AssemblyName>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,80 @@
+using System.ComponentModel;
+using System.Windows;
+using MindTrack.App.Services;
+using MindTrack.App.ViewModels;
+using MindTrack.Core.Interfaces;
+
+namespace MindTrack.App;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _viewModel;
+    private readonly ThemeService _themeService;
+    private readonly EventHandler<Core.Models.AppThemeMode> _themeChangedHandler;
+
+    public MainWindow(
+        MainViewModel viewModel,
+        ThemeService themeService)
+    {
+        InitializeComponent();
+        _viewModel = viewModel;
+        _themeService = themeService;
+        DataContext = _viewModel;
+
+        _themeChangedHandler = (_, mode) => ThemeService.ApplyWindowChromeTheme(this, mode);
+        _themeService.ThemeChanged += _themeChangedHandler;
+
+        SourceInitialized += (_, _) =>
+        {
+            ThemeService.ApplyWindowChromeTheme(this, _themeService.CurrentTheme);
+        };
+
+        IsVisibleChanged += (_, _) =>
+        {
+            _viewModel.SetWindowActive(IsVisible && WindowState != WindowState.Minimized);
+        };
+
+        StateChanged += (_, _) =>
+        {
+            _viewModel.SetWindowActive(IsVisible && WindowState != WindowState.Minimized);
+        };
+
+        Closed += (_, _) =>
+        {
+            _themeService.ThemeChanged -= _themeChangedHandler;
+            _viewModel.Dispose();
+        };
+    }
+
+    public bool MinimizeToTrayOnClose => _viewModel.MinimizeToTrayEnabled;
+
+    public void ShowFromTray()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+        _viewModel.SetWindowActive(true);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+    }
+
+    private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void OnMaximizeRestoreClick(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState == WindowState.Maximized
+            ? WindowState.Normal
+            : WindowState.Maximized;
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+}

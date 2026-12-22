@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>$(MindTrackTargetFramework)</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>MindTrack.App</RootNamespace>
+    <AssemblyName>MindTrack</AssemblyName>
+    <ApplicationIcon>Assets\mindtrack.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="LiveChartsCore.SkiaSharpView.WPF" Version="2.0.0-rc4.5" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MindTrack.Core\MindTrack.Core.csproj" />
+    <ProjectReference Include="..\MindTrack.Data\MindTrack.Data.csproj" />
+    <ProjectReference Include="..\MindTrack.Tracking\MindTrack.Tracking.csproj" />
+    <ProjectReference Include="..\MindTrack.Intelligence\MindTrack.Intelligence.csproj" />
+    <ProjectReference Include="..\MindTrack.NativeHost\MindTrack.NativeHost.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Target Name="CopyNativeHostOutput" AfterTargets="Build">
+    <ItemGroup>
+      <_NativeHostFiles Include="..\MindTrack.NativeHost\bin\$(Configuration)\$(MindTrackTargetFramework)\MindTrack.NativeHost.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_NativeHostFiles)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <ItemGroup>
+    <Resource Include="Assets\mindtrack.ico" />
+    <None Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\PRIVACY.md" Link="PRIVACY.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

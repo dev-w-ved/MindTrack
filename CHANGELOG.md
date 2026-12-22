@@ -1,0 +1,30 @@
+# Changelog
+
+## v0.1.0 (2026-12-21)
+
+### Milestone 1 — Core Foundation & Live Tracking
+- Modular .NET WPF solution with SQLite WAL persistence and schema migrations.
+- Event-driven Win32 foreground tracking (`SetWinEventHook`), `GetLastInputInfo` idle detection, lock/unlock & suspend/resume handling, and clock-hour/midnight splitting.
+- Dark & Light theme system, 9-section collapsible sidebar, real-time Overview dashboard, LiveCharts2 hourly graph, and Win32 system tray integration.
+
+### Milestone 2 — Application Management & Analytics
+- 30-day application totals, daily averages, launch counts, sorting, search watermark, and 14-day per-app history chart.
+- Multi-day Screen Time & Analytics hub (`Today`, `7D`, `30D`, `Custom`) with trend & category charts plus dependency-free CSV and PDF report export.
+
+### Milestone 3 — Focus Mode, Usage Limits & Break Reminders
+- Focus Mode with presets (`15m–60m` & custom), circular progress ring, Win32 Strict Shield (`SW_MINIMIZE`) vs. Flexible soft-block reminders, post-focus break timer, and streaks.
+- Application daily limits with 75%/90%/100% alerts, `+15m Extra` daily grants, and automatic daily resets.
+- Active-time break reminders (Eye Care 20m, Movement 60m, Hydration 45m, Long Session 90m, and custom rules) with Windows notifications and Snooze/Complete/Dismiss actions.
+
+### Milestone 4 — Chrome & Edge Extension & Website Tracking
+- Manifest V3 extension (`MindTrack.BrowserExtension`) tracking active focused non-incognito domain time.
+- Secure Native Messaging host (`MindTrack.NativeHost.exe`) + per-user ACL Named Pipe bridge (`BrowserBridgeServer`).
+- Websites view, 1-click native bridge registration, website daily limits, and Strict Focus website blocking.
+
+### Milestone 5 — Intelligent Insights, Wellbeing Score & Routines
+- Transparent 0–100 Digital Wellbeing Score across 5 habit factors with 30-day trend chart.
+- Local predictive analytics (baseline-gated to 3+ historical days), smart behavioral insights, sleep/digital routine monitoring with bedtime reminders, and optional gamification milestones.
+
+### Milestone 6 — Release Packaging & Final Polish
+- Startup data retention pruning (`DataRetentionDays`) and Settings About documentation links.
+- Inno Setup installer script (`Installer/MindTrack.iss`), portable ZIP packager (`Installer/Build-Release.ps1`), MIT license, privacy policy, and contribution guide.

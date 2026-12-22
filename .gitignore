@@ -1,0 +1,37 @@
+# .NET / Visual Studio
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+publish/
+
+# SQLite local runtime files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Build & tool artifacts
+.dotnet_tmp/
+*.log
+*.nupkg
+*.snupkg
+
+# Installer outputs
+Installer/Output/
+*.exe
+!Installer/Assets/*.exe
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

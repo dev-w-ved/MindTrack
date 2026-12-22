@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <!-- Switch to net10.0-windows once .NET 10 SDK is installed -->
+    <MindTrackTargetFramework>net8.0-windows</MindTrackTargetFramework>
+    <MindTrackCoreTargetFramework>net8.0</MindTrackCoreTargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <Company>MindTrack</Company>
+    <Product>MindTrack</Product>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <InformationalVersion>0.1.0-milestone1</InformationalVersion>
+    <Copyright>Copyright (c) 2026 MindTrack Contributors</Copyright>
+  </PropertyGroup>
+</Project>

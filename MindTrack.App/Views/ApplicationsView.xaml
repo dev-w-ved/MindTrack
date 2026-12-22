@@ -1,0 +1,281 @@
+<UserControl x:Class="MindTrack.App.Views.ApplicationsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:lvc="clr-namespace:LiveChartsCore.SkiaSharpView.WPF;assembly=LiveChartsCore.SkiaSharpView.WPF"
+             xmlns:conv="clr-namespace:MindTrack.App.Converters">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
+        <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+        <conv:NullToVisibilityConverter x:Key="NullToVis" Invert="True"/>
+        <conv:CategoryToBrushConverter x:Key="CategoryToBrush"/>
+    </UserControl.Resources>
+
+    <Grid Margin="28,20,28,28">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" Margin="0,0,0,18">
+            <StackPanel>
+                <TextBlock Text="Applications"
+                           FontFamily="{StaticResource DisplayFontFamily}"
+                           FontSize="24"
+                           FontWeight="SemiBold"/>
+                <TextBlock Text="Manage tracked applications, inspect 30-day usage history, and organize categories."
+                           FontSize="13"
+                           Foreground="{DynamicResource SecondaryTextBrush}"
+                           Margin="0,4,0,0"/>
+            </StackPanel>
+
+            <Button Style="{StaticResource SecondaryButtonStyle}"
+                    Content="Refresh"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Command="{Binding RefreshCommand}"/>
+        </Grid>
+
+        <!-- Search, Category Filter & Sort -->
+        <Grid Grid.Row="1" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="170"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="140"/>
+            </Grid.ColumnDefinitions>
+
+            <TextBox Grid.Column="0"
+                     Style="{StaticResource ModernTextBoxStyle}"
+                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                     Tag="Search applications..."/>
+
+            <ComboBox Grid.Column="2"
+                      Style="{StaticResource ModernComboBoxStyle}"
+                      ItemsSource="{Binding CategoryFilters}"
+                      SelectedItem="{Binding SelectedCategoryFilter}"/>
+
+            <ComboBox Grid.Column="4"
+                      Style="{StaticResource ModernComboBoxStyle}"
+                      ItemsSource="{Binding SortOptions}"
+                      SelectedItem="{Binding SelectedSortOrder}"/>
+        </Grid>
+
+        <!-- List + Detail Split -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.5*"/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="1.15*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}" Padding="0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="18,14,18,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="0.85*"/>
+                            <ColumnDefinition Width="0.85*"/>
+                            <ColumnDefinition Width="0.7*"/>
+                            <ColumnDefinition Width="1.2*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="APPLICATION" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Grid.Column="1" Text="TODAY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Grid.Column="2" Text="7 DAYS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Grid.Column="3" Text="AVG" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Grid.Column="4" Text="CATEGORY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    </Grid>
+
+                    <TextBlock Grid.Row="1"
+                               Text="No applications match the current filter."
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               FontSize="13"
+                               Foreground="{DynamicResource MutedTextBrush}"
+                               Visibility="{Binding HasApps, Converter={StaticResource InvBoolToVis}}"/>
+
+                    <ListView Grid.Row="1"
+                              ItemsSource="{Binding FilteredApplications}"
+                              SelectedItem="{Binding SelectedApp}"
+                              Background="Transparent"
+                              BorderThickness="0"
+                              Visibility="{Binding HasApps, Converter={StaticResource BoolToVis}}"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="18,10"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListViewItem">
+                                            <Border x:Name="RowBg"
+                                                    Background="Transparent"
+                                                    BorderBrush="{DynamicResource SubtleDividerBrush}"
+                                                    BorderThickness="0,1,0,0"
+                                                    Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="RowBg" Property="Background" Value="{DynamicResource HoverBackgroundBrush}"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="RowBg" Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="2*"/>
+                                        <ColumnDefinition Width="0.85*"/>
+                                        <ColumnDefinition Width="0.85*"/>
+                                        <ColumnDefinition Width="0.7*"/>
+                                        <ColumnDefinition Width="1.2*"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Width="28" Height="28" CornerRadius="7" Background="{DynamicResource CardElevatedBrush}" Margin="0,0,10,0">
+                                            <Grid>
+                                                <Image Source="{Binding Icon}" Width="19" Height="19" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
+                                                <TextBlock Text="{Binding Initial}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                            </Grid>
+                                        </Border>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"/>
+                                            <TextBlock Text="{Binding ExecutableName}" FontSize="11" Foreground="{DynamicResource MutedTextBrush}"/>
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Column="1" Text="{Binding TodayText}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding WeekText}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding DailyAverageText}" FontSize="12" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
+
+                                    <ComboBox Grid.Column="4"
+                                              Style="{StaticResource ModernComboBoxStyle}"
+                                              ItemsSource="{Binding DataContext.AvailableCategories, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                              SelectedItem="{Binding Category, Mode=TwoWay}"
+                                              VerticalAlignment="Center"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+            </Border>
+
+            <!-- Selected Application Detail -->
+            <Border Grid.Column="2" Style="{StaticResource SurfaceCardStyle}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <Grid>
+                        <TextBlock Text="Select an application to inspect details."
+                                   FontSize="13"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding SelectedApp, Converter={StaticResource NullToVis}}"/>
+
+                        <StackPanel Visibility="{Binding SelectedApp, Converter={StaticResource NotNullToVis}}">
+                            <StackPanel DataContext="{Binding SelectedApp}">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                    <Border Width="42" Height="42" CornerRadius="10" Background="{DynamicResource CardElevatedBrush}" Margin="0,0,12,0">
+                                        <Grid>
+                                            <Image Source="{Binding Icon}" Width="26" Height="26" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
+                                            <TextBlock Text="{Binding Initial}" FontSize="17" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding DisplayName}" FontSize="17" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding ExecutableName}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <Border Height="1" Background="{DynamicResource SubtleDividerBrush}" Margin="0,0,0,14"/>
+
+                                <UniformGrid Columns="3" Margin="0,0,0,14">
+                                    <StackPanel Margin="0,0,8,12">
+                                        <TextBlock Text="TODAY" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        <TextBlock Text="{Binding TodayText}" FontSize="18" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="4,0,4,12">
+                                        <TextBlock Text="THIS WEEK" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        <TextBlock Text="{Binding WeekText}" FontSize="18" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="8,0,0,12">
+                                        <TextBlock Text="30 DAYS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        <TextBlock Text="{Binding MonthText}" FontSize="18" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock Text="DAILY AVG" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        <TextBlock Text="{Binding DailyAverageText}" FontSize="16" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="4,0,4,0">
+                                        <TextBlock Text="LAUNCHES (30D)" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        <TextBlock Text="{Binding MonthLaunches}" FontSize="16" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="8,0,0,0">
+                                        <TextBlock Text="LONGEST" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        <TextBlock Text="{Binding LongestSessionText}" FontSize="16" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </UniformGrid>
+                            </StackPanel>
+
+                            <!-- 14-day Usage History Chart -->
+                            <TextBlock Text="14-DAY USAGE HISTORY"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                       Margin="0,4,0,6"/>
+
+                            <Grid Height="145" Margin="0,0,0,14">
+                                <lvc:CartesianChart Series="{Binding DetailSeries}"
+                                                    XAxes="{Binding DetailXAxes}"
+                                                    YAxes="{Binding DetailYAxes}"
+                                                    TooltipBackgroundPaint="{Binding TooltipBackgroundPaint}"
+                                                    TooltipTextPaint="{Binding TooltipTextPaint}"/>
+                                <TextBlock Text="No recorded usage in last 14 days."
+                                           FontSize="12"
+                                           Foreground="{DynamicResource MutedTextBrush}"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Visibility="{Binding HasDetailHistory, Converter={StaticResource InvBoolToVis}}"/>
+                            </Grid>
+
+                            <StackPanel DataContext="{Binding SelectedApp}">
+                                <Grid Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <TextBlock Text="Exclude from tracking" FontSize="13" FontWeight="Medium"/>
+                                        <TextBlock Text="Hide this app from screen-time totals" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    </StackPanel>
+                                    <CheckBox Style="{StaticResource SwitchCheckBoxStyle}"
+                                              HorizontalAlignment="Right"
+                                              IsChecked="{Binding IsExcluded, Mode=TwoWay}"/>
+                                </Grid>
+
+                                <TextBlock Text="EXECUTABLE PATH" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                <TextBlock Text="{Binding ExecutablePath}"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource MutedTextBrush}"
+                                           TextWrapping="Wrap"
+                                           TextTrimming="None"
+                                           Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

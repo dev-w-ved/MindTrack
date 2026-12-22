@@ -1,0 +1,168 @@
+<UserControl x:Class="MindTrack.App.Views.LimitsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:MindTrack.App.Converters">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
+        <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+        <conv:NullToVisibilityConverter x:Key="NullToVis" Invert="True"/>
+
+        <Style x:Key="LimitBarStyle" TargetType="ProgressBar">
+            <Setter Property="Height" Value="7"/>
+            <Setter Property="Minimum" Value="0"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="Background" Value="{DynamicResource TrackTrackBgBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Grid>
+                            <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3.5"/>
+                            <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3.5"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="28,20,28,28">
+            <Grid Margin="0,0,0,18">
+                <StackPanel>
+                    <TextBlock Text="Usage Limits"
+                               FontFamily="{StaticResource DisplayFontFamily}"
+                               FontSize="24"
+                               FontWeight="SemiBold"/>
+                    <TextBlock Text="Set daily time budgets with 75%, 90%, and 100% alerts plus optional extra-time extensions."
+                               FontSize="13"
+                               Foreground="{DynamicResource SecondaryTextBrush}"
+                               Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <Button Style="{StaticResource SecondaryButtonStyle}" Content="Refresh"
+                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Command="{Binding RefreshCommand}"/>
+            </Grid>
+
+            <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
+                    CornerRadius="8" Padding="12,8" Margin="0,0,0,14"
+                    Visibility="{Binding StatusMessage, Converter={StaticResource NotNullToVis}}">
+                <TextBlock Text="{Binding StatusMessage}" FontSize="12.5"/>
+            </Border>
+
+            <!-- Create Limit Card -->
+            <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <TextBlock Text="ADD DAILY LIMIT" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding IsWebsiteMode, Mode=TwoWay}" Margin="0,0,8,0"/>
+                            <TextBlock Text="Website Domain" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="130"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <ComboBox Grid.Column="0"
+                                  Style="{StaticResource ModernComboBoxStyle}"
+                                  ItemsSource="{Binding AvailableApps}"
+                                  DisplayMemberPath="DisplayName"
+                                  SelectedItem="{Binding SelectedAppOption, Mode=TwoWay}"
+                                  Visibility="{Binding IsAppMode, Converter={StaticResource BoolToVis}}"/>
+
+                        <TextBox Grid.Column="0"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Text="{Binding WebsiteDomainInput, UpdateSourceTrigger=PropertyChanged}"
+                                 Tag="Enter domain (e.g. youtube.com)"
+                                 Visibility="{Binding IsWebsiteMode, Converter={StaticResource BoolToVis}}"/>
+
+                        <Grid Grid.Column="2">
+                            <TextBox Style="{StaticResource ModernTextBoxStyle}"
+                                     Text="{Binding LimitMinutesInput, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Text="min/day" FontSize="11" Foreground="{DynamicResource MutedTextBrush}"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" IsHitTestVisible="False"/>
+                        </Grid>
+
+                        <Button Grid.Column="4" Style="{StaticResource PrimaryButtonStyle}" Command="{Binding AddLimitCommand}">
+                            <TextBlock Text="Set Limit" Foreground="#FFFFFF" FontWeight="SemiBold"/>
+                        </Button>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Configured Limits List -->
+            <Border Style="{StaticResource SurfaceCardStyle}" Padding="0">
+                <StackPanel>
+                    <TextBlock Text="CONFIGURED LIMITS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="20,14,20,10"/>
+
+                    <TextBlock Text="No usage limits configured yet. Add an application limit above."
+                               HorizontalAlignment="Center" Margin="0,20,0,28" FontSize="13"
+                               Foreground="{DynamicResource MutedTextBrush}"
+                               Visibility="{Binding HasLimits, Converter={StaticResource InvBoolToVis}}"/>
+
+                    <ItemsControl ItemsSource="{Binding Limits}" Visibility="{Binding HasLimits, Converter={StaticResource BoolToVis}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="20,14">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="38"/>
+                                            <ColumnDefinition Width="1.4*"/>
+                                            <ColumnDefinition Width="1.6*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <Border Grid.Column="0" Width="30" Height="30" CornerRadius="7" Background="{DynamicResource CardElevatedBrush}" VerticalAlignment="Center">
+                                            <Grid>
+                                                <Image Source="{Binding Icon}" Width="20" Height="20" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
+                                                <TextBlock Text="{Binding Initial}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                            </Grid>
+                                        </Border>
+
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,12,0">
+                                            <TextBlock Text="{Binding DisplayName}" FontSize="13.5" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding TargetBadge}" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,18,0">
+                                            <Grid Margin="0,0,0,5">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding UsedText}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding LimitText, StringFormat=' / {0}'}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                                    <TextBlock Text="{Binding ExtraText, StringFormat='  ({0})'}" FontSize="11" Foreground="{DynamicResource SecondaryAccentBrush}" Visibility="{Binding ExtraText, Converter={StaticResource NotNullToVis}}"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding PercentText}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                            </Grid>
+                                            <ProgressBar Style="{StaticResource LimitBarStyle}"
+                                                         Value="{Binding PercentValue, Mode=OneWay}"
+                                                         Foreground="{Binding ProgressBrush}"/>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="+15m Extra"
+                                                    Command="{Binding GrantExtraTimeCommand}"
+                                                    Padding="10,5" Margin="0,0,10,0"/>
+                                            <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding IsEnabled, Mode=TwoWay}" Margin="0,0,10,0"/>
+                                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="✕"
+                                                    Command="{Binding DeleteCommand}"
+                                                    Foreground="{DynamicResource DangerBrush}"
+                                                    Padding="9,5"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

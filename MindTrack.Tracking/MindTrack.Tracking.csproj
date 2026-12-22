@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(MindTrackTargetFramework)</TargetFramework>
+    <RootNamespace>MindTrack.Tracking</RootNamespace>
+    <AssemblyName>MindTrack.Tracking</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MindTrack.Core\MindTrack.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>MindTrack.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

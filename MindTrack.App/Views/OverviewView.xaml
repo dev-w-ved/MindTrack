@@ -1,0 +1,474 @@
+<UserControl x:Class="MindTrack.App.Views.OverviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:lvc="clr-namespace:LiveChartsCore.SkiaSharpView.WPF;assembly=LiveChartsCore.SkiaSharpView.WPF"
+             xmlns:conv="clr-namespace:MindTrack.App.Converters">
+    <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
+        <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+        <conv:NullToVisibilityConverter x:Key="NullToVis" Invert="True"/>
+        <conv:CategoryToBrushConverter x:Key="CategoryToBrush"/>
+        <conv:TrackingStateToBrushConverter x:Key="TrackingToBrush"/>
+
+        <Style x:Key="GoalBarStyle" TargetType="ProgressBar">
+            <Setter Property="Height" Value="8"/>
+            <Setter Property="Minimum" Value="0"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="Background" Value="{DynamicResource TrackTrackBgBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Grid>
+                            <Border x:Name="PART_Track"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="4"/>
+                            <Border x:Name="PART_Indicator"
+                                    HorizontalAlignment="Left"
+                                    Background="{TemplateBinding Foreground}"
+                                    CornerRadius="4"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+        <StackPanel Margin="28,20,28,28">
+            <!-- Header -->
+            <Grid Margin="0,0,0,22">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel>
+                    <TextBlock Text="Overview"
+                               FontFamily="{StaticResource DisplayFontFamily}"
+                               FontSize="24"
+                               FontWeight="SemiBold"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <TextBlock Text="{Binding DateSubtitle}"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text=" • "
+                                   FontSize="13"
+                                   Foreground="{DynamicResource MutedTextBrush}"/>
+                        <Ellipse Width="7" Height="7"
+                                 Fill="{Binding TrackingState, Converter={StaticResource TrackingToBrush}}"
+                                 VerticalAlignment="Center"
+                                 Margin="0,1,6,0"/>
+                        <TextBlock Text="{Binding CurrentAppBanner}"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding TogglePauseCommand}"
+                            Margin="0,0,8,0">
+                        <TextBlock Text="{Binding PauseButtonLabel}"/>
+                    </Button>
+                    <Button Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding RefreshCommand}"
+                            ToolTip="Refresh live statistics">
+                        <Path Data="{StaticResource IconRefresh}"
+                              Stroke="{DynamicResource PrimaryTextBrush}"
+                              StrokeThickness="1.7"
+                              Width="15" Height="15"
+                              Stretch="Uniform"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- Row 1: Today's Screen Time + Focus Summary & Quick Actions -->
+            <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.25*"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="1*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- A. Today's Screen Time -->
+                <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0">
+                            <TextBlock Text="TODAY'S SCREEN TIME"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <Border HorizontalAlignment="Right"
+                                    Background="{DynamicResource CardElevatedBrush}"
+                                    CornerRadius="6"
+                                    Padding="8,3">
+                                <TextBlock Text="{Binding YesterdayDeltaText}"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            </Border>
+                        </Grid>
+
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,10,0,6">
+                            <TextBlock Text="{Binding ActiveScreenTimeText}"
+                                       FontFamily="{StaticResource DisplayFontFamily}"
+                                       FontSize="38"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Bottom"/>
+                            <TextBlock Text="active"
+                                       FontSize="13"
+                                       Foreground="{DynamicResource SecondaryAccentBrush}"
+                                       FontWeight="Medium"
+                                       VerticalAlignment="Bottom"
+                                       Margin="8,0,0,8"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,16">
+                            <TextBlock Text="{Binding ElapsedScreenTimeText}"
+                                       FontSize="12.5"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Text="  •  "
+                                       FontSize="12.5"
+                                       Foreground="{DynamicResource MutedTextBrush}"/>
+                            <TextBlock Text="{Binding IdleTimeText}"
+                                       FontSize="12.5"
+                                       Foreground="{DynamicResource MutedTextBrush}"/>
+                            <TextBlock Text="  •  "
+                                       FontSize="12.5"
+                                       Foreground="{DynamicResource MutedTextBrush}"/>
+                            <TextBlock Text="{Binding YesterdayTotalText}"
+                                       FontSize="12.5"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="3">
+                            <Grid Margin="0,0,0,6">
+                                <TextBlock Text="{Binding DailyGoalText}"
+                                           FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                <TextBlock Text="{Binding GoalPercentText}"
+                                           HorizontalAlignment="Right"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"/>
+                            </Grid>
+                            <ProgressBar Style="{StaticResource GoalBarStyle}"
+                                         Value="{Binding GoalProgressPercent, Mode=OneWay}"
+                                         Foreground="{Binding GoalProgressBrush}"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- D. Focus Summary & G. Quick Actions -->
+                <Border Grid.Column="2" Style="{StaticResource SurfaceCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,12">
+                            <TextBlock Text="FOCUS SUMMARY"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Text="{Binding FocusGoalText}"
+                                       HorizontalAlignment="Right"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource MutedTextBrush}"/>
+                        </Grid>
+
+                        <Grid Grid.Row="1" Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="{Binding FocusSessionsText}" FontSize="20" FontWeight="SemiBold"/>
+                                <TextBlock Text="Sessions" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="{Binding FocusedTimeText}" FontSize="20" FontWeight="SemiBold"/>
+                                <TextBlock Text="Focused" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="{Binding FocusStreakText}" FontSize="20" FontWeight="SemiBold"/>
+                                <TextBlock Text="Streak" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <Border Grid.Row="2" Height="1" Background="{DynamicResource SubtleDividerBrush}" Margin="0,0,0,14"/>
+
+                        <UniformGrid Grid.Row="3" Columns="2" Rows="2">
+                            <Button Style="{StaticResource PrimaryButtonStyle}"
+                                    Command="{Binding StartFocusCommand}"
+                                    Margin="0,0,6,6">
+                                <TextBlock Text="Start Focus Session" Foreground="#FFFFFF" FontWeight="SemiBold"/>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding ViewApplicationsCommand}"
+                                    Margin="4,0,0,6">
+                                <TextBlock Text="View Applications"/>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding OpenGoalModalCommand}"
+                                    Margin="0,4,6,0">
+                                <TextBlock Text="Set Screen-Time Goal"/>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding TakeBreakCommand}"
+                                    Margin="4,4,0,0">
+                                <TextBlock Text="Take a Break"/>
+                            </Button>
+                        </UniformGrid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Row 2: B. Usage Summary + F. Smart Insights -->
+            <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.25*"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="1*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- B. Usage Summary Horizontal Segmented Bar -->
+                <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="USAGE SUMMARY"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                   Margin="0,0,0,12"/>
+
+                        <Border Height="12" CornerRadius="6" Background="{DynamicResource TrackTrackBgBrush}" ClipToBounds="True">
+                            <Grid Visibility="{Binding HasUsageSegments, Converter={StaticResource BoolToVis}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="{Binding ProductiveSegment}"/>
+                                    <ColumnDefinition Width="{Binding EntertainmentSegment}"/>
+                                    <ColumnDefinition Width="{Binding SocialSegment}"/>
+                                    <ColumnDefinition Width="{Binding NeutralSegment}"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Background="{DynamicResource CatProductiveBrush}"/>
+                                <Border Grid.Column="1" Background="{DynamicResource CatEntertainmentBrush}"/>
+                                <Border Grid.Column="2" Background="{DynamicResource CatSocialBrush}"/>
+                                <Border Grid.Column="3" Background="{DynamicResource CatNeutralBrush}"/>
+                            </Grid>
+                        </Border>
+
+                        <UniformGrid Columns="4" Margin="0,14,0,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Fill="{DynamicResource CatProductiveBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="Productive" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    <TextBlock Text="{Binding ProductiveSummaryText}" FontSize="13.5" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Fill="{DynamicResource CatEntertainmentBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="Entertainment" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    <TextBlock Text="{Binding EntertainmentSummaryText}" FontSize="13.5" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Fill="{DynamicResource CatSocialBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="Social" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    <TextBlock Text="{Binding SocialSummaryText}" FontSize="13.5" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Width="8" Height="8" Fill="{DynamicResource CatNeutralBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="Neutral" FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    <TextBlock Text="{Binding NeutralSummaryText}" FontSize="13.5" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </UniformGrid>
+                    </StackPanel>
+                </Border>
+
+                <!-- F. Smart Insight -->
+                <Border Grid.Column="2" Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="SMART INSIGHT"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                   Margin="0,0,0,10"/>
+
+                        <ItemsControl ItemsSource="{Binding SmartInsights}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{DynamicResource CardElevatedBrush}"
+                                            CornerRadius="8"
+                                            Padding="12,10"
+                                            Margin="0,0,0,8">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Title}"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource PrimaryAccentBrush}"/>
+                                            <TextBlock Text="{Binding Description}"
+                                                       FontSize="12.5"
+                                                       TextWrapping="Wrap"
+                                                       TextTrimming="None"
+                                                       Margin="0,3,0,0"
+                                                       Foreground="{DynamicResource PrimaryTextBrush}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Row 3: E. Daily Activity Graph + C. Most Used Applications -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.25*"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="1*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- E. Daily Activity Graph -->
+                <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}" MinHeight="280">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,12">
+                            <TextBlock Text="DAILY ACTIVITY"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Text="Active minutes per hour"
+                                       HorizontalAlignment="Right"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource MutedTextBrush}"/>
+                        </Grid>
+
+                        <lvc:CartesianChart Grid.Row="1"
+                                            Height="210"
+                                            Series="{Binding HourlySeries}"
+                                            XAxes="{Binding XAxes}"
+                                            YAxes="{Binding YAxes}"
+                                            TooltipBackgroundPaint="{Binding TooltipBackgroundPaint}"
+                                            TooltipTextPaint="{Binding TooltipTextPaint}"/>
+
+                        <TextBlock Grid.Row="1"
+                                   Text="Hourly usage bars appear once active time is recorded."
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   Visibility="{Binding HasActivityData, Converter={StaticResource InvBoolToVis}}"/>
+                    </Grid>
+                </Border>
+
+                <!-- C. Most Used Applications -->
+                <Border Grid.Column="2" Style="{StaticResource SurfaceCardStyle}" MinHeight="280">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,14">
+                            <TextBlock Text="MOST USED APPLICATIONS"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <TextBlock Text="Top 5 today"
+                                       HorizontalAlignment="Right"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource MutedTextBrush}"/>
+                        </Grid>
+
+                        <TextBlock Text="Switch to any application to start seeing live usage."
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,24,0,0"
+                                   Visibility="{Binding HasTopApps, Converter={StaticResource InvBoolToVis}}"/>
+
+                        <ItemsControl ItemsSource="{Binding TopApplications}"
+                                      Visibility="{Binding HasTopApps, Converter={StaticResource BoolToVis}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="34"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- App Icon / Fallback Monogram -->
+                                        <Border Grid.Column="0"
+                                                Width="28" Height="28"
+                                                CornerRadius="7"
+                                                Background="{DynamicResource CardElevatedBrush}"
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Center">
+                                            <Grid>
+                                                <Image Source="{Binding Icon}"
+                                                       Width="20" Height="20"
+                                                       Stretch="Uniform"
+                                                       Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
+                                                <TextBlock Text="{Binding Initial}"
+                                                           FontSize="12"
+                                                           FontWeight="SemiBold"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center"
+                                                           Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                            </Grid>
+                                        </Border>
+
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,10,0">
+                                            <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                                <Ellipse Width="6" Height="6"
+                                                         Fill="{Binding Category, Converter={StaticResource CategoryToBrush}}"
+                                                         VerticalAlignment="Center"
+                                                         Margin="0,0,5,0"/>
+                                                <TextBlock Text="{Binding CategoryLabel}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                                <TextBlock Text=" • "
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource MutedTextBrush}"/>
+                                                <TextBlock Text="{Binding ComparisonText}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource MutedTextBrush}"/>
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding TimeSpentText}"
+                                                       FontSize="13"
+                                                       FontWeight="SemiBold"
+                                                       HorizontalAlignment="Right"/>
+                                            <TextBlock Text="{Binding PercentageText}"
+                                                       FontSize="11"
+                                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                                       HorizontalAlignment="Right"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
