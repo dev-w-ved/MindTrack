@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
+using MindTrack.Core.Services;
 using MindTrack.Data.Database;
 using MindTrack.Data.Migrations;
 
@@ -11,6 +12,8 @@ public sealed class SqliteUsageRepository : IUsageRepository
 {
     private readonly SqliteConnectionFactory _connectionFactory;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+
+    public string? RecoveryNotice { get; private set; }
 
     public SqliteUsageRepository(SqliteConnectionFactory connectionFactory)
     {
@@ -22,12 +25,157 @@ public sealed class SqliteUsageRepository : IUsageRepository
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await DatabaseMigrator.MigrateAsync(conn, ct).ConfigureAwait(false);
+            RecoveryNotice = null;
+            var recoveredAlready = false;
+            var dbPath = _connectionFactory.DatabasePath;
+
+            if (File.Exists(dbPath) && new FileInfo(dbPath).Length > 0)
+            {
+                var (isCorrupt, reason) = await CheckIntegrityAsync(ct).ConfigureAwait(false);
+                if (isCorrupt)
+                {
+                    await RecoverCorruptedDatabaseAsync(reason, ct).ConfigureAwait(false);
+                    recoveredAlready = true;
+                }
+            }
+
+            try
+            {
+                await _connectionFactory.ConfigureDatabaseWalAsync(ct).ConfigureAwait(false);
+                await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+                await DatabaseMigrator.MigrateAsync(conn, ct).ConfigureAwait(false);
+            }
+            catch (SqliteException ex) when (!recoveredAlready && ex.SqliteErrorCode is 11 or 26)
+            {
+                await RecoverCorruptedDatabaseAsync($"SQLite error {ex.SqliteErrorCode}: {ex.Message}", ct).ConfigureAwait(false);
+                await _connectionFactory.ConfigureDatabaseWalAsync(ct).ConfigureAwait(false);
+                await using var retryConn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+                await DatabaseMigrator.MigrateAsync(retryConn, ct).ConfigureAwait(false);
+            }
         }
         finally
         {
             _writeLock.Release();
+        }
+    }
+
+    private async Task<(bool IsCorrupt, string Reason)> CheckIntegrityAsync(CancellationToken ct)
+    {
+        try
+        {
+            var checkBuilder = new SqliteConnectionStringBuilder
+            {
+                DataSource = _connectionFactory.DatabasePath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+                DefaultTimeout = 5
+            };
+            await using var checkConn = new SqliteConnection(checkBuilder.ToString());
+            await checkConn.OpenAsync(ct).ConfigureAwait(false);
+            await using var cmd = checkConn.CreateCommand();
+            cmd.CommandText = "PRAGMA quick_check(1);";
+            var result = (await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))?.ToString();
+            if (!string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase))
+                return (true, $"integrity check returned '{result ?? "null"}'");
+            return (false, string.Empty);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 11 or 26) // SQLITE_CORRUPT (11), SQLITE_NOTADB (26)
+        {
+            return (true, $"SQLite error {ex.SqliteErrorCode}: {ex.Message}");
+        }
+    }
+
+    private async Task RecoverCorruptedDatabaseAsync(string reason, CancellationToken ct)
+    {
+        SqliteConnection.ClearAllPools();
+
+        var dbPath = _connectionFactory.DatabasePath;
+        var dir = Path.GetDirectoryName(dbPath) ?? ".";
+        var baseName = Path.GetFileNameWithoutExtension(dbPath);
+        var ext = Path.GetExtension(dbPath);
+        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var preservedPath = Path.Combine(dir, $"{baseName}.corrupt.{stamp}{ext}");
+
+        MoveIfExists(dbPath, preservedPath);
+        MoveIfExists(dbPath + "-wal", preservedPath + "-wal");
+        MoveIfExists(dbPath + "-shm", preservedPath + "-shm");
+
+        string? restoredBackupName = null;
+        if (Directory.Exists(_connectionFactory.BackupDirectory))
+        {
+            var candidates = new DirectoryInfo(_connectionFactory.BackupDirectory)
+                .GetFiles("mindtrack-backup-*.db")
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .ThenByDescending(f => f.Name, StringComparer.Ordinal);
+
+            foreach (var candidate in candidates)
+            {
+                if (candidate.Length == 0)
+                    continue;
+
+                if (await IsSqliteFileHealthyAsync(candidate.FullName, ct).ConfigureAwait(false))
+                {
+                    File.Copy(candidate.FullName, dbPath, overwrite: true);
+                    restoredBackupName = candidate.Name;
+                    break;
+                }
+            }
+        }
+
+        RecoveryNotice = restoredBackupName is not null
+            ? $"MindTrack detected database corruption ({reason}). The damaged file was preserved as '{Path.GetFileName(preservedPath)}' and usage history was restored from backup '{restoredBackupName}'."
+            : $"MindTrack detected database corruption ({reason}). The damaged file was preserved as '{Path.GetFileName(preservedPath)}' and a fresh database was initialized because no valid backup was available.";
+
+        MindTrackLogger.Error("Database", "CorruptionRecovery", RecoveryNotice);
+    }
+
+    private static void MoveIfExists(string sourcePath, string destPath)
+    {
+        if (!File.Exists(sourcePath))
+            return;
+
+        try
+        {
+            File.Move(sourcePath, destPath, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Database", "CorruptionRecovery", $"Failed to move '{Path.GetFileName(sourcePath)}' during recovery.", ex);
+        }
+    }
+
+    private static async Task<bool> IsSqliteFileHealthyAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            var builder = new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+                DefaultTimeout = 5
+            };
+            await using var conn = new SqliteConnection(builder.ToString());
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA quick_check(1);";
+            var res = (await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))?.ToString();
+            if (!string.Equals(res, "ok", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            await using var schemaCmd = conn.CreateCommand();
+            schemaCmd.CommandText = """
+                SELECT COUNT(*)
+                FROM sqlite_master
+                WHERE type = 'table'
+                  AND name IN ('Applications', 'UsageSessions', 'SchemaMigrations');
+                """;
+            var tableCount = Convert.ToInt32(await schemaCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+            return tableCount == 3;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -546,20 +694,42 @@ public sealed class SqliteUsageRepository : IUsageRepository
         Directory.CreateDirectory(destinationDirectory);
         var fileName = $"mindtrack-backup-{DateTime.Now:yyyyMMdd-HHmmss}.db";
         var destPath = Path.Combine(destinationDirectory, fileName);
+        var tempPath = Path.Combine(destinationDirectory, $".{fileName}.{Guid.NewGuid():N}.tmp");
 
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await using var sourceConn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            var destBuilder = new SqliteConnectionStringBuilder
+            try
             {
-                DataSource = destPath,
-                Mode = SqliteOpenMode.ReadWriteCreate,
-                Pooling = false
-            };
-            await using var destConn = new SqliteConnection(destBuilder.ToString());
-            await destConn.OpenAsync(ct).ConfigureAwait(false);
-            sourceConn.BackupDatabase(destConn);
+                await using (var sourceConn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false))
+                {
+                    var destBuilder = new SqliteConnectionStringBuilder
+                    {
+                        DataSource = tempPath,
+                        Mode = SqliteOpenMode.ReadWriteCreate,
+                        Pooling = false
+                    };
+                    await using var destConn = new SqliteConnection(destBuilder.ToString());
+                    await destConn.OpenAsync(ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    sourceConn.BackupDatabase(destConn);
+                }
+
+                File.Move(tempPath, destPath, overwrite: true);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch (Exception cleanupEx)
+                {
+                    MindTrackLogger.Warning("Database", "BackupCleanup", $"Failed deleting incomplete backup staging file '{Path.GetFileName(tempPath)}'.", cleanupEx);
+                }
+                throw;
+            }
         }
         finally
         {
@@ -569,12 +739,14 @@ public sealed class SqliteUsageRepository : IUsageRepository
         // Retain at most 7 most recent backups automatically.
         var existingBackups = new DirectoryInfo(destinationDirectory)
             .GetFiles("mindtrack-backup-*.db")
-            .OrderByDescending(f => f.CreationTimeUtc)
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .ThenByDescending(f => f.Name, StringComparer.Ordinal)
             .Skip(7);
 
         foreach (var oldBackup in existingBackups)
         {
-            try { oldBackup.Delete(); } catch { /* ignore best-effort cleanup */ }
+            try { oldBackup.Delete(); }
+            catch (Exception ex) { MindTrackLogger.Warning("Database", "BackupRetention", $"Failed pruning old backup '{oldBackup.Name}'.", ex); }
         }
 
         return destPath;
@@ -623,6 +795,22 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     await cmd4.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
+                await using (var cmd5 = conn.CreateCommand())
+                {
+                    cmd5.Transaction = transaction;
+                    cmd5.CommandText = "DELETE FROM BreakHistory WHERE LocalDate < $cutoff;";
+                    cmd5.Parameters.AddWithValue("$cutoff", cutoffStr);
+                    await cmd5.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                await using (var cmd6 = conn.CreateCommand())
+                {
+                    cmd6.Transaction = transaction;
+                    cmd6.CommandText = "DELETE FROM DailyWellbeingScores WHERE LocalDate < $cutoff;";
+                    cmd6.Parameters.AddWithValue("$cutoff", cutoffStr);
+                    await cmd6.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
             }
             catch
@@ -654,6 +842,8 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     DELETE FROM FocusSessions;
                     DELETE FROM WebsiteSessions;
                     DELETE FROM DailyWebsiteUsage;
+                    DELETE FROM BreakHistory;
+                    DELETE FROM DailyWellbeingScores;
                     """;
                 await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);

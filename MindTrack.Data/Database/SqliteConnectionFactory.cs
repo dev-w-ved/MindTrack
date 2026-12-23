@@ -19,7 +19,9 @@ public sealed class SqliteConnectionFactory
             DataSource = _options.DatabasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Shared,
-            Pooling = true
+            Pooling = true,
+            ForeignKeys = true,
+            DefaultTimeout = 5
         };
         _connectionString = builder.ToString();
     }
@@ -27,20 +29,22 @@ public sealed class SqliteConnectionFactory
     public string DatabasePath => _options.DatabasePath;
     public string BackupDirectory => _options.BackupDirectory;
 
-    public async Task<SqliteConnection> OpenConnectionAsync(CancellationToken ct = default)
+    public async Task ConfigureDatabaseWalAsync(CancellationToken ct = default)
     {
-        var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-
+        await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
-            PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
             """;
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
 
+    public async Task<SqliteConnection> OpenConnectionAsync(CancellationToken ct = default)
+    {
+        var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
         return connection;
     }
 }

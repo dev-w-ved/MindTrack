@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using MindTrack.Core.Interfaces;
+using MindTrack.Core.Services;
 
 namespace MindTrack.App.Services;
 
@@ -74,6 +75,9 @@ public sealed class TrayIconService : INotificationService, IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint RegisterWindowMessage(string lpString);
+
     private HwndSource? _messageWindow;
     private IntPtr _hIcon;
     private string? _tempIconPath;
@@ -106,19 +110,29 @@ public sealed class TrayIconService : INotificationService, IDisposable
 
         _messageWindow = new HwndSource(parameters);
         _messageWindow.AddHook(WndProc);
+        _taskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
 
         _hIcon = LoadTrayIconHandle();
         BuildContextMenu();
 
-        var nid = CreateNotifyData(initialTooltip);
+        _lastTooltip = string.IsNullOrWhiteSpace(initialTooltip) ? "MindTrack" : initialTooltip;
+        var nid = CreateNotifyData(_lastTooltip);
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         _added = Shell_NotifyIcon(NIM_ADD, ref nid);
     }
+
+    private uint _taskbarCreatedMsg;
+    private string _lastTooltip = "MindTrack";
 
     public void UpdateStatus(string tooltip, string todaySummaryText, bool isPaused)
     {
         if (_disposed)
             return;
+
+        if (!string.IsNullOrWhiteSpace(tooltip))
+        {
+            _lastTooltip = tooltip;
+        }
 
         if (_todayHeaderItem is not null)
         {
@@ -205,6 +219,19 @@ public sealed class TrayIconService : INotificationService, IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_taskbarCreatedMsg != 0 && msg == (int)_taskbarCreatedMsg && !_disposed && _messageWindow is not null)
+        {
+            var nid = CreateNotifyData(_lastTooltip);
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            _added = Shell_NotifyIcon(NIM_ADD, ref nid);
+            if (_added)
+            {
+                MindTrackLogger.Info("Tray", "TaskbarCreated", "Re-registered system tray icon after Explorer restart.");
+            }
+            handled = true;
+            return IntPtr.Zero;
+        }
+
         if (msg == WM_TRAYICON)
         {
             var mouseEvent = lParam.ToInt32() & 0xFFFF;
@@ -251,9 +278,9 @@ public sealed class TrayIconService : INotificationService, IDisposable
                     return icon;
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Fall through to executable icon fallback.
+            MindTrackLogger.Warning("Tray", "IconLoad", "Could not load embedded tray icon resource; falling back to executable icon.", ex);
         }
 
         var exePath = Environment.ProcessPath;
@@ -303,7 +330,8 @@ public sealed class TrayIconService : INotificationService, IDisposable
 
         if (!string.IsNullOrWhiteSpace(_tempIconPath) && File.Exists(_tempIconPath))
         {
-            try { File.Delete(_tempIconPath); } catch { }
+            try { File.Delete(_tempIconPath); }
+        catch (Exception ex) { MindTrackLogger.Warning("Tray", "TempCleanup", "Could not remove temporary tray icon file.", ex); }
         }
 
         _messageWindow?.RemoveHook(WndProc);

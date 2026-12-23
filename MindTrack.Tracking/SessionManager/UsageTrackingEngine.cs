@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
 using MindTrack.Core.Services;
@@ -7,8 +8,11 @@ namespace MindTrack.Tracking.SessionManager;
 
 public sealed class UsageTrackingEngine : IUsageTracker
 {
-    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan HealthyTickInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan FallbackTickInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan HealthyReconcileInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan HookRecoveryRetryInterval = TimeSpan.FromSeconds(30);
 
     private readonly IForegroundMonitor _foregroundMonitor;
     private readonly IIdleDetector _idleDetector;
@@ -19,15 +23,24 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private readonly SessionTimeAccumulator _accumulator = new();
     private readonly ConcurrentDictionary<string, AppRecord> _appCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _stateLock = new(1, 1);
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly object _evalChainSync = new();
 
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private Task _evalChain = Task.CompletedTask;
     private UserSettings _settings = new();
     private ForegroundAppInfo? _latestForeground;
     private DateTimeOffset _lastFlushUtc = DateTimeOffset.UtcNow;
-    private bool _isLocked;
-    private bool _isSuspended;
-    private bool _isPaused;
+    private DateTimeOffset _lastReconcileUtc = DateTimeOffset.UtcNow;
+    private DateTimeOffset _lastHookRetryUtc = DateTimeOffset.MinValue;
+    private TrackingState _reportedState = TrackingState.Stopped;
+    private int _consecutiveFlushFailures;
+    private volatile bool _hookFaulted;
+    private volatile bool _isLocked;
+    private volatile bool _isSuspended;
+    private volatile bool _isPaused;
+    private volatile bool _stopping;
     private bool _started;
     private bool _disposed;
 
@@ -47,7 +60,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
         _insightsService = insightsService;
     }
 
-    public TrackingState CurrentState => _accumulator.State;
+    public TrackingState CurrentState => _reportedState;
     public ForegroundAppInfo? CurrentApp => _latestForeground;
     public bool IsPaused => _isPaused;
 
@@ -57,95 +70,137 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     public async Task StartAsync(CancellationToken ct = default)
     {
-        if (_started)
-            return;
-
-        await _usageRepository.InitializeAsync(ct).ConfigureAwait(false);
-        _settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
-        _isPaused = !_settings.TrackingEnabled;
-
-        var existingApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
-        foreach (var app in existingApps)
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            _appCache[app.ExecutableName] = app;
+            if (_started || _disposed)
+                return;
+
+            _stopping = false;
+            await _usageRepository.InitializeAsync(ct).ConfigureAwait(false);
+            var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
+            _settings = settings;
+            _isPaused = !settings.TrackingEnabled;
+
+            var existingApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
+            foreach (var app in existingApps)
+            {
+                _appCache[app.ExecutableName] = app;
+            }
+
+            _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
+            _foregroundMonitor.HookFaulted += OnHookFaulted;
+            _systemEventMonitor.SessionLockChanged += OnSessionLockChanged;
+            _systemEventMonitor.PowerStateChanged += OnPowerStateChanged;
+
+            if (!_foregroundMonitor.TryStart(out var hookError))
+            {
+                _hookFaulted = true;
+                _lastHookRetryUtc = DateTimeOffset.UtcNow;
+                MindTrackLogger.Warning("Tracking", "EngineStart", $"Primary foreground hook unavailable ({hookError}); using reconciliation fallback.");
+            }
+            else
+            {
+                _hookFaulted = false;
+            }
+
+            _systemEventMonitor.Start();
+
+            _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
+            await EvaluateStateAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), ct).ConfigureAwait(false);
+
+            _cts = new CancellationTokenSource();
+            _loopTask = Task.Run(() => RunBackgroundLoopAsync(_cts.Token));
+            _started = true;
         }
-
-        _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
-        _systemEventMonitor.SessionLockChanged += OnSessionLockChanged;
-        _systemEventMonitor.PowerStateChanged += OnPowerStateChanged;
-
-        _foregroundMonitor.Start();
-        _systemEventMonitor.Start();
-
-        _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
-        await EvaluateStateAsync(DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
-
-        _cts = new CancellationTokenSource();
-        _loopTask = Task.Run(() => RunBackgroundLoopAsync(_cts.Token));
-        _started = true;
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        if (!_started)
-            return;
-
-        _started = false;
-        _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
-        _systemEventMonitor.SessionLockChanged -= OnSessionLockChanged;
-        _systemEventMonitor.PowerStateChanged -= OnPowerStateChanged;
-
-        if (_cts is not null)
-        {
-            await _cts.CancelAsync().ConfigureAwait(false);
-            if (_loopTask is not null)
-            {
-                try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
-            }
-            _cts.Dispose();
-            _cts = null;
-        }
-
-        _foregroundMonitor.Stop();
-        _systemEventMonitor.Stop();
-
-        await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            _accumulator.ForceCloseCurrent(DateTimeOffset.UtcNow, SessionEndReason.Shutdown);
+            if (!_started)
+                return;
+
+            _stopping = true;
+            _started = false;
+            _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
+            _foregroundMonitor.HookFaulted -= OnHookFaulted;
+            _systemEventMonitor.SessionLockChanged -= OnSessionLockChanged;
+            _systemEventMonitor.PowerStateChanged -= OnPowerStateChanged;
+
+            if (_cts is not null)
+            {
+                await _cts.CancelAsync().ConfigureAwait(false);
+                if (_loopTask is not null)
+                {
+                    try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                    _loopTask = null;
+                }
+                _cts.Dispose();
+                _cts = null;
+            }
+
+            Task pendingEval;
+            lock (_evalChainSync)
+            {
+                pendingEval = _evalChain;
+            }
+            try { await pendingEval.ConfigureAwait(false); } catch (Exception ex) { MindTrackLogger.Warning("Tracking", "ShutdownEval", "Pending evaluation task faulted during shutdown.", ex); }
+
+            _foregroundMonitor.Stop();
+            _systemEventMonitor.Stop();
+
+            await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                _accumulator.ForceCloseCurrent(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), SessionEndReason.Shutdown);
+            }
+            finally
+            {
+                _stateLock.Release();
+            }
+
+            await FlushPendingAsync(ct).ConfigureAwait(false);
+            UpdateReportedState(TrackingState.Stopped);
         }
         finally
         {
-            _stateLock.Release();
+            _lifecycleLock.Release();
         }
-
-        await FlushPendingAsync(ct).ConfigureAwait(false);
-        TrackingStateChanged?.Invoke(this, TrackingState.Stopped);
     }
 
     public async Task PauseAsync(CancellationToken ct = default)
     {
         _isPaused = true;
-        _settings.TrackingEnabled = false;
-        await _settingsRepository.SaveSettingsAsync(_settings, ct).ConfigureAwait(false);
-        await EvaluateStateAsync(DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
-        await FlushPendingAsync(ct).ConfigureAwait(false);
+        var updated = CloneSettings(_settings);
+        updated.TrackingEnabled = false;
+        _settings = updated;
+        await _settingsRepository.SaveSettingsAsync(updated, ct).ConfigureAwait(false);
+        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false).ConfigureAwait(false);
     }
 
     public async Task ResumeAsync(CancellationToken ct = default)
     {
         _isPaused = false;
-        _settings.TrackingEnabled = true;
-        await _settingsRepository.SaveSettingsAsync(_settings, ct).ConfigureAwait(false);
-        _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
-        await EvaluateStateAsync(DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
+        var updated = CloneSettings(_settings);
+        updated.TrackingEnabled = true;
+        _settings = updated;
+        await _settingsRepository.SaveSettingsAsync(updated, ct).ConfigureAwait(false);
+        var fg = _foregroundMonitor.GetCurrentForegroundApp();
+        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
     }
 
     public void ReloadSettings(UserSettings settings)
     {
         _settings = settings;
         _isPaused = !settings.TrackingEnabled;
-        _ = SafeEvaluateAndFlushAsync(flushImmediately: false);
+        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: false, bypassStoppingCheck: false);
     }
 
     public void InvalidateAppCache()
@@ -159,11 +214,33 @@ public sealed class UsageTrackingEngine : IUsageTracker
         if (items.Count == 0)
             return;
 
-        var sessions = items.Select(i => i.Snapshot).ToList();
-        await _usageRepository.PersistSessionsBatchAsync(sessions, ct).ConfigureAwait(false);
-        _accumulator.MarkFlushed(items);
-        _lastFlushUtc = DateTimeOffset.UtcNow;
-        UsageDataFlushed?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            var sessions = items.Select(i => i.Snapshot).ToList();
+            await _usageRepository.PersistSessionsBatchAsync(sessions, ct).ConfigureAwait(false);
+            _accumulator.MarkFlushed(items);
+            _lastFlushUtc = DateTimeOffset.UtcNow;
+            var hadFlushFailure = _consecutiveFlushFailures > 0;
+            _consecutiveFlushFailures = 0;
+            if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isLocked && !_isSuspended)
+            {
+                var recoveryState = _idleDetector.IsIdle(TimeSpan.FromSeconds(Math.Max(15, _settings.IdleThresholdSeconds)))
+                    ? TrackingState.Idle
+                    : TrackingState.Active;
+                UpdateReportedState(recoveryState);
+            }
+            UsageDataFlushed?.Invoke(this, EventArgs.Empty);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _consecutiveFlushFailures++;
+            MindTrackLogger.Error("Tracking", "DatabaseFlush", $"Batch flush failed (attempt #{_consecutiveFlushFailures}).", ex);
+            UpdateReportedState(_consecutiveFlushFailures >= 3 ? TrackingState.Error : TrackingState.Recovering);
+        }
     }
 
     public async Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default)
@@ -176,8 +253,6 @@ public sealed class UsageTrackingEngine : IUsageTracker
         var allApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
 
         var appById = allApps.ToDictionary(a => a.Id);
-
-        // Merge live un-flushed seconds for accurate real-time UI without waiting for SQLite batch write.
         var liveDeltas = _accumulator.GetUnflushedLiveDeltas(date);
 
         var mergedApps = new Dictionary<long, DailyUsageSummary>();
@@ -357,77 +432,178 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     private async Task RunBackgroundLoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(HeartbeatInterval);
-        try
+        while (!ct.IsCancellationRequested)
         {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            var delay = _hookFaulted || !_foregroundMonitor.IsHookActive
+                ? FallbackTickInterval
+                : HealthyTickInterval;
+
+            try
             {
-                var current = _foregroundMonitor.GetCurrentForegroundApp();
-                if (!ForegroundMatches(_latestForeground, current))
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            try
+            {
+                var now = DateTimeOffset.UtcNow;
+
+                if (!_foregroundMonitor.IsHookActive && !_hookFaulted)
                 {
-                    _latestForeground = current;
-                    CurrentAppChanged?.Invoke(this, current);
+                    _hookFaulted = true;
+                    _lastHookRetryUtc = now;
+                    MindTrackLogger.Warning("Tracking", "HookMonitor", "Foreground hook reported inactive; switching to reconciliation recovery mode.");
                 }
 
-                await EvaluateStateAsync(DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
-
-                if (DateTimeOffset.UtcNow - _lastFlushUtc >= FlushInterval)
+                if (_hookFaulted && now - _lastHookRetryUtc >= HookRecoveryRetryInterval)
                 {
-                    await FlushPendingAsync(ct).ConfigureAwait(false);
+                    _lastHookRetryUtc = now;
+                    if (_foregroundMonitor.TryStart(out _))
+                    {
+                        _hookFaulted = false;
+                        MindTrackLogger.Info("Tracking", "HookRecovery", "Win32 foreground hook recovered.");
+                    }
                 }
+
+                var reconcileInterval = _foregroundMonitor.IsHookActive ? HealthyReconcileInterval : FallbackTickInterval;
+                ForegroundAppInfo? reconciledApp = null;
+                var hasReconciledApp = false;
+                if (now - _lastReconcileUtc >= reconcileInterval)
+                {
+                    _lastReconcileUtc = now;
+                    var current = _foregroundMonitor.GetCurrentForegroundApp();
+                    if (!ForegroundMatches(_latestForeground, current))
+                    {
+                        reconciledApp = current;
+                        hasReconciledApp = true;
+                        CurrentAppChanged?.Invoke(this, current);
+                    }
+                }
+
+                await EnqueueEvaluateCapturedAsync(
+                    now,
+                    Stopwatch.GetTimestamp(),
+                    hasReconciledApp,
+                    reconciledApp,
+                    flushImmediately: now - _lastFlushUtc >= FlushInterval,
+                    bypassStoppingCheck: false).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Error("Tracking", "BackgroundLoop", "Error in tracking heartbeat loop.", ex);
+                UpdateReportedState(TrackingState.Recovering);
             }
         }
-        catch (OperationCanceledException)
-        {
-            // Expected on shutdown.
-        }
+    }
+
+    private void OnHookFaulted(object? sender, string reason)
+    {
+        _hookFaulted = true;
+        _lastHookRetryUtc = DateTimeOffset.UtcNow;
+        MindTrackLogger.Warning("Tracking", "HookFaulted", $"Foreground hook fault reported ({reason}); entering fallback recovery mode.");
+        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: false, bypassStoppingCheck: false);
     }
 
     private void OnForegroundChanged(object? sender, ForegroundAppInfo? app)
     {
-        _latestForeground = app;
+        _lastReconcileUtc = DateTimeOffset.UtcNow;
         CurrentAppChanged?.Invoke(this, app);
-        _ = SafeEvaluateAndFlushAsync(flushImmediately: false);
+        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: app, flushImmediately: false, bypassStoppingCheck: false);
     }
 
     private void OnSessionLockChanged(object? sender, bool isLocked)
     {
         _isLocked = isLocked;
-        _ = SafeEvaluateAndFlushAsync(flushImmediately: isLocked);
+        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: isLocked, bypassStoppingCheck: false);
     }
 
     private void OnPowerStateChanged(object? sender, bool isSuspended)
     {
         _isSuspended = isSuspended;
-        _ = SafeEvaluateAndFlushAsync(flushImmediately: isSuspended);
+        var now = DateTimeOffset.UtcNow;
+        var ticks = Stopwatch.GetTimestamp();
+        if (!isSuspended)
+        {
+            TimeZoneInfo.ClearCachedData();
+            _accumulator.ResetMonotonicAnchor(now, ticks);
+            var resumedApp = _foregroundMonitor.GetCurrentForegroundApp();
+            _ = EnqueueEvaluateCapturedAsync(now, ticks, hasAppOverride: true, appOverride: resumedApp, flushImmediately: false, bypassStoppingCheck: false);
+        }
+        else
+        {
+            _ = EnqueueEvaluateCapturedAsync(now, ticks, hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false);
+        }
     }
 
-    private async Task SafeEvaluateAndFlushAsync(bool flushImmediately)
+    private Task EnqueueEvaluateCapturedAsync(
+        DateTimeOffset wallNowUtc,
+        long monotonicTicks,
+        bool hasAppOverride,
+        ForegroundAppInfo? appOverride,
+        bool flushImmediately,
+        bool bypassStoppingCheck)
     {
+        lock (_evalChainSync)
+        {
+            if (_disposed || (_stopping && !bypassStoppingCheck))
+                return Task.CompletedTask;
+
+            _evalChain = _evalChain.ContinueWith(
+                _ => SafeEvaluateAndFlushAsync(wallNowUtc, monotonicTicks, hasAppOverride, appOverride, flushImmediately),
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default).Unwrap();
+            return _evalChain;
+        }
+    }
+
+    private async Task SafeEvaluateAndFlushAsync(
+        DateTimeOffset wallNowUtc,
+        long monotonicTicks,
+        bool hasAppOverride,
+        ForegroundAppInfo? appOverride,
+        bool flushImmediately)
+    {
+        if (_disposed || _stopping)
+            return;
+
         try
         {
-            await EvaluateStateAsync(DateTimeOffset.UtcNow, CancellationToken.None).ConfigureAwait(false);
-            if (flushImmediately)
+            if (hasAppOverride)
+                _latestForeground = appOverride;
+
+            await EvaluateStateAsync(wallNowUtc, monotonicTicks, CancellationToken.None).ConfigureAwait(false);
+            if (flushImmediately && !_stopping && !_disposed)
             {
                 await FlushPendingAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Keep background OS event hooks resilient against transient cancellation/IO issues.
+            MindTrackLogger.Error("Tracking", "EventEvaluate", "Failed evaluating tracking state from OS event.", ex);
+            UpdateReportedState(TrackingState.Recovering);
         }
     }
 
-    private async Task EvaluateStateAsync(DateTimeOffset nowUtc, CancellationToken ct)
+    private async Task EvaluateStateAsync(DateTimeOffset nowUtc, long monotonicTicks, CancellationToken ct)
     {
-        TrackingState previousState;
+        if (_disposed)
+            return;
+
         TrackingState targetState;
 
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            previousState = _accumulator.State;
             AppRecord? appRecord = null;
+            var settingsSnapshot = _settings;
 
             if (_isSuspended)
             {
@@ -453,21 +629,63 @@ public sealed class UsageTrackingEngine : IUsageTracker
                     }
                 }
 
-                var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, _settings.IdleThresholdSeconds));
+                var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, settingsSnapshot.IdleThresholdSeconds));
                 var isIdle = _idleDetector.IsIdle(idleThreshold);
                 targetState = isIdle ? TrackingState.Idle : TrackingState.Active;
             }
 
-            _accumulator.AdvanceTo(DateTimeOffset.UtcNow > nowUtc ? DateTimeOffset.UtcNow : nowUtc, targetState, appRecord);
+            _accumulator.AdvanceMonotonic(nowUtc, monotonicTicks, targetState, appRecord);
         }
         finally
         {
             _stateLock.Release();
         }
 
-        if (targetState != previousState)
+        if (!_foregroundMonitor.IsHookActive)
         {
-            TrackingStateChanged?.Invoke(this, targetState);
+            _hookFaulted = true;
+        }
+
+        var effectiveUiState = _consecutiveFlushFailures >= 3
+            ? TrackingState.Error
+            : (_consecutiveFlushFailures > 0 || (_hookFaulted && targetState is TrackingState.Active or TrackingState.Idle))
+                ? TrackingState.Recovering
+                : targetState;
+
+        UpdateReportedState(effectiveUiState);
+    }
+
+    private static UserSettings CloneSettings(UserSettings src) => new()
+    {
+        DailyGoalMinutes = src.DailyGoalMinutes,
+        DailyFocusGoalMinutes = src.DailyFocusGoalMinutes,
+        IdleThresholdSeconds = src.IdleThresholdSeconds,
+        ThemeMode = src.ThemeMode,
+        TrackingEnabled = src.TrackingEnabled,
+        WebsiteTrackingEnabled = src.WebsiteTrackingEnabled,
+        StartWithWindows = src.StartWithWindows,
+        MinimizeToTray = src.MinimizeToTray,
+        DataRetentionDays = src.DataRetentionDays,
+        AutoBackupEnabled = src.AutoBackupEnabled,
+        ShowBreakReminders = src.ShowBreakReminders,
+        ShowLimitAlerts = src.ShowLimitAlerts,
+        ShowFocusNotifications = src.ShowFocusNotifications,
+        ShowDailySummaries = src.ShowDailySummaries,
+        Language = src.Language,
+        BedtimeHour = src.BedtimeHour,
+        BedtimeMinute = src.BedtimeMinute,
+        WakeUpHour = src.WakeUpHour,
+        WakeUpMinute = src.WakeUpMinute,
+        BedtimeRemindersEnabled = src.BedtimeRemindersEnabled,
+        GamificationEnabled = src.GamificationEnabled
+    };
+
+    private void UpdateReportedState(TrackingState newState)
+    {
+        if (newState != _reportedState)
+        {
+            _reportedState = newState;
+            TrackingStateChanged?.Invoke(this, newState);
         }
     }
 
@@ -502,8 +720,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
         if (_disposed)
             return;
 
-        _disposed = true;
         await StopAsync().ConfigureAwait(false);
+        _disposed = true;
         _stateLock.Dispose();
+        _lifecycleLock.Dispose();
     }
 }

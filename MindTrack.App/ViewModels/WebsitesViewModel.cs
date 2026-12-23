@@ -277,22 +277,30 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
 
     private async Task RegisterBridgeAsync()
     {
-        var ok = _browserBridge.RegisterNativeMessagingHosts(CustomExtensionId);
-        if (ok)
+        try
         {
-            var settings = await _settingsRepository.GetSettingsAsync();
-            if (!settings.WebsiteTrackingEnabled)
+            var ok = _browserBridge.RegisterNativeMessagingHosts(CustomExtensionId);
+            if (ok)
             {
-                settings.WebsiteTrackingEnabled = true;
-                await _settingsRepository.SaveSettingsAsync(settings);
-                _websiteTrackingEnabled = true;
-                OnPropertyChanged(nameof(WebsiteTrackingEnabled));
+                var settings = await _settingsRepository.GetSettingsAsync();
+                if (!settings.WebsiteTrackingEnabled)
+                {
+                    settings.WebsiteTrackingEnabled = true;
+                    await _settingsRepository.SaveSettingsAsync(settings);
+                    _websiteTrackingEnabled = true;
+                    OnPropertyChanged(nameof(WebsiteTrackingEnabled));
+                }
+                SetupMessage = "Chrome & Edge native messaging host registered and Website Tracking enabled.";
             }
-            SetupMessage = "Chrome & Edge native messaging host registered and Website Tracking enabled.";
+            else
+            {
+                SetupMessage = "Could not register native messaging host. Check custom Extension ID format (32 characters a-p) and diagnostic logs.";
+            }
         }
-        else
+        catch (Exception ex)
         {
-            SetupMessage = "Failed to register native messaging host in registry.";
+            MindTrackLogger.Error("Websites", "RegisterBridge", "Failed registering browser bridge.", ex);
+            SetupMessage = "Registration failed. Check diagnostic logs.";
         }
     }
 
@@ -301,25 +309,46 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
         var dir = _browserBridge.CurrentStatus.ExtensionDirectory;
         if (Directory.Exists(dir))
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
         }
     }
 
     private async Task SaveWebsiteTrackingSettingAsync(bool enabled)
     {
-        var settings = await _settingsRepository.GetSettingsAsync();
-        settings.WebsiteTrackingEnabled = enabled;
-        await _settingsRepository.SaveSettingsAsync(settings);
+        try
+        {
+            var settings = await _settingsRepository.GetSettingsAsync();
+            settings.WebsiteTrackingEnabled = enabled;
+            await _settingsRepository.SaveSettingsAsync(settings);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Websites", "SaveSetting", "Failed saving WebsiteTrackingEnabled setting.", ex);
+        }
     }
 
     private async Task UpdateCategoryAsync(long websiteId, AppCategory category)
     {
-        await _websiteRepository.UpdateWebsiteCategoryAsync(websiteId, category, userAssigned: true);
+        try
+        {
+            await _websiteRepository.UpdateWebsiteCategoryAsync(websiteId, category, userAssigned: true);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Websites", "UpdateCategory", "Failed updating website category.", ex);
+        }
     }
 
     private async Task UpdateExclusionAsync(long websiteId, bool isExcluded)
     {
-        await _websiteRepository.UpdateWebsiteExclusionAsync(websiteId, isExcluded);
+        try
+        {
+            await _websiteRepository.UpdateWebsiteExclusionAsync(websiteId, isExcluded);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Websites", "UpdateExclusion", "Failed updating website exclusion.", ex);
+        }
     }
 
     public void Dispose()

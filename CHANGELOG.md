@@ -25,6 +25,9 @@
 - Transparent 0–100 Digital Wellbeing Score across 5 habit factors with 30-day trend chart.
 - Local predictive analytics (baseline-gated to 3+ historical days), smart behavioral insights, sleep/digital routine monitoring with bedtime reminders, and optional gamification milestones.
 
-### Milestone 6 — Release Packaging & Final Polish
+### Milestone 6 — Release Packaging, Reliability & Hardening
 - Startup data retention pruning (`DataRetentionDays`) and Settings About documentation links.
+- Verified Win32 foreground hook startup handshake, automatic hook recovery, and monotonic Stopwatch duration accounting immune to clock shifts.
+- Manifest V3 event-driven browser extension tracking (`chrome.storage.local` checkpoints + `chrome.alarms` reconciliation) and bounded 64 KB Native Messaging / Named Pipe bridge.
+- SQLite initialization-time WAL setup, startup `PRAGMA quick_check` corruption preservation and backup restore, `TaskbarCreated` tray icon recovery, URL-sanitized rotated diagnostic logs (`Settings -> Open Diagnostic Logs`), website history clearing, and responsive DPI scaling (`800x500` min size).
 - Inno Setup installer script (`Installer/MindTrack.iss`), portable ZIP packager (`Installer/Build-Release.ps1`), MIT license, privacy policy, and contribution guide.

@@ -17,6 +17,16 @@ public partial class MainWindow : Window
         ThemeService themeService)
     {
         InitializeComponent();
+
+        var workArea = SystemParameters.WorkArea;
+        if (workArea.Width > 0 && workArea.Height > 0)
+        {
+            if (Width > workArea.Width * 0.94)
+                Width = Math.Max(MinWidth, workArea.Width * 0.94);
+            if (Height > workArea.Height * 0.94)
+                Height = Math.Max(MinHeight, workArea.Height * 0.94);
+        }
+
         _viewModel = viewModel;
         _themeService = themeService;
         DataContext = _viewModel;

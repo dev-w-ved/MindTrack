@@ -229,6 +229,10 @@ public sealed class FocusSessionManager : IFocusManager
         {
             // Expected when stopped early.
         }
+        catch (Exception ex)
+        {
+            MindTrack.Core.Services.MindTrackLogger.Error("Focus", "TimerLoop", "Unexpected error inside focus timer loop.", ex);
+        }
     }
 
     private async Task PersistCompletedFocusAndStartBreakAsync(CancellationToken ct)
@@ -311,8 +315,10 @@ public sealed class FocusSessionManager : IFocusManager
 
     private void OnForegroundChanged(object? sender, ForegroundAppInfo? app)
     {
-        if (app is not null)
-            HandleForegroundApp(app);
+        if (_disposed || app is null)
+            return;
+
+        HandleForegroundApp(app);
     }
 
     private void HandleForegroundApp(ForegroundAppInfo app)
@@ -375,9 +381,9 @@ public sealed class FocusSessionManager : IFocusManager
                 _notificationService.ShowNotification(title, message);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore notification setting failures.
+            MindTrack.Core.Services.MindTrackLogger.Warning("Focus", "Notifications", "Failed checking focus notification setting.", ex);
         }
     }
 

@@ -179,6 +179,11 @@
                         <Button Style="{StaticResource SecondaryButtonStyle}" Content="Open Data Folder" Command="{Binding OpenDataFolderCommand}" Margin="0,0,8,8"/>
                         <Button Style="{StaticResource SecondaryButtonStyle}" Content="Reset Settings" Command="{Binding ResetSettingsCommand}" Margin="0,0,8,8"/>
                         <Button Style="{StaticResource SecondaryButtonStyle}"
+                                Content="{Binding ClearWebsiteHistoryLabel}"
+                                Foreground="{DynamicResource WarningBrush}"
+                                Command="{Binding ClearWebsiteHistoryCommand}"
+                                Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}"
                                 Content="{Binding DeleteHistoryLabel}"
                                 Foreground="{DynamicResource DangerBrush}"
                                 Command="{Binding DeleteHistoryCommand}"
@@ -200,7 +205,8 @@
                     <WrapPanel>
                         <Button Style="{StaticResource SecondaryButtonStyle}" Content="Privacy Policy" Command="{Binding OpenPrivacyCommand}" Margin="0,0,8,0"/>
                         <Button Style="{StaticResource SecondaryButtonStyle}" Content="MIT License" Command="{Binding OpenLicenseCommand}" Margin="0,0,8,0"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Release Notes" Command="{Binding OpenChangelogCommand}"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Release Notes" Command="{Binding OpenChangelogCommand}" Margin="0,0,8,0"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Open Diagnostic Logs" Command="{Binding OpenDiagnosticLogsCommand}"/>
                     </WrapPanel>
                 </StackPanel>
             </Border>

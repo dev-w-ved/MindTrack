@@ -470,6 +470,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             TrackingState.Paused => "Tracking Paused",
             TrackingState.Locked => "Session Locked",
             TrackingState.Suspended => "Suspended",
+            TrackingState.Recovering => "Recovering Tracking",
+            TrackingState.Error => "Tracking Error",
             _ => "Stopped"
         };
     }
@@ -478,7 +480,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         var snapshot = await _tracker.GetDashboardSnapshotAsync(DateOnly.FromDateTime(DateTime.Now));
         var activeStr = DurationFormatter.FormatCompact(snapshot.TotalActiveSeconds);
-        var stateTag = _tracker.IsPaused ? "Paused" : "Active";
+        var stateTag = _tracker.CurrentState switch
+        {
+            TrackingState.Active => "Active",
+            TrackingState.Idle => "Idle",
+            TrackingState.Paused => "Paused",
+            TrackingState.Locked => "Locked",
+            TrackingState.Recovering => "Recovering",
+            TrackingState.Error => "Error",
+            _ => "Tracking"
+        };
         _trayIconService.UpdateStatus(
             $"MindTrack — Today: {activeStr} ({stateTag})",
             $"{activeStr} active",

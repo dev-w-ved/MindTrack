@@ -21,8 +21,8 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
     private readonly ConcurrentDictionary<long, int> _breakActiveSeconds = new();
     private readonly ConcurrentDictionary<long, DateTimeOffset> _snoozedUntilUtc = new();
 
-    private List<UsageLimitRule> _limitRules = [];
-    private List<BreakRule> _breakRules = [];
+    private volatile IReadOnlyList<UsageLimitRule> _limitRules = [];
+    private volatile IReadOnlyList<BreakRule> _breakRules = [];
     private string _lastCheckedLocalDate = string.Empty;
     private string _bedtimeNotifiedLocalDate = string.Empty;
     private DateTimeOffset _lastTickUtc = DateTimeOffset.UtcNow;
@@ -92,8 +92,8 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         try
         {
             _lastCheckedLocalDate = today;
-            _limitRules = limits.ToList();
-            _breakRules = breaks.ToList();
+            _limitRules = limits.ToArray();
+            _breakRules = breaks.ToArray();
 
             var validRuleIds = _breakRules.Select(r => r.Id).ToHashSet();
             foreach (var key in _breakActiveSeconds.Keys.Where(k => !validRuleIds.Contains(k)).ToList())
@@ -273,7 +273,18 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                await EvaluateTickAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await EvaluateTickAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    MindTrackLogger.Error("Wellbeing", "MonitorLoop", "Transient failure in break/limit monitoring tick; continuing.", ex);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -434,8 +445,8 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         if (_disposed)
             return;
 
-        _disposed = true;
         await StopAsync().ConfigureAwait(false);
+        _disposed = true;
         _sync.Dispose();
     }
 }

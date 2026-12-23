@@ -79,13 +79,40 @@ public static class WebsiteCategorizer
         }
         else
         {
-            trimmed = trimmed.Split('/')[0].Split('?')[0].Split(':')[0];
+            // Strip any scheme prefix, userinfo credentials (user:pass@), paths, queries, fragments, and ports.
+            var schemeIdx = trimmed.IndexOf("://", StringComparison.Ordinal);
+            if (schemeIdx >= 0)
+                trimmed = trimmed[(schemeIdx + 3)..];
+
+            var slashIdx = trimmed.IndexOfAny(['/', '?', '#']);
+            if (slashIdx >= 0)
+                trimmed = trimmed[..slashIdx];
+
+            var atIdx = trimmed.LastIndexOf('@');
+            if (atIdx >= 0 && atIdx < trimmed.Length - 1)
+                trimmed = trimmed[(atIdx + 1)..];
+            else if (atIdx >= 0)
+                return string.Empty;
+
+            var colonIdx = trimmed.IndexOf(':');
+            if (colonIdx >= 0)
+                trimmed = trimmed[..colonIdx];
         }
 
         if (trimmed.StartsWith("www.", StringComparison.Ordinal))
             trimmed = trimmed[4..];
 
-        return trimmed;
+        trimmed = trimmed.TrimEnd('.');
+        if (trimmed.Length == 0 || trimmed.Length > 255)
+            return string.Empty;
+
+        foreach (var ch in trimmed)
+        {
+            if (!(char.IsAsciiLetterOrDigit(ch) || ch == '.' || ch == '-'))
+                return string.Empty;
+        }
+
+        return trimmed.Contains('.') ? trimmed : string.Empty;
     }
 
     public static AppCategory GetDefaultCategory(string domain)

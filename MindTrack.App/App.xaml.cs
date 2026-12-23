@@ -31,8 +31,11 @@ public partial class App : Application
 
     private ServiceProvider? _serviceProvider;
     private Mutex? _singleInstanceMutex;
+    private bool _ownsMutex;
     private EventWaitHandle? _showWindowEvent;
     private CancellationTokenSource? _ipcWatchCts;
+    private Task? _ipcWatchTask;
+    private Task? _startupMaintenanceTask;
     private MainWindow? _activeWindow;
     private MainViewModel? _activeViewModel;
     private bool _isShuttingDown;
@@ -43,6 +46,7 @@ public partial class App : Application
         RegisterExceptionHandlers();
 
         _singleInstanceMutex = new Mutex(true, MutexName, out var isFirstInstance);
+        _ownsMutex = isFirstInstance;
         if (!isFirstInstance)
         {
             try
@@ -50,9 +54,9 @@ public partial class App : Application
                 using var existingEvent = EventWaitHandle.OpenExisting(ShowEventName);
                 existingEvent.Set();
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore if primary instance is still initializing.
+                MindTrack.Core.Services.MindTrackLogger.Warning("App", "SingleInstance", "Existing instance window event handle could not be signaled.", ex);
             }
             Shutdown(0);
             return;
@@ -75,15 +79,30 @@ public partial class App : Application
             var themeService = _serviceProvider.GetRequiredService<ThemeService>();
             themeService.ApplyTheme(settings.ThemeMode);
 
+            if (!string.IsNullOrWhiteSpace(usageRepo.RecoveryNotice))
+            {
+                MessageBox.Show(
+                    usageRepo.RecoveryNotice,
+                    "MindTrack Database Recovery",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+
+            var maintenanceTasks = new List<Task>();
             if (settings.AutoBackupEnabled)
             {
-                _ = EnsureDailyBackupAsync(usageRepo, _serviceProvider.GetRequiredService<DatabaseOptions>());
+                maintenanceTasks.Add(EnsureDailyBackupAsync(usageRepo, _serviceProvider.GetRequiredService<DatabaseOptions>()));
             }
 
             if (settings.DataRetentionDays is >= 7 and < 3650)
             {
                 var cutoff = DateOnly.FromDateTime(DateTime.Now).AddDays(-settings.DataRetentionDays);
-                _ = usageRepo.PurgeHistoryOlderThanAsync(cutoff);
+                maintenanceTasks.Add(PurgeExpiredHistorySafeAsync(usageRepo, cutoff));
+            }
+
+            if (maintenanceTasks.Count > 0)
+            {
+                _startupMaintenanceTask = Task.WhenAll(maintenanceTasks);
             }
 
             var tracker = _serviceProvider.GetRequiredService<IUsageTracker>();
@@ -102,15 +121,22 @@ public partial class App : Application
             trayService.StartFocusRequested += (_, _) => Dispatcher.BeginInvoke(() => _ = ShowOrCreateWindowAsync(NavPage.Focus));
             trayService.PauseResumeRequested += (_, _) => Dispatcher.BeginInvoke(async () =>
             {
-                if (tracker.IsPaused)
-                    await tracker.ResumeAsync();
-                else
-                    await tracker.PauseAsync();
+                try
+                {
+                    if (tracker.IsPaused)
+                        await tracker.ResumeAsync();
+                    else
+                        await tracker.PauseAsync();
 
-                if (_activeViewModel is not null)
-                    await _activeViewModel.Overview.RefreshAsync();
+                    if (_activeViewModel is not null)
+                        await _activeViewModel.Overview.RefreshAsync();
 
-                await RefreshBackgroundTrayAsync(tracker, trayService);
+                    await RefreshBackgroundTrayAsync(tracker, trayService);
+                }
+                catch (Exception ex)
+                {
+                    LogException("TrayPauseResume", ex);
+                }
             });
             trayService.ExitRequested += (_, _) => Dispatcher.BeginInvoke(async () => await ShutdownApplicationAsync());
 
@@ -195,15 +221,24 @@ public partial class App : Application
         {
             var snapshot = await tracker.GetDashboardSnapshotAsync(DateOnly.FromDateTime(DateTime.Now));
             var activeStr = DurationFormatter.FormatCompact(snapshot.TotalActiveSeconds);
-            var stateTag = tracker.IsPaused ? "Paused" : "Active";
+            var stateTag = tracker.CurrentState switch
+            {
+                MindTrack.Core.Models.TrackingState.Active => "Active",
+                MindTrack.Core.Models.TrackingState.Idle => "Idle",
+                MindTrack.Core.Models.TrackingState.Paused => "Paused",
+                MindTrack.Core.Models.TrackingState.Locked => "Locked",
+                MindTrack.Core.Models.TrackingState.Recovering => "Recovering",
+                MindTrack.Core.Models.TrackingState.Error => "Error",
+                _ => "Tracking"
+            };
             trayService.UpdateStatus(
                 $"MindTrack — Today: {activeStr} ({stateTag})",
                 $"{activeStr} active",
                 tracker.IsPaused);
         }
-        catch
+        catch (Exception ex)
         {
-            // Keep tray updates resilient.
+            MindTrack.Core.Services.MindTrackLogger.Warning("Tray", "Refresh", "Failed updating tray status.", ex);
         }
     }
 
@@ -215,9 +250,9 @@ public partial class App : Application
             using var proc = Process.GetCurrentProcess();
             SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
         }
-        catch
+        catch (Exception ex)
         {
-            // Best-effort memory trim.
+            MindTrack.Core.Services.MindTrackLogger.Warning("App", "MemoryTrim", "Best-effort working set trim failed.", ex);
         }
     }
 
@@ -275,7 +310,7 @@ public partial class App : Application
     {
         _ipcWatchCts = new CancellationTokenSource();
         var ct = _ipcWatchCts.Token;
-        Task.Run(() =>
+        _ipcWatchTask = Task.Run(() =>
         {
             while (!ct.IsCancellationRequested && _showWindowEvent is not null)
             {
@@ -301,9 +336,21 @@ public partial class App : Application
             }
             await repo.CreateDatabaseBackupAsync(backupDir);
         }
-        catch
+        catch (Exception ex)
         {
-            // Best-effort startup backup.
+            MindTrack.Core.Services.MindTrackLogger.Warning("Database", "AutoBackup", "Automatic startup backup failed.", ex);
+        }
+    }
+
+    private static async Task PurgeExpiredHistorySafeAsync(IUsageRepository repo, DateOnly cutoff)
+    {
+        try
+        {
+            await repo.PurgeHistoryOlderThanAsync(cutoff).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            MindTrack.Core.Services.MindTrackLogger.Warning("Database", "RetentionPurge", "Startup data retention cleanup failed.", ex);
         }
     }
 
@@ -313,9 +360,23 @@ public partial class App : Application
             return;
         _isShuttingDown = true;
 
-        _ipcWatchCts?.Cancel();
-        _ipcWatchCts?.Dispose();
-        _ipcWatchCts = null;
+        if (_ipcWatchCts is not null)
+        {
+            _ipcWatchCts.Cancel();
+            if (_ipcWatchTask is not null)
+            {
+                try { await _ipcWatchTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { /* Expected on shutdown. */ }
+                _ipcWatchTask = null;
+            }
+            _ipcWatchCts.Dispose();
+            _ipcWatchCts = null;
+        }
+
+        if (_startupMaintenanceTask is not null)
+        {
+            try { await _startupMaintenanceTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { /* Best-effort startup maintenance settle. */ }
+            _startupMaintenanceTask = null;
+        }
 
         if (_serviceProvider is not null)
         {
@@ -367,16 +428,45 @@ public partial class App : Application
         }
 
         _showWindowEvent?.Dispose();
-        _singleInstanceMutex?.ReleaseMutex();
+        _showWindowEvent = null;
+
+        if (_ownsMutex && _singleInstanceMutex is not null)
+        {
+            try { _singleInstanceMutex.ReleaseMutex(); }
+            catch (ApplicationException) { /* Not owned on shutdown thread. */ }
+            _ownsMutex = false;
+        }
         _singleInstanceMutex?.Dispose();
+        _singleInstanceMutex = null;
         Shutdown(0);
     }
 
     private void RegisterExceptionHandlers()
     {
+        var recentUiErrors = 0;
+        var lastUiErrorUtc = DateTimeOffset.MinValue;
+
         DispatcherUnhandledException += (_, args) =>
         {
             LogException("DispatcherUnhandledException", args.Exception);
+
+            var now = DateTimeOffset.UtcNow;
+            recentUiErrors = (now - lastUiErrorUtc) <= TimeSpan.FromSeconds(10)
+                ? recentUiErrors + 1
+                : 1;
+            lastUiErrorUtc = now;
+
+            if (IsFatalException(args.Exception) || recentUiErrors > 3)
+            {
+                args.Handled = false;
+                MessageBox.Show(
+                    "MindTrack encountered a critical unexpected error and needs to close.\n\nDiagnostic details were written to the local logs folder (Settings -> Open Diagnostic Logs).",
+                    "MindTrack Critical Error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+                return;
+            }
+
             args.Handled = true;
         };
 
@@ -393,24 +483,25 @@ public partial class App : Application
         };
     }
 
+    private static bool IsFatalException(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is OutOfMemoryException
+                or StackOverflowException
+                or AccessViolationException
+                or AppDomainUnloadedException
+                or BadImageFormatException
+                or InvalidProgramException)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void LogException(string source, Exception ex)
     {
-        try
-        {
-            var envDir = Environment.GetEnvironmentVariable("MINDTRACK_DATA_DIR");
-            var dir = !string.IsNullOrWhiteSpace(envDir)
-                ? envDir
-                : System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "MindTrack");
-            System.IO.Directory.CreateDirectory(dir);
-            var logPath = System.IO.Path.Combine(dir, "mindtrack-errors.log");
-            var entry = $"[{DateTimeOffset.Now:O}] [{source}] {ex}{Environment.NewLine}";
-            System.IO.File.AppendAllText(logPath, entry);
-        }
-        catch
-        {
-            // Ignore logging failures.
-        }
+        MindTrack.Core.Services.MindTrackLogger.Error("App", source, ex.Message, ex);
     }
 }

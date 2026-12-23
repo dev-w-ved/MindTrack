@@ -1,6 +1,8 @@
 # .NET / Visual Studio
 bin/
 obj/
+**/bin/
+**/obj/
 .vs/
 *.user
 *.suo
@@ -31,7 +33,16 @@ Installer/Output/
 *.exe
 !Installer/Assets/*.exe
 
+# Debug symbols
+*.pdb
+*.mdb
+
 # OS files
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# IDE and temporary files
+.vscode/
+*.tmp
+*.bak

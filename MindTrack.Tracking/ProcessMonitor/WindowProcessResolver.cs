@@ -27,7 +27,7 @@ public sealed class WindowProcessResolver
 
     public ForegroundAppInfo? ResolveFromWindow(IntPtr hwnd)
     {
-        if (hwnd == IntPtr.Zero)
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd))
             return null;
 
         _ = NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
@@ -49,6 +49,16 @@ public sealed class WindowProcessResolver
                     pid = childPid;
                     exePath = childPath;
                     exeName = Path.GetFileName(childPath);
+                }
+                else
+                {
+                    var fallbackChildName = TryFallbackProcessName(childPid);
+                    if (!string.IsNullOrWhiteSpace(fallbackChildName))
+                    {
+                        pid = childPid;
+                        exePath = null;
+                        exeName = fallbackChildName;
+                    }
                 }
             }
         }
@@ -76,21 +86,35 @@ public sealed class WindowProcessResolver
             DateTimeOffset.UtcNow);
     }
 
-    private static uint ResolveUwpChildProcessId(IntPtr parentHwnd, uint hostPid)
+    private uint ResolveUwpChildProcessId(IntPtr parentHwnd, uint hostPid)
     {
-        uint foundPid = 0;
+        uint coreWindowPid = 0;
+        uint firstOtherPid = 0;
+        var classBuf = new char[128];
+
         NativeMethods.EnumChildWindows(parentHwnd, (childHwnd, lParam) =>
         {
             _ = NativeMethods.GetWindowThreadProcessId(childHwnd, out var childPid);
-            if (childPid != 0 && childPid != hostPid)
+            if (childPid == 0 || childPid == hostPid || childPid == (uint)_ownProcessId)
+                return true;
+
+            if (firstOtherPid == 0)
+                firstOtherPid = childPid;
+
+            var len = NativeMethods.GetClassName(childHwnd, classBuf, classBuf.Length);
+            if (len > 0)
             {
-                foundPid = childPid;
-                return false;
+                var className = new string(classBuf, 0, len);
+                if (string.Equals(className, "Windows.UI.Core.CoreWindow", StringComparison.Ordinal))
+                {
+                    coreWindowPid = childPid;
+                    return false;
+                }
             }
             return true;
         }, IntPtr.Zero);
 
-        return foundPid;
+        return coreWindowPid != 0 ? coreWindowPid : firstOtherPid;
     }
 
     private static string? TryGetProcessExecutablePath(uint pid)
@@ -120,10 +144,16 @@ public sealed class WindowProcessResolver
         try
         {
             using var proc = Process.GetProcessById((int)pid);
-            return proc.ProcessName + ".exe";
+            return string.IsNullOrWhiteSpace(proc.ProcessName) ? null : proc.ProcessName + ".exe";
         }
-        catch
+        catch (ArgumentException)
         {
+            // Process exited before resolution.
+            return null;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Tracking", "ProcessLookup", $"Fallback process lookup failed for PID {pid}", ex);
             return null;
         }
     }
@@ -147,8 +177,9 @@ public sealed class WindowProcessResolver
                     : info.FileDescription;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            MindTrackLogger.Warning("Tracking", "VersionInfo", $"Failed reading version info for '{Path.GetFileName(exePath)}'", ex);
             description = null;
         }
 

@@ -1,9 +1,11 @@
 param(
     [switch]$SelfContained = $false,
+    [switch]$NoRestore = $false,
     [string]$Version = "0.1.0"
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 $root = Split-Path -Parent $PSScriptRoot
 $outputRoot = Join-Path $PSScriptRoot "Output"
 $portableDir = Join-Path $outputRoot "Portable\MindTrack"
@@ -13,26 +15,38 @@ Write-Host "Stopping any running MindTrack processes..."
 Get-Process MindTrack -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process MindTrack.NativeHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
+$extraArgs = @("--disable-build-servers", "-m:1")
+if ($NoRestore) { $extraArgs += "--no-restore" }
+
 Write-Host "Running automated tests..."
-dotnet test (Join-Path $root "MindTrack.Tests\MindTrack.Tests.csproj") -c Release --disable-build-servers
+dotnet test (Join-Path $root "MindTrack.Tests\MindTrack.Tests.csproj") -c Release @extraArgs
 if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
 
 if (Test-Path $portableDir) { Remove-Item -Recurse -Force $portableDir }
 New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
 
 $scFlag = if ($SelfContained) { "true" } else { "false" }
+$ridArgs = if ($NoRestore) { @() } else { @("-r", "win-x64", "--self-contained", $scFlag) }
 
 Write-Host "Publishing MindTrack.App ($scFlag self-contained)..."
 dotnet publish (Join-Path $root "MindTrack.App\MindTrack.App.csproj") `
-    -c Release -r win-x64 --self-contained $scFlag `
-    -o $portableDir --disable-build-servers
+    -c Release @ridArgs `
+    -o $portableDir @extraArgs
 if ($LASTEXITCODE -ne 0) { throw "Publish MindTrack.App failed." }
 
 Write-Host "Publishing MindTrack.NativeHost..."
 dotnet publish (Join-Path $root "MindTrack.NativeHost\MindTrack.NativeHost.csproj") `
-    -c Release -r win-x64 --self-contained $scFlag `
-    -o $portableDir --disable-build-servers
+    -c Release @ridArgs `
+    -o $portableDir @extraArgs
 if ($LASTEXITCODE -ne 0) { throw "Publish MindTrack.NativeHost failed." }
+
+$runtimesDir = Join-Path $portableDir "runtimes"
+if (Test-Path $runtimesDir) {
+    Get-ChildItem -Path $runtimesDir -Directory | Where-Object { $_.Name -ne "win-x64" } | Remove-Item -Recurse -Force
+}
+
+# Remove development symbol files from end-user portable/installer output
+Get-ChildItem -Path $portableDir -Recurse -Filter "*.pdb" -File | Remove-Item -Force
 
 Write-Host "Copying Browser Extension and Release Documentation..."
 Copy-Item -Recurse -Force (Join-Path $root "MindTrack.BrowserExtension") (Join-Path $portableDir "MindTrack.BrowserExtension")

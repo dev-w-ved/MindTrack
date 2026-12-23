@@ -1,5 +1,6 @@
 using Microsoft.Win32;
 using MindTrack.Core.Interfaces;
+using MindTrack.Core.Services;
 
 namespace MindTrack.Tracking.WindowsIntegration;
 
@@ -15,8 +16,9 @@ public sealed class RegistryStartupManager : IStartupManager
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
             return key?.GetValue(ValueName) is string val && !string.IsNullOrWhiteSpace(val);
         }
-        catch
+        catch (Exception ex)
         {
+            MindTrackLogger.Warning("Startup", "RegistryRead", "Could not read Windows startup registry entry.", ex);
             return false;
         }
     }
@@ -44,9 +46,9 @@ public sealed class RegistryStartupManager : IStartupManager
                 key.DeleteValue(ValueName, throwOnMissingValue: false);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Startup registry updates should not crash settings persistence.
+            MindTrackLogger.Warning("Startup", "RegistryWrite", $"Could not update Windows startup setting (enabled={enabled}).", ex);
         }
     }
 }

@@ -4,6 +4,7 @@ namespace MindTrack.Core.Interfaces;
 
 public interface IUsageRepository
 {
+    string? RecoveryNotice => null;
     Task InitializeAsync(CancellationToken ct = default);
     Task<AppRecord> UpsertApplicationAsync(
         string executableName,

@@ -31,6 +31,7 @@ public sealed class TopAppRowViewModel
 public sealed class OverviewViewModel : ObservableObject
 {
     private readonly IUsageTracker _tracker;
+    private readonly IWebsiteRepository _websiteRepository;
     private readonly AppIconService _iconService;
     private readonly ThemeService _themeService;
     private readonly ObservableValue[] _hourlyValues;
@@ -65,6 +66,7 @@ public sealed class OverviewViewModel : ObservableObject
 
     private bool _hasActivityData;
     private bool _hasTopApps;
+    private string _websiteSummaryText = "No browser activity yet";
     private string _currentAppBanner = "Waiting for window activity...";
     private TrackingState _trackingState = TrackingState.Stopped;
     private bool _isPaused;
@@ -77,10 +79,12 @@ public sealed class OverviewViewModel : ObservableObject
 
     public OverviewViewModel(
         IUsageTracker tracker,
+        IWebsiteRepository websiteRepository,
         AppIconService iconService,
         ThemeService themeService)
     {
         _tracker = tracker;
+        _websiteRepository = websiteRepository;
         _iconService = iconService;
         _themeService = themeService;
 
@@ -95,7 +99,7 @@ public sealed class OverviewViewModel : ObservableObject
                 Rx = 4,
                 Ry = 4,
                 MaxBarWidth = 18,
-                AnimationsSpeed = TimeSpan.FromMilliseconds(150),
+                AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = point =>
                 {
                     var hour = Math.Clamp((int)point.Index, 0, 23);
@@ -107,6 +111,7 @@ public sealed class OverviewViewModel : ObservableObject
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         StartFocusCommand = new RelayCommand(() => NavigateRequested?.Invoke(NavPage.Focus));
         ViewApplicationsCommand = new RelayCommand(() => NavigateRequested?.Invoke(NavPage.Applications));
+        ViewWebsitesCommand = new RelayCommand(() => NavigateRequested?.Invoke(NavPage.Websites));
         OpenGoalModalCommand = new RelayCommand(() => OpenGoalModalRequested?.Invoke());
         TakeBreakCommand = new RelayCommand(() => OpenBreakModalRequested?.Invoke());
         TogglePauseCommand = new AsyncRelayCommand(TogglePauseAsync);
@@ -130,6 +135,7 @@ public sealed class OverviewViewModel : ObservableObject
 
     public RelayCommand StartFocusCommand { get; }
     public RelayCommand ViewApplicationsCommand { get; }
+    public RelayCommand ViewWebsitesCommand { get; }
     public RelayCommand OpenGoalModalCommand { get; }
     public RelayCommand TakeBreakCommand { get; }
     public AsyncRelayCommand RefreshCommand { get; }
@@ -164,6 +170,7 @@ public sealed class OverviewViewModel : ObservableObject
 
     public bool HasActivityData { get => _hasActivityData; private set => SetProperty(ref _hasActivityData, value); }
     public bool HasTopApps { get => _hasTopApps; private set => SetProperty(ref _hasTopApps, value); }
+    public string WebsiteSummaryText { get => _websiteSummaryText; private set => SetProperty(ref _websiteSummaryText, value); }
     public string CurrentAppBanner { get => _currentAppBanner; private set => SetProperty(ref _currentAppBanner, value); }
     public TrackingState TrackingState { get => _trackingState; private set => SetProperty(ref _trackingState, value); }
 
@@ -200,6 +207,8 @@ public sealed class OverviewViewModel : ObservableObject
             TrackingState.Locked => "Windows session locked",
             TrackingState.Suspended => "System suspended",
             TrackingState.Idle => "User idle — active clock paused",
+            TrackingState.Recovering => "Recovering foreground tracking monitor...",
+            TrackingState.Error => "Tracking error — check diagnostic logs",
             TrackingState.Active when snapshot.CurrentForegroundApp is not null =>
                 $"Tracking {snapshot.CurrentForegroundApp.DisplayName}",
             _ => "Monitoring active window..."
@@ -300,6 +309,20 @@ public sealed class OverviewViewModel : ObservableObject
             });
         }
         HasTopApps = TopApplications.Count > 0;
+
+        try
+        {
+            var websiteRows = await _websiteRepository.GetDailyWebsiteUsageAsync(today);
+            var totalWebSeconds = websiteRows.Sum(w => w.TotalActiveSeconds);
+            WebsiteSummaryText = totalWebSeconds > 0 && websiteRows.Count > 0
+                ? $"{DurationFormatter.FormatCompact(totalWebSeconds)} across {websiteRows.Count} {(websiteRows.Count == 1 ? "site" : "sites")} (Top: {websiteRows[0].Domain})"
+                : "No browser activity yet";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Overview", "WebSummary", "Failed loading website summary for overview.", ex);
+            WebsiteSummaryText = "Unavailable";
+        }
 
         // Smart Insights
         SmartInsights.Clear();

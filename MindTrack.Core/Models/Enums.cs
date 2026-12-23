@@ -27,7 +27,9 @@ public enum TrackingState
     Idle = 2,
     Paused = 3,
     Locked = 4,
-    Suspended = 5
+    Suspended = 5,
+    Recovering = 6,
+    Error = 7
 }
 
 public enum SessionEndReason

@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using MindTrack.Core.Services;
 
 namespace MindTrack.App.Services;
 
@@ -78,8 +79,9 @@ public sealed class AppIconService
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            MindTrackLogger.Warning("AppIcon", "Extract", $"Failed extracting icon for '{Path.GetFileName(executablePath)}'.", ex);
             result = null;
         }
 

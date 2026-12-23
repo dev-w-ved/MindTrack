@@ -5,6 +5,15 @@ namespace MindTrack.Core.Interfaces;
 public interface IForegroundMonitor : IDisposable
 {
     event EventHandler<ForegroundAppInfo?>? ForegroundChanged;
+    event EventHandler<string>? HookFaulted { add { } remove { } }
+    bool IsHookActive => true;
+    string? LastError => null;
+    bool TryStart(out string? error)
+    {
+        Start();
+        error = null;
+        return true;
+    }
     ForegroundAppInfo? GetCurrentForegroundApp();
     void Start();
     void Stop();

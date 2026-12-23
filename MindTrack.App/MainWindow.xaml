@@ -7,8 +7,8 @@
         Title="MindTrack"
         Width="1240"
         Height="800"
-        MinWidth="960"
-        MinHeight="640"
+        MinWidth="800"
+        MinHeight="500"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource AppBackgroundBrush}"
         Foreground="{DynamicResource PrimaryTextBrush}"
@@ -111,6 +111,7 @@
                             WindowChrome.IsHitTestVisibleInChrome="True"
                             Command="{Binding ToggleSidebarCommand}"
                             ToolTip="Collapse / Expand sidebar"
+                            AutomationProperties.Name="Toggle Navigation Sidebar"
                             Cursor="Hand">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
@@ -142,6 +143,7 @@
                             <Button Command="{Binding DataContext.NavigateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                     CommandParameter="{Binding Page}"
                                     ToolTip="{Binding Title}"
+                                    AutomationProperties.Name="{Binding Title}"
                                     Cursor="Hand"
                                     Margin="0,0,0,3">
                                 <Button.Template>
@@ -223,6 +225,7 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                 <Button Command="{Binding ToggleThemeCommand}"
                                         ToolTip="Switch Dark / Light theme"
+                                        AutomationProperties.Name="Switch Dark or Light Theme"
                                         Cursor="Hand"
                                         Margin="0,0,6,0">
                                     <Button.Template>
@@ -245,6 +248,7 @@
                                 <Button Command="{Binding NavigateCommand}"
                                         CommandParameter="{x:Static vm:NavPage.Settings}"
                                         ToolTip="Settings"
+                                        AutomationProperties.Name="Open Settings"
                                         Cursor="Hand">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
@@ -286,9 +290,9 @@
                            Margin="28,0,0,0"/>
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Style="{StaticResource TitleBarButtonStyle}" Content="—" Click="OnMinimizeClick" ToolTip="Minimize"/>
-                    <Button Style="{StaticResource TitleBarButtonStyle}" Content="□" Click="OnMaximizeRestoreClick" ToolTip="Maximize / Restore"/>
-                    <Button Style="{StaticResource TitleBarCloseButtonStyle}" Content="✕" Click="OnCloseClick" ToolTip="Close"/>
+                    <Button Style="{StaticResource TitleBarButtonStyle}" Content="—" Click="OnMinimizeClick" ToolTip="Minimize" AutomationProperties.Name="Minimize Window"/>
+                    <Button Style="{StaticResource TitleBarButtonStyle}" Content="□" Click="OnMaximizeRestoreClick" ToolTip="Maximize / Restore" AutomationProperties.Name="Maximize or Restore Window"/>
+                    <Button Style="{StaticResource TitleBarCloseButtonStyle}" Content="✕" Click="OnCloseClick" ToolTip="Close" AutomationProperties.Name="Close Window"/>
                 </StackPanel>
             </Grid>
 

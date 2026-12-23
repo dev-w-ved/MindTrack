@@ -1,19 +1,20 @@
+using System.Diagnostics;
 using System.Globalization;
 using MindTrack.Core.Models;
 
 namespace MindTrack.Tracking.SessionManager;
 
 /// <summary>
-/// Pure deterministic state & time-slice engine that accounts for active vs idle durations,
-/// splits sessions cleanly across clock hours and midnight boundaries, and prevents negative
-/// or anomalous sleep-gap durations.
+/// Deterministic state & time-slice engine that accounts for active vs idle durations,
+/// splits sessions cleanly across clock hours and midnight boundaries, supports monotonic duration clocks,
+/// and prevents negative or anomalous sleep-gap durations.
 /// </summary>
 public sealed class SessionTimeAccumulator
 {
     public static readonly TimeSpan DefaultMaxStepGap = TimeSpan.FromSeconds(15);
 
     private readonly object _sync = new();
-    private readonly TimeZoneInfo _timeZone;
+    private readonly TimeZoneInfo? _explicitTimeZone;
     private readonly TimeSpan _maxStepGap;
     private readonly List<BufferedSlice> _pendingSlices = [];
 
@@ -21,13 +22,16 @@ public sealed class SessionTimeAccumulator
     private AppRecord? _currentApp;
     private string? _currentGroupId;
     private DateTimeOffset? _lastTickUtc;
+    private long? _lastMonotonicTicks;
     private TrackingState _state = TrackingState.Stopped;
 
     public SessionTimeAccumulator(TimeZoneInfo? timeZone = null, TimeSpan? maxStepGap = null)
     {
-        _timeZone = timeZone ?? TimeZoneInfo.Local;
+        _explicitTimeZone = timeZone;
         _maxStepGap = maxStepGap ?? DefaultMaxStepGap;
     }
+
+    private TimeZoneInfo CurrentTimeZone => _explicitTimeZone ?? TimeZoneInfo.Local;
 
     public TrackingState State
     {
@@ -60,41 +64,67 @@ public sealed class SessionTimeAccumulator
             var prevUtc = _lastTickUtc.Value;
             if (nowUtc <= prevUtc)
             {
-                // Ignore backwards/duplicate clock timestamps without moving cursor backwards.
                 return;
             }
 
             var rawDelta = nowUtc - prevUtc;
             var effectiveEndUtc = rawDelta > _maxStepGap ? prevUtc + _maxStepGap : nowUtc;
 
-            // Credit elapsed time before switching state/app using the previous state and app.
             if (effectiveEndUtc > prevUtc && _currentApp is not null && IsCountingState(_state))
             {
-                var countAsActive = _state == TrackingState.Active;
-                AccumulateInterval(prevUtc, effectiveEndUtc, countAsActive);
+                AccumulateInterval(prevUtc, effectiveEndUtc, _state == TrackingState.Active);
             }
 
             _lastTickUtc = nowUtc;
+            ApplyStateTransition(nowUtc, targetState, foregroundApp);
+        }
+    }
 
-            var appChanged = !AppsEqual(_currentApp, foregroundApp);
-            var enteringBlockedState = !IsCountingState(targetState);
-
-            if (enteringBlockedState || foregroundApp is null)
+    /// <summary>
+    /// Advances usage accounting using monotonic Stopwatch ticks for duration (immune to NTP/manual clock shifts)
+    /// and wall-clock UTC for local calendar hour/day reporting.
+    /// </summary>
+    public void AdvanceMonotonic(
+        DateTimeOffset wallNowUtc,
+        long monotonicTicks,
+        TrackingState targetState,
+        AppRecord? foregroundApp)
+    {
+        lock (_sync)
+        {
+            if (_lastMonotonicTicks is null)
             {
-                CloseCurrentSlice(MapEndReason(targetState));
-                _currentApp = foregroundApp;
-                _currentGroupId = null;
+                _lastMonotonicTicks = monotonicTicks;
+                _lastTickUtc = wallNowUtc;
                 _state = targetState;
+                if (IsCountingState(targetState) && foregroundApp is not null)
+                {
+                    StartNewGroup(foregroundApp, wallNowUtc);
+                }
                 return;
             }
 
-            if (appChanged || _currentGroupId is null)
+            var elapsed = Stopwatch.GetElapsedTime(_lastMonotonicTicks.Value, monotonicTicks);
+            _lastMonotonicTicks = monotonicTicks;
+            _lastTickUtc = wallNowUtc;
+
+            if (elapsed > TimeSpan.Zero && _currentApp is not null && IsCountingState(_state))
             {
-                CloseCurrentSlice(SessionEndReason.AppSwitched);
-                StartNewGroup(foregroundApp, nowUtc);
+                var clamped = elapsed > _maxStepGap ? _maxStepGap : elapsed;
+                var segStartUtc = wallNowUtc - clamped;
+                AccumulateInterval(segStartUtc, wallNowUtc, _state == TrackingState.Active);
             }
 
-            _state = targetState;
+            ApplyStateTransition(wallNowUtc, targetState, foregroundApp);
+        }
+    }
+
+    public void ResetMonotonicAnchor(DateTimeOffset wallNowUtc, long monotonicTicks)
+    {
+        lock (_sync)
+        {
+            _lastTickUtc = wallNowUtc;
+            _lastMonotonicTicks = monotonicTicks;
         }
     }
 
@@ -110,9 +140,65 @@ public sealed class SessionTimeAccumulator
             }
 
             _lastTickUtc = nowUtc;
+            _lastMonotonicTicks = null;
             CloseCurrentSlice(reason);
             _currentGroupId = null;
         }
+    }
+
+    /// <summary>
+    /// Closes the current active session using monotonic Stopwatch ticks so wall-clock jumps right before shutdown
+    /// never inflate or discard the final segment duration.
+    /// </summary>
+    public void ForceCloseCurrent(DateTimeOffset wallNowUtc, long monotonicTicks, SessionEndReason reason)
+    {
+        lock (_sync)
+        {
+            if (_lastMonotonicTicks is not null && _currentApp is not null && IsCountingState(_state))
+            {
+                var elapsed = Stopwatch.GetElapsedTime(_lastMonotonicTicks.Value, monotonicTicks);
+                if (elapsed > TimeSpan.Zero)
+                {
+                    var clamped = elapsed > _maxStepGap ? _maxStepGap : elapsed;
+                    var segStartUtc = wallNowUtc - clamped;
+                    AccumulateInterval(segStartUtc, wallNowUtc, _state == TrackingState.Active);
+                }
+            }
+            else if (_lastTickUtc is not null && wallNowUtc > _lastTickUtc.Value && _currentApp is not null && IsCountingState(_state))
+            {
+                var delta = wallNowUtc - _lastTickUtc.Value;
+                var effectiveEnd = delta > _maxStepGap ? _lastTickUtc.Value + _maxStepGap : wallNowUtc;
+                AccumulateInterval(_lastTickUtc.Value, effectiveEnd, _state == TrackingState.Active);
+            }
+
+            _lastTickUtc = wallNowUtc;
+            _lastMonotonicTicks = null;
+            CloseCurrentSlice(reason);
+            _currentGroupId = null;
+        }
+    }
+
+    private void ApplyStateTransition(DateTimeOffset nowUtc, TrackingState targetState, AppRecord? foregroundApp)
+    {
+        var appChanged = !AppsEqual(_currentApp, foregroundApp);
+        var enteringBlockedState = !IsCountingState(targetState);
+
+        if (enteringBlockedState || foregroundApp is null)
+        {
+            CloseCurrentSlice(MapEndReason(targetState));
+            _currentApp = foregroundApp;
+            _currentGroupId = null;
+            _state = targetState;
+            return;
+        }
+
+        if (appChanged || _currentGroupId is null)
+        {
+            CloseCurrentSlice(SessionEndReason.AppSwitched);
+            StartNewGroup(foregroundApp, nowUtc);
+        }
+
+        _state = targetState;
     }
 
     public IReadOnlyList<PendingCommitItem> SnapshotForFlush()
@@ -202,10 +288,11 @@ public sealed class SessionTimeAccumulator
 
     private void AccumulateInterval(DateTimeOffset startUtc, DateTimeOffset endUtc, bool isActive)
     {
+        var tz = CurrentTimeZone;
         var cursorUtc = startUtc;
         while (cursorUtc < endUtc)
         {
-            var localStart = TimeZoneInfo.ConvertTime(cursorUtc, _timeZone);
+            var localStart = TimeZoneInfo.ConvertTime(cursorUtc, tz);
             var nextHourLocal = new DateTimeOffset(
                 localStart.Year,
                 localStart.Month,
@@ -218,7 +305,6 @@ public sealed class SessionTimeAccumulator
             var nextBoundaryUtc = nextHourLocal.ToUniversalTime();
             var segmentEndUtc = endUtc <= nextBoundaryUtc ? endUtc : nextBoundaryUtc;
 
-            // Guard against DST edge where nextHourLocal might equal or precede cursorUtc.
             if (segmentEndUtc <= cursorUtc)
             {
                 segmentEndUtc = endUtc;
@@ -260,7 +346,7 @@ public sealed class SessionTimeAccumulator
     {
         _currentApp = app;
         _currentGroupId = Guid.NewGuid().ToString("N");
-        var localNow = TimeZoneInfo.ConvertTime(nowUtc, _timeZone);
+        var localNow = TimeZoneInfo.ConvertTime(nowUtc, CurrentTimeZone);
         _currentSlice = new BufferedSlice(
             _currentGroupId,
             app,
@@ -298,6 +384,8 @@ public sealed class SessionTimeAccumulator
         TrackingState.Locked => SessionEndReason.Locked,
         TrackingState.Suspended => SessionEndReason.Suspended,
         TrackingState.Stopped => SessionEndReason.Shutdown,
+        TrackingState.Error => SessionEndReason.Shutdown,
+        TrackingState.Recovering => SessionEndReason.Checkpoint,
         _ => SessionEndReason.AppSwitched
     };
 

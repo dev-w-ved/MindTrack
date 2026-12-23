@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -15,6 +17,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 {
     public const string NativeHostName = "com.mindtrack.bridge";
     public const string DefaultPinnedExtensionId = "lhhbeldiebmhccdjinllhfbbdeehoche";
+    public const int MaxMessageBytes = 64 * 1024;
+    private const int MaxConcurrentClients = 16;
 
     private const string ChromeNativeHostsKey = @"Software\Google\Chrome\NativeMessagingHosts\" + NativeHostName;
     private const string EdgeNativeHostsKey = @"Software\Microsoft\Edge\NativeMessagingHosts\" + NativeHostName;
@@ -28,19 +32,24 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     private readonly string _pipeName;
     private readonly string _extensionDirectory;
     private readonly object _statusSync = new();
+    private readonly SemaphoreSlim _clientGate = new(MaxConcurrentClients, MaxConcurrentClients);
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly ConcurrentDictionary<long, (NamedPipeServerStream Pipe, Task Completion)> _activeClients = new();
+    private long _nextClientId;
 
     private BrowserBridgeStatus _status;
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
     private bool _started;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public BrowserBridgeServer(
         IWebsiteRepository websiteRepository,
         ISettingsRepository settingsRepository,
         ILimitsRepository limitsRepository,
         IUsageTracker usageTracker,
-        IFocusManager focusManager)
+        IFocusManager focusManager,
+        string? pipeNameOverride = null)
     {
         _websiteRepository = websiteRepository;
         _settingsRepository = settingsRepository;
@@ -49,7 +58,9 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         _focusManager = focusManager;
 
         var sanitizedUser = new string(Environment.UserName.Where(char.IsLetterOrDigit).ToArray());
-        _pipeName = $"MindTrack_BrowserBridge_{sanitizedUser}";
+        _pipeName = string.IsNullOrWhiteSpace(pipeNameOverride)
+            ? $"MindTrack_BrowserBridge_{sanitizedUser}"
+            : pipeNameOverride;
         _extensionDirectory = ResolveExtensionDirectory();
 
         _status = new BrowserBridgeStatus(
@@ -71,39 +82,87 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
     public async Task StartAsync(CancellationToken ct = default)
     {
-        if (_started || _disposed)
-            return;
-
-        var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
-        lock (_statusSync)
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            _status = _status with
-            {
-                IsWebsiteTrackingEnabled = settings.WebsiteTrackingEnabled,
-                IsNativeHostRegistered = CheckNativeHostRegistered()
-            };
-        }
+            if (_started || _disposed)
+                return;
 
-        _cts = new CancellationTokenSource();
-        _listenTask = Task.Run(() => RunPipeListenerAsync(_cts.Token));
-        _started = true;
+            var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
+            lock (_statusSync)
+            {
+                _status = _status with
+                {
+                    IsWebsiteTrackingEnabled = settings.WebsiteTrackingEnabled,
+                    IsNativeHostRegistered = CheckNativeHostRegistered()
+                };
+            }
+
+            _cts = new CancellationTokenSource();
+            _listenTask = Task.Run(() => RunPipeListenerAsync(_cts.Token));
+            _started = true;
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        if (!_started)
-            return;
-
-        _started = false;
-        if (_cts is not null)
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            await _cts.CancelAsync().ConfigureAwait(false);
-            if (_listenTask is not null)
+            if (!_started)
+                return;
+
+            _started = false;
+            if (_cts is not null)
             {
-                try { await _listenTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                await _cts.CancelAsync().ConfigureAwait(false);
+                if (_listenTask is not null)
+                {
+                    try { await _listenTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                    _listenTask = null;
+                }
+
+                var active = _activeClients.Values.ToArray();
+                if (active.Length > 0)
+                {
+                    try
+                    {
+                        await Task.WhenAll(active.Select(x => x.Completion)).WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Force-close lingering pipes so client reads exit promptly before semaphore disposal.
+                        foreach (var entry in _activeClients.Values.ToArray())
+                        {
+                            try { entry.Pipe.Dispose(); } catch { /* ignore closing disposed pipe */ }
+                        }
+
+                        var remaining = _activeClients.Values.Select(x => x.Completion).ToArray();
+                        if (remaining.Length > 0)
+                        {
+                            try
+                            {
+                                await Task.WhenAll(remaining).WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                // Bounded shutdown timeout elapsed.
+                            }
+                        }
+                    }
+                }
+
+                _cts.Dispose();
+                _cts = null;
             }
-            _cts.Dispose();
-            _cts = null;
+        }
+        finally
+        {
+            _lifecycleLock.Release();
         }
     }
 
@@ -125,53 +184,69 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             {
                 _status = _status with { IsNativeHostRegistered = true };
             }
+            if (!_disposed)
+        {
             StatusChanged?.Invoke(this, CurrentStatus);
+        }
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            MindTrackLogger.Error("BrowserBridge", "Registration", "Failed to register Native Messaging hosts in registry.", ex);
             return false;
         }
     }
 
     public async Task<string> ProcessIncomingMessageJsonAsync(string json, CancellationToken ct = default)
     {
-        var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
-        var nowUtc = DateTimeOffset.UtcNow;
+        if (string.IsNullOrWhiteSpace(json) || Encoding.UTF8.GetByteCount(json) > MaxMessageBytes)
+        {
+            return JsonSerializer.Serialize(new { ok = false, reason = "message_too_large_or_empty" });
+        }
 
         string? type = null;
         string? rawDomain = null;
         string? browserName = null;
         int activeSeconds = 0;
         int visitDelta = 0;
+        bool? setEnabledValue = null;
 
         try
         {
             using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return JsonSerializer.Serialize(new { ok = false, reason = "invalid_payload_type" });
+
             var root = doc.RootElement;
-            if (root.TryGetProperty("type", out var tProp)) type = tProp.GetString();
-            if (root.TryGetProperty("domain", out var dProp)) rawDomain = dProp.GetString();
-            if (root.TryGetProperty("browser", out var bProp)) browserName = bProp.GetString();
-            if (root.TryGetProperty("activeSeconds", out var sProp) && sProp.TryGetInt32(out var sVal)) activeSeconds = sVal;
-            if (root.TryGetProperty("visitDelta", out var vProp) && vProp.TryGetInt32(out var vVal)) visitDelta = vVal;
+            if (root.TryGetProperty("type", out var tProp) && tProp.ValueKind == JsonValueKind.String)
+                type = tProp.GetString();
+            if (root.TryGetProperty("domain", out var dProp) && dProp.ValueKind == JsonValueKind.String)
+                rawDomain = dProp.GetString();
+            if (root.TryGetProperty("browser", out var bProp) && bProp.ValueKind == JsonValueKind.String)
+                browserName = bProp.GetString();
+            if (root.TryGetProperty("activeSeconds", out var sProp) && sProp.TryGetInt32(out var sVal))
+                activeSeconds = sVal;
+            if (root.TryGetProperty("visitDelta", out var vProp) && vProp.TryGetInt32(out var vVal))
+                visitDelta = vVal;
+            if (root.TryGetProperty("enabled", out var enProp) && enProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                setEnabledValue = enProp.GetBoolean();
         }
-        catch
+        catch (JsonException ex)
         {
+            MindTrackLogger.Warning("BrowserBridge", "JsonParse", "Rejected malformed browser bridge message.", ex);
             return JsonSerializer.Serialize(new { ok = false, reason = "invalid_json" });
         }
 
-        if (string.Equals(type, "set_enabled", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(type))
+            return JsonSerializer.Serialize(new { ok = false, reason = "missing_type" });
+
+        var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
+        var nowUtc = DateTimeOffset.UtcNow;
+
+        if (string.Equals(type, "set_enabled", StringComparison.OrdinalIgnoreCase) && setEnabledValue.HasValue)
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("enabled", out var enProp))
-                {
-                    settings.WebsiteTrackingEnabled = enProp.GetBoolean();
-                    await _settingsRepository.SaveSettingsAsync(settings, ct).ConfigureAwait(false);
-                }
-            }
-            catch { }
+            settings.WebsiteTrackingEnabled = setEnabledValue.Value;
+            await _settingsRepository.SaveSettingsAsync(settings, ct).ConfigureAwait(false);
         }
 
         var normalizedDomain = WebsiteCategorizer.NormalizeDomain(rawDomain ?? string.Empty);
@@ -181,7 +256,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             trackingAllowed &&
             !string.IsNullOrWhiteSpace(normalizedDomain))
         {
-            var clampedSec = Math.Clamp(activeSeconds, 0, 30);
+            var clampedSec = Math.Clamp(activeSeconds, 0, 120);
             var clampedVisits = Math.Clamp(visitDelta, 0, 10);
 
             var defaultCat = WebsiteCategorizer.GetDefaultCategory(normalizedDomain);
@@ -200,18 +275,25 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             }
         }
 
+        var safeBrowser = string.IsNullOrWhiteSpace(browserName)
+            ? null
+            : (browserName.Length > 40 ? browserName[..40] : browserName.Trim());
+
         lock (_statusSync)
         {
             _status = _status with
             {
                 IsConnected = true,
                 IsWebsiteTrackingEnabled = settings.WebsiteTrackingEnabled,
-                LastBrowserName = string.IsNullOrWhiteSpace(browserName) ? _status.LastBrowserName : browserName,
+                LastBrowserName = safeBrowser ?? _status.LastBrowserName,
                 LastDomain = string.IsNullOrWhiteSpace(normalizedDomain) ? _status.LastDomain : normalizedDomain,
                 LastHeartbeatUtc = nowUtc
             };
         }
-        StatusChanged?.Invoke(this, CurrentStatus);
+        if (!_disposed)
+        {
+            StatusChanged?.Invoke(this, CurrentStatus);
+        }
 
         var focusState = _focusManager.CurrentState;
         var blockedDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -257,17 +339,30 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
     private async Task RunPipeListenerAsync(CancellationToken ct)
     {
-        var pipeSecurity = CreateCurrentUserPipeSecurity();
+        PipeSecurity pipeSecurity;
+        try
+        {
+            pipeSecurity = CreateCurrentUserPipeSecurity();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("BrowserBridge", "PipeSecurity", "Failed creating current-user pipe security descriptor.", ex);
+            return;
+        }
 
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream? server = null;
+            var gateAcquired = false;
             try
             {
+                await _clientGate.WaitAsync(ct).ConfigureAwait(false);
+                gateAcquired = true;
+
                 server = NamedPipeServerStreamAcl.Create(
                     _pipeName,
                     PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
+                    MaxConcurrentClients,
                     PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous,
                     inBufferSize: 4096,
@@ -275,18 +370,43 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                     pipeSecurity);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-                _ = HandleClientConnectionAsync(server, ct);
+                var capturedServer = server;
                 server = null; // Ownership transferred to client task.
+
+                var clientId = Interlocked.Increment(ref _nextClientId);
+                var doneTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _activeClients[clientId] = (capturedServer, doneTcs.Task);
+                gateAcquired = false;
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleClientConnectionAsync(capturedServer, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _activeClients.TryRemove(clientId, out _);
+                        if (!_disposed)
+                        {
+                            try { _clientGate.Release(); } catch (ObjectDisposedException) { }
+                        }
+                        doneTcs.TrySetResult();
+                    }
+                }, CancellationToken.None);
             }
             catch (OperationCanceledException)
             {
                 server?.Dispose();
+                if (gateAcquired) _clientGate.Release();
                 break;
             }
-            catch
+            catch (Exception ex)
             {
                 server?.Dispose();
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                if (gateAcquired) _clientGate.Release();
+                MindTrackLogger.Warning("BrowserBridge", "PipeListener", "Named pipe listener error; backing off.", ex);
+                try { await Task.Delay(500, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
             }
         }
     }
@@ -297,12 +417,11 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         {
             try
             {
-                using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
                 using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
 
                 while (!ct.IsCancellationRequested && pipe.IsConnected)
                 {
-                    var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                    var line = await ReadBoundedLineAsync(pipe, MaxMessageBytes, ct).ConfigureAwait(false);
                     if (line is null)
                         break;
 
@@ -310,11 +429,47 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                     await writer.WriteLineAsync(response).ConfigureAwait(false);
                 }
             }
-            catch
+            catch (OperationCanceledException)
             {
-                // Client disconnected or canceled.
+                // Expected during shutdown.
+            }
+            catch (IOException)
+            {
+                // Expected when client closes pipe normally.
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Warning("BrowserBridge", "PipeClient", "Error handling browser pipe client.", ex);
             }
         }
+    }
+
+    private static async Task<string?> ReadBoundedLineAsync(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        var single = new byte[1];
+        while (true)
+        {
+            var read = await stream.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (read == 0)
+                return ms.Length == 0 ? null : Encoding.UTF8.GetString(ms.ToArray());
+
+            var b = single[0];
+            if (b == '\n')
+                break;
+            if (b == '\r')
+                continue;
+
+            if (ms.Length >= maxBytes)
+            {
+                MindTrackLogger.Warning("BrowserBridge", "PipeRead", $"Rejected oversized pipe message exceeding {maxBytes} bytes.");
+                return null;
+            }
+
+            ms.WriteByte(b);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     private static PipeSecurity CreateCurrentUserPipeSecurity()
@@ -325,7 +480,69 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         {
             ps.AddAccessRule(new PipeAccessRule(userSid, PipeAccessRights.FullControl, AccessControlType.Allow));
         }
+
+        // If running inside a Windows AppContainer, the token also requires its own AppContainer SID in the DACL.
+        var appContainerSid = TryGetCurrentAppContainerSid();
+        if (appContainerSid is not null)
+        {
+            ps.AddAccessRule(new PipeAccessRule(appContainerSid, PipeAccessRights.FullControl, AccessControlType.Allow));
+        }
+
         return ps;
+    }
+
+    private static SecurityIdentifier? TryGetCurrentAppContainerSid()
+    {
+        const uint tokenQuery = 0x0008;
+        const int tokenIsAppContainer = 29;
+        const int tokenAppContainerSid = 31;
+
+        if (!NativeMethods.OpenProcessToken(NativeMethods.GetCurrentProcess(), tokenQuery, out var hToken))
+            return null;
+
+        try
+        {
+            var flagPtr = Marshal.AllocHGlobal(sizeof(int));
+            try
+            {
+                if (!NativeMethods.GetTokenInformation(hToken, tokenIsAppContainer, flagPtr, sizeof(int), out _) ||
+                    Marshal.ReadInt32(flagPtr) == 0)
+                {
+                    return null;
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(flagPtr);
+            }
+
+            NativeMethods.GetTokenInformation(hToken, tokenAppContainerSid, IntPtr.Zero, 0, out var len);
+            if (len <= 0)
+                return null;
+
+            var sidBuffer = Marshal.AllocHGlobal(len);
+            try
+            {
+                if (!NativeMethods.GetTokenInformation(hToken, tokenAppContainerSid, sidBuffer, len, out _))
+                    return null;
+
+                var pSid = Marshal.ReadIntPtr(sidBuffer);
+                return pSid == IntPtr.Zero ? null : new SecurityIdentifier(pSid);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(sidBuffer);
+            }
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("BrowserBridge", "AppContainerCheck", "Unable to inspect process AppContainer SID.", ex);
+            return null;
+        }
+        finally
+        {
+            NativeMethods.CloseHandle(hToken);
+        }
     }
 
     private static string WriteNativeMessagingManifest(string? customExtensionId)
@@ -346,9 +563,18 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
         if (!string.IsNullOrWhiteSpace(customExtensionId))
         {
-            var cleanedId = customExtensionId.Trim().Replace("chrome-extension://", string.Empty).Trim('/');
-            if (cleanedId.Length >= 16)
-                origins.Add($"chrome-extension://{cleanedId}/");
+            var cleanedId = customExtensionId.Trim()
+                .Replace("chrome-extension://", string.Empty, StringComparison.OrdinalIgnoreCase)
+                .Trim('/')
+                .ToLowerInvariant();
+
+            if (!IsValidChromiumExtensionId(cleanedId))
+            {
+                MindTrackLogger.Warning("BrowserBridge", "Registration", "Rejected invalid Chromium extension ID format.");
+                return string.Empty;
+            }
+
+            origins.Add($"chrome-extension://{cleanedId}/");
         }
 
         var manifest = new
@@ -376,10 +602,24 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             return (!string.IsNullOrWhiteSpace(chromeVal) && File.Exists(chromeVal)) ||
                    (!string.IsNullOrWhiteSpace(edgeVal) && File.Exists(edgeVal));
         }
-        catch
+        catch (Exception ex)
         {
+            MindTrackLogger.Warning("BrowserBridge", "RegistryCheck", "Failed checking Native Messaging registry keys.", ex);
             return false;
         }
+    }
+
+    internal static bool IsValidChromiumExtensionId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || id.Length != 32)
+            return false;
+
+        foreach (var ch in id)
+        {
+            if (ch is < 'a' or > 'p')
+                return false;
+        }
+        return true;
     }
 
     private static string ResolveExtensionDirectory()
@@ -397,7 +637,9 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         if (_disposed)
             return;
 
-        _disposed = true;
         await StopAsync().ConfigureAwait(false);
+        _disposed = true;
+        _clientGate.Dispose();
+        _lifecycleLock.Dispose();
     }
 }

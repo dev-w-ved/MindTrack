@@ -6,6 +6,7 @@ namespace MindTrack.NativeHost;
 
 internal static class Program
 {
+    private const int MaxMessageBytes = 64 * 1024;
     private static readonly string PipeName = BuildPipeName();
 
     private static async Task Main()
@@ -20,7 +21,7 @@ internal static class Program
                 break;
 
             var length = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
-            if (length <= 0 || length > 1024 * 1024)
+            if (length <= 0 || length > MaxMessageBytes)
                 break;
 
             var msgBuf = new byte[length];
@@ -37,17 +38,23 @@ internal static class Program
     {
         try
         {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-            await pipe.ConnectAsync(500).ConfigureAwait(false);
+            await pipe.ConnectAsync(750, cts.Token).ConfigureAwait(false);
 
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
             using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
 
-            await writer.WriteLineAsync(json.Replace("\r", string.Empty).Replace("\n", string.Empty)).ConfigureAwait(false);
-            var response = await reader.ReadLineAsync().ConfigureAwait(false);
+            var cleanJson = json.Replace("\r", string.Empty).Replace("\n", string.Empty);
+            await writer.WriteLineAsync(cleanJson.AsMemory(), cts.Token).ConfigureAwait(false);
+            var response = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
             return string.IsNullOrWhiteSpace(response)
                 ? """{"ok":false,"reason":"empty_response","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}"""
                 : response;
+        }
+        catch (TimeoutException)
+        {
+            return """{"ok":false,"reason":"mindtrack_pipe_timeout","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
         }
         catch
         {

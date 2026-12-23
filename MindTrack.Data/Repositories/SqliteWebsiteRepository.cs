@@ -262,6 +262,36 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
         return map;
     }
 
+    public async Task ClearWebsiteHistoryAsync(CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.Transaction = transaction;
+                cmd.CommandText = """
+                    DELETE FROM WebsiteSessions;
+                    DELETE FROM DailyWebsiteUsage;
+                    """;
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                throw;
+            }
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
     private static WebsiteRecord ReadWebsiteRecord(SqliteDataReader reader) => new()
     {
         Id = reader.GetInt64(0),

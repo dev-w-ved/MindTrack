@@ -153,7 +153,7 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
                 Rx = 3,
                 Ry = 3,
                 MaxBarWidth = 14,
-                AnimationsSpeed = TimeSpan.FromMilliseconds(150),
+                AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = point =>
                 {
                     var idx = Math.Clamp((int)point.Index, 0, _detailLabels.Length - 1);

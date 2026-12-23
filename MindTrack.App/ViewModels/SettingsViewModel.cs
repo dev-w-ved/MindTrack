@@ -17,6 +17,7 @@ public sealed class SettingsViewModel : ObservableObject
 {
     private readonly ISettingsRepository _settingsRepository;
     private readonly IUsageRepository _usageRepository;
+    private readonly IWebsiteRepository _websiteRepository;
     private readonly IUsageTracker _tracker;
     private readonly IStartupManager _startupManager;
     private readonly ThemeService _themeService;
@@ -25,12 +26,14 @@ public sealed class SettingsViewModel : ObservableObject
     private UserSettings _current = new();
     private bool _isLoading;
     private bool _confirmDeletePending;
+    private bool _confirmClearWebsitesPending;
     private string _statusMessage = string.Empty;
     private string _databaseSizeText = "0 KB";
 
     public SettingsViewModel(
         ISettingsRepository settingsRepository,
         IUsageRepository usageRepository,
+        IWebsiteRepository websiteRepository,
         IUsageTracker tracker,
         IStartupManager startupManager,
         ThemeService themeService,
@@ -38,6 +41,7 @@ public sealed class SettingsViewModel : ObservableObject
     {
         _settingsRepository = settingsRepository;
         _usageRepository = usageRepository;
+        _websiteRepository = websiteRepository;
         _tracker = tracker;
         _startupManager = startupManager;
         _themeService = themeService;
@@ -46,7 +50,9 @@ public sealed class SettingsViewModel : ObservableObject
         BackupNowCommand = new AsyncRelayCommand(BackupNowAsync);
         ExportCsvCommand = new AsyncRelayCommand(ExportTodayCsvAsync);
         OpenDataFolderCommand = new RelayCommand(OpenDataFolder);
+        OpenDiagnosticLogsCommand = new RelayCommand(OpenDiagnosticLogs);
         DeleteHistoryCommand = new AsyncRelayCommand(DeleteHistoryAsync);
+        ClearWebsiteHistoryCommand = new AsyncRelayCommand(ClearWebsiteHistoryAsync);
         ResetSettingsCommand = new AsyncRelayCommand(ResetSettingsAsync);
         OpenLicenseCommand = new RelayCommand(() => OpenRepoDocument("LICENSE"));
         OpenPrivacyCommand = new RelayCommand(() => OpenRepoDocument("PRIVACY.md"));
@@ -74,7 +80,9 @@ public sealed class SettingsViewModel : ObservableObject
     public AsyncRelayCommand BackupNowCommand { get; }
     public AsyncRelayCommand ExportCsvCommand { get; }
     public RelayCommand OpenDataFolderCommand { get; }
+    public RelayCommand OpenDiagnosticLogsCommand { get; }
     public AsyncRelayCommand DeleteHistoryCommand { get; }
+    public AsyncRelayCommand ClearWebsiteHistoryCommand { get; }
     public AsyncRelayCommand ResetSettingsCommand { get; }
     public RelayCommand OpenLicenseCommand { get; }
     public RelayCommand OpenPrivacyCommand { get; }
@@ -104,6 +112,20 @@ public sealed class SettingsViewModel : ObservableObject
                 OnPropertyChanged(nameof(DeleteHistoryLabel));
         }
     }
+
+    public bool ConfirmClearWebsitesPending
+    {
+        get => _confirmClearWebsitesPending;
+        private set
+        {
+            if (SetProperty(ref _confirmClearWebsitesPending, value))
+                OnPropertyChanged(nameof(ClearWebsiteHistoryLabel));
+        }
+    }
+
+    public string ClearWebsiteHistoryLabel => ConfirmClearWebsitesPending
+        ? "Confirm: Clear Website History"
+        : "Clear Website History";
 
     public string DeleteHistoryLabel => ConfirmDeletePending
         ? "Confirm: Permanently Delete History"
@@ -301,6 +323,7 @@ public sealed class SettingsViewModel : ObservableObject
             _current = await _settingsRepository.GetSettingsAsync();
             _current.StartWithWindows = _startupManager.IsStartupEnabled();
             ConfirmDeletePending = false;
+            ConfirmClearWebsitesPending = false;
 
             OnPropertyChanged(nameof(StartWithWindows));
             OnPropertyChanged(nameof(MinimizeToTray));
@@ -329,39 +352,63 @@ public sealed class SettingsViewModel : ObservableObject
 
     private async Task SaveAsync()
     {
-        await _settingsRepository.SaveSettingsAsync(_current);
-        _tracker.ReloadSettings(_current);
-        StatusMessage = "Settings saved locally.";
+        try
+        {
+            await _settingsRepository.SaveSettingsAsync(_current);
+            _tracker.ReloadSettings(_current);
+            StatusMessage = "Settings saved locally.";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "Save", "Failed saving settings.", ex);
+            StatusMessage = "Could not save settings locally. Check diagnostic logs.";
+        }
     }
 
     private async Task BackupNowAsync()
     {
-        await _tracker.FlushPendingAsync();
-        var path = await _usageRepository.CreateDatabaseBackupAsync(_databaseOptions.BackupDirectory);
-        StatusMessage = $"Backup created: {Path.GetFileName(path)}";
+        try
+        {
+            await _tracker.FlushPendingAsync();
+            var path = await _usageRepository.CreateDatabaseBackupAsync(_databaseOptions.BackupDirectory);
+            StatusMessage = $"Backup created: {Path.GetFileName(path)}";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "Backup", "Database backup failed.", ex);
+            StatusMessage = "Database backup failed. Check diagnostic logs.";
+        }
     }
 
     private async Task ExportTodayCsvAsync()
     {
-        await _tracker.FlushPendingAsync();
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var rows = await _usageRepository.GetDailyUsageAsync(today);
-
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        var filePath = Path.Combine(docs, $"MindTrack-{today:yyyyMMdd}.csv");
-
-        var sb = new StringBuilder();
-        sb.AppendLine("Date,Application,Executable,Category,ActiveSeconds,IdleSeconds,TotalElapsedSeconds,Sessions");
-        foreach (var r in rows)
+        try
         {
-            var safeDisplay = $"\"{r.DisplayName.Replace("\"", "\"\"")}\"";
-            var safeExe = $"\"{r.ExecutableName.Replace("\"", "\"\"")}\"";
-            sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"{r.LocalDate},{safeDisplay},{safeExe},{r.Category},{r.TotalActiveSeconds},{r.TotalIdleSeconds},{r.TotalElapsedSeconds},{r.SessionCount}"));
-        }
+            await _tracker.FlushPendingAsync();
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var rows = await _usageRepository.GetDailyUsageAsync(today);
 
-        await File.WriteAllTextAsync(filePath, sb.ToString(), Encoding.UTF8);
-        StatusMessage = $"Exported {rows.Count} app rows to {filePath}";
+            var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            var filePath = Path.Combine(docs, $"MindTrack-{today:yyyyMMdd}.csv");
+
+            var sb = new StringBuilder();
+            sb.AppendLine("Date,Application,Executable,Category,ActiveSeconds,IdleSeconds,TotalElapsedSeconds,Sessions");
+            foreach (var r in rows)
+            {
+                var safeDisplay = $"\"{r.DisplayName.Replace("\"", "\"\"")}\"";
+                var safeExe = $"\"{r.ExecutableName.Replace("\"", "\"\"")}\"";
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                    $"{r.LocalDate},{safeDisplay},{safeExe},{r.Category},{r.TotalActiveSeconds},{r.TotalIdleSeconds},{r.TotalElapsedSeconds},{r.SessionCount}"));
+            }
+
+            await File.WriteAllTextAsync(filePath, sb.ToString(), Encoding.UTF8);
+            StatusMessage = $"Exported {rows.Count} app rows to {filePath}";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "ExportCsv", "CSV export failed.", ex);
+            StatusMessage = "CSV export failed. Check diagnostic logs.";
+        }
     }
 
     private void OpenDataFolder()
@@ -369,7 +416,29 @@ public sealed class SettingsViewModel : ObservableObject
         var dir = Path.GetDirectoryName(_databaseOptions.DatabasePath);
         if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+    }
+
+    private void OpenDiagnosticLogs()
+    {
+        try
+        {
+            var logPath = MindTrackLogger.CurrentLogFilePath;
+            var dir = Path.GetDirectoryName(logPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+
+            var target = File.Exists(logPath) ? logPath : dir;
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            }
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Settings", "OpenLogs", "Failed opening diagnostic log path.", ex);
+            StatusMessage = $"Logs location: {MindTrackLogger.CurrentLogFilePath}";
         }
     }
 
@@ -392,6 +461,29 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    private async Task ClearWebsiteHistoryAsync()
+    {
+        if (!ConfirmClearWebsitesPending)
+        {
+            ConfirmClearWebsitesPending = true;
+            StatusMessage = "Click again to confirm deletion of recorded website history.";
+            return;
+        }
+
+        ConfirmClearWebsitesPending = false;
+        try
+        {
+            await _websiteRepository.ClearWebsiteHistoryAsync();
+            StatusMessage = "Website browsing history cleared.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "ClearWebsites", "Failed clearing website history.", ex);
+            StatusMessage = "Could not clear website history. Check diagnostic logs.";
+        }
+    }
+
     private async Task DeleteHistoryAsync()
     {
         if (!ConfirmDeletePending)
@@ -402,18 +494,34 @@ public sealed class SettingsViewModel : ObservableObject
         }
 
         ConfirmDeletePending = false;
-        await _usageRepository.DeleteAllUsageHistoryAsync();
-        StatusMessage = "All usage history cleared.";
-        await LoadAsync();
+        try
+        {
+            await _usageRepository.DeleteAllUsageHistoryAsync();
+            StatusMessage = "All usage history cleared.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "DeleteHistory", "Failed deleting usage history.", ex);
+            StatusMessage = "Could not delete usage history. Check diagnostic logs.";
+        }
     }
 
     private async Task ResetSettingsAsync()
     {
-        await _settingsRepository.ResetAllAsync();
-        _startupManager.SetStartupEnabled(false);
-        await LoadAsync();
-        _themeService.ApplyTheme(_current.ThemeMode);
-        _tracker.ReloadSettings(_current);
-        StatusMessage = "Settings reset to defaults.";
+        try
+        {
+            await _settingsRepository.ResetAllAsync();
+            _startupManager.SetStartupEnabled(false);
+            await LoadAsync();
+            _themeService.ApplyTheme(_current.ThemeMode);
+            _tracker.ReloadSettings(_current);
+            StatusMessage = "Settings reset to defaults.";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "ResetSettings", "Failed resetting settings.", ex);
+            StatusMessage = "Could not reset settings. Check diagnostic logs.";
+        }
     }
 }

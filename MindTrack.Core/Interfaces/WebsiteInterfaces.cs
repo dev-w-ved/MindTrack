@@ -12,6 +12,7 @@ public interface IWebsiteRepository
     Task<IReadOnlyList<DailyWebsiteSummary>> GetDailyWebsiteUsageAsync(DateOnly date, CancellationToken ct = default);
     Task<IReadOnlyList<DailyWebsiteSummary>> GetWebsiteUsageRangeAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByDomainAsync(DateOnly date, CancellationToken ct = default);
+    Task ClearWebsiteHistoryAsync(CancellationToken ct = default);
 }
 
 public interface IBrowserBridgeService : IAsyncDisposable

@@ -73,7 +73,8 @@
                     </Button>
                     <Button Style="{StaticResource SecondaryButtonStyle}"
                             Command="{Binding RefreshCommand}"
-                            ToolTip="Refresh live statistics">
+                            ToolTip="Refresh live statistics"
+                            AutomationProperties.Name="Refresh Overview Statistics">
                         <Path Data="{StaticResource IconRefresh}"
                               Stroke="{DynamicResource PrimaryTextBrush}"
                               StrokeThickness="1.7"
@@ -296,6 +297,20 @@
                                 </StackPanel>
                             </StackPanel>
                         </UniformGrid>
+
+                        <Border Height="1" Background="{DynamicResource SubtleDividerBrush}" Margin="0,14,0,12"/>
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Web browsing today:" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                <TextBlock Text="{Binding WebsiteSummaryText}" FontSize="12" FontWeight="SemiBold" Margin="6,0,0,0"/>
+                            </StackPanel>
+                            <Button Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="10,4"
+                                    HorizontalAlignment="Right"
+                                    Content="Websites"
+                                    AutomationProperties.Name="View Website Usage"
+                                    Command="{Binding ViewWebsitesCommand}"/>
+                        </Grid>
                     </StackPanel>
                 </Border>
 

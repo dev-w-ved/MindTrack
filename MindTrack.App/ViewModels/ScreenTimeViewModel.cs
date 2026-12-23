@@ -260,7 +260,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                 Name = cat.Category.ToString(),
                 Fill = new SolidColorPaint(GetCategoryColor(cat.Category)),
                 InnerRadius = 52,
-                AnimationsSpeed = TimeSpan.FromMilliseconds(200),
+                AnimationsSpeed = TimeSpan.Zero,
                 ToolTipLabelFormatter = p => $"{cat.Category}: {DurationFormatter.FormatCompact(cat.ActiveSeconds)} ({cat.Percentage:0.#}%)"
             });
         }
@@ -325,7 +325,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                 Rx = 4,
                 Ry = 4,
                 MaxBarWidth = values.Length <= 10 ? 28 : 16,
-                AnimationsSpeed = TimeSpan.FromMilliseconds(200),
+                AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = p =>
                 {
                     var idx = Math.Clamp((int)p.Index, 0, tooltipLabels.Length - 1);
@@ -424,30 +424,46 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
 
     private async Task ExportCsvAsync()
     {
-        if (_currentReport is null)
-            await RefreshAsync();
+        try
+        {
+            if (_currentReport is null)
+                await RefreshAsync();
 
-        if (_currentReport is null)
-            return;
+            if (_currentReport is null)
+                return;
 
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        var path = Path.Combine(docs, $"MindTrack-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.csv");
-        await ReportExporter.ExportCsvAsync(_currentReport, path);
-        ExportStatusMessage = $"CSV report saved to {path}";
+            var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            var path = Path.Combine(docs, $"MindTrack-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.csv");
+            await ReportExporter.ExportCsvAsync(_currentReport, path);
+            ExportStatusMessage = $"CSV report saved to {path}";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Analytics", "ExportCsv", "Failed exporting CSV report.", ex);
+            ExportStatusMessage = "CSV export failed. Check file permissions or close the open report file.";
+        }
     }
 
     private async Task ExportPdfAsync()
     {
-        if (_currentReport is null)
-            await RefreshAsync();
+        try
+        {
+            if (_currentReport is null)
+                await RefreshAsync();
 
-        if (_currentReport is null)
-            return;
+            if (_currentReport is null)
+                return;
 
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        var path = Path.Combine(docs, $"MindTrack-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.pdf");
-        ReportExporter.ExportPdf(_currentReport, path);
-        ExportStatusMessage = $"PDF report saved to {path}";
+            var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            var path = Path.Combine(docs, $"MindTrack-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.pdf");
+            ReportExporter.ExportPdf(_currentReport, path);
+            ExportStatusMessage = $"PDF report saved to {path}";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Analytics", "ExportPdf", "Failed exporting PDF report.", ex);
+            ExportStatusMessage = "PDF export failed. Check file permissions or close the open report file.";
+        }
     }
 
     private static SKColor GetCategoryColor(AppCategory category) => category switch

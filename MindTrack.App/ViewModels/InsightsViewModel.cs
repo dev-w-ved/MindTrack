@@ -257,7 +257,7 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
                 Fill = new SolidColorPaint(new SKColor(0x54, 0xD6, 0xB5, 36)),
                 GeometrySize = 6,
                 GeometryStroke = new SolidColorPaint(new SKColor(0x54, 0xD6, 0xB5), 2f),
-                AnimationsSpeed = TimeSpan.FromMilliseconds(200),
+                AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = p =>
                 {
                     var idx = Math.Clamp((int)p.Index, 0, Math.Max(0, labels.Length - 1));
