@@ -74,9 +74,9 @@ public sealed class TrackingStateToBrushConverter : IValueConverter
             TrackingState.Paused => "DangerBrush",
             TrackingState.Recovering => "WarningBrush",
             TrackingState.Error => "DangerBrush",
+            TrackingState.Unknown => "WarningBrush",
             TrackingState.Locked => "MutedTextBrush",
             TrackingState.Suspended => "MutedTextBrush",
-            TrackingState.Unknown => "WarningBrush",
             _ => "MutedTextBrush"
         };
 

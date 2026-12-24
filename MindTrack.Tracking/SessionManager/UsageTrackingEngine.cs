@@ -108,8 +108,6 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
                 _settings = settings;
                 _isPaused = !settings.TrackingEnabled;
-                _settingsService.SettingsChanged += OnSettingsChanged;
-                _resourcesAttached = true;
 
                 var existingApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
                 foreach (var app in existingApps)
@@ -117,16 +115,17 @@ public sealed class UsageTrackingEngine : IUsageTracker
                     _appCache[app.ExecutableName] = app;
                 }
 
+                _settingsService.SettingsChanged += OnSettingsChanged;
                 _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
                 _foregroundMonitor.HookFaulted += OnHookFaulted;
                 _systemEventMonitor.SessionLockChanged += OnSessionLockChanged;
                 _systemEventMonitor.PowerStateChanged += OnPowerStateChanged;
+                _resourcesAttached = true;
 
                 var startMono = Stopwatch.GetTimestamp();
                 Volatile.Write(ref _lastFlushMono, startMono);
                 Volatile.Write(ref _lastReconcileMono, startMono);
 
-                _foregroundStarted = true;
                 if (!_foregroundMonitor.TryStart(out var hookError))
                 {
                     _hookFaulted = true;
@@ -136,20 +135,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 else
                 {
                     _hookFaulted = false;
+                    _foregroundStarted = true;
                 }
 
-                // When Win32EventHost implements both interfaces, never call Start() a second time on the same instance.
+                // When the same Win32EventHost implements both interfaces, TryStart already initialized (or reported fallback for) both.
                 if (!sameMonitorInstance)
                 {
-                    try
-                    {
-                        _systemEventMonitor.Start();
-                        _systemMonitorStartedSeparately = true;
-                    }
-                    catch (Exception ex)
-                    {
-                        MindTrackLogger.Warning("Tracking", "SystemEventStart", "System event monitor failed to start; lock/sleep notifications may be unavailable.", ex);
-                    }
+                    _systemEventMonitor.Start();
+                    _systemMonitorStartedSeparately = true;
                 }
 
                 _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
@@ -159,9 +152,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 _loopTask = Task.Run(() => RunBackgroundLoopAsync(_cts.Token));
                 _started = true;
             }
-            catch
+            catch (Exception ex)
             {
-                await RollbackPartialStartAsync().ConfigureAwait(false);
+                RollbackPartialStartUnsafe();
+                if (ex is not OperationCanceledException)
+                {
+                    MindTrackLogger.Error("Tracking", "EngineStart", "Tracking engine initialization failed; partial resources rolled back.", ex);
+                    UpdateReportedState(TrackingState.Error);
+                }
                 throw;
             }
         }
@@ -171,44 +169,29 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
     }
 
-    private async Task RollbackPartialStartAsync()
+    private void RollbackPartialStartUnsafe()
     {
         _stopping = true;
         _started = false;
-        DetachEventHandlers();
 
         if (_cts is not null)
         {
-            try { await _cts.CancelAsync().ConfigureAwait(false); } catch { /* ignore */ }
-            if (_loopTask is not null)
-            {
-                try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
-                _loopTask = null;
-            }
+            try { _cts.Cancel(); } catch { /* Best-effort rollback cancellation. */ }
             _cts.Dispose();
             _cts = null;
         }
+        _loopTask = null;
 
-        if (_foregroundStarted)
-        {
-            try { _foregroundMonitor.Stop(); }
-            catch (Exception ex) { MindTrackLogger.Warning("Tracking", "RollbackStop", "Error stopping foreground monitor during rollback.", ex); }
-            _foregroundStarted = false;
-        }
-
-        if (_systemMonitorStartedSeparately)
-        {
-            try { _systemEventMonitor.Stop(); }
-            catch (Exception ex) { MindTrackLogger.Warning("Tracking", "RollbackStop", "Error stopping system monitor during rollback.", ex); }
-            _systemMonitorStartedSeparately = false;
-        }
-
-        _resourcesAttached = false;
-        UpdateReportedState(TrackingState.Stopped);
+        DetachTrackingEventsUnsafe();
+        StopMonitorsUnsafe(forceStopForeground: false);
     }
 
-    private void DetachEventHandlers()
+    private void DetachTrackingEventsUnsafe()
     {
+        if (!_resourcesAttached)
+            return;
+
+        _resourcesAttached = false;
         _settingsService.SettingsChanged -= OnSettingsChanged;
         _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
         _foregroundMonitor.HookFaulted -= OnHookFaulted;
@@ -216,18 +199,38 @@ public sealed class UsageTrackingEngine : IUsageTracker
         _systemEventMonitor.PowerStateChanged -= OnPowerStateChanged;
     }
 
+    private void StopMonitorsUnsafe(bool forceStopForeground)
+    {
+        if (forceStopForeground || _foregroundStarted || !ReferenceEquals(_foregroundMonitor, _systemEventMonitor))
+        {
+            try { _foregroundMonitor.Stop(); }
+            catch (Exception ex) { MindTrackLogger.Warning("Tracking", "StopForeground", "Error stopping foreground monitor.", ex); }
+            _foregroundStarted = false;
+        }
+
+        if (_systemMonitorStartedSeparately)
+        {
+            try { _systemEventMonitor.Stop(); }
+            catch (Exception ex) { MindTrackLogger.Warning("Tracking", "StopSystem", "Error stopping system event monitor.", ex); }
+            _systemMonitorStartedSeparately = false;
+        }
+    }
+
     public async Task StopAsync(CancellationToken ct = default)
     {
         await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!_started && !_resourcesAttached && _loopTask is null && _cts is null && !_foregroundStarted && !_systemMonitorStartedSeparately)
+            if (!_started && !_resourcesAttached && !_foregroundStarted && !_systemMonitorStartedSeparately && _loopTask is null && _cts is null)
+            {
+                UpdateReportedState(TrackingState.Stopped);
                 return;
+            }
 
+            var wasStarted = _started;
             _stopping = true;
             _started = false;
-            _resourcesAttached = false;
-            DetachEventHandlers();
+            DetachTrackingEventsUnsafe();
 
             if (_cts is not null)
             {
@@ -248,31 +251,22 @@ public sealed class UsageTrackingEngine : IUsageTracker
             }
             try { await pendingEval.ConfigureAwait(false); } catch (Exception ex) { MindTrackLogger.Warning("Tracking", "ShutdownEval", "Pending evaluation task faulted during shutdown.", ex); }
 
-            if (_foregroundStarted || !ReferenceEquals(_foregroundMonitor, _systemEventMonitor))
-            {
-                try { _foregroundMonitor.Stop(); }
-                catch (Exception ex) { MindTrackLogger.Warning("Tracking", "StopForeground", "Error stopping foreground monitor.", ex); }
-                _foregroundStarted = false;
-            }
+            StopMonitorsUnsafe(forceStopForeground: wasStarted);
 
-            if (_systemMonitorStartedSeparately)
+            if (wasStarted)
             {
-                try { _systemEventMonitor.Stop(); }
-                catch (Exception ex) { MindTrackLogger.Warning("Tracking", "StopSystem", "Error stopping system event monitor.", ex); }
-                _systemMonitorStartedSeparately = false;
-            }
+                await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    _accumulator.ForceCloseCurrent(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), SessionEndReason.Shutdown);
+                }
+                finally
+                {
+                    _stateLock.Release();
+                }
 
-            await _stateLock.WaitAsync(ct).ConfigureAwait(false);
-            try
-            {
-                _accumulator.ForceCloseCurrent(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), SessionEndReason.Shutdown);
+                await FlushPendingAsync(ct).ConfigureAwait(false);
             }
-            finally
-            {
-                _stateLock.Release();
-            }
-
-            await FlushPendingAsync(ct).ConfigureAwait(false);
             UpdateReportedState(TrackingState.Stopped);
         }
         finally
@@ -720,6 +714,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
             if (_foregroundMonitor.TryStart(out _))
             {
                 _hookFaulted = false;
+                _foregroundStarted = true;
                 MindTrackLogger.Info("Tracking", "HookRecovery", "Win32 foreground hook recovered.");
             }
         }

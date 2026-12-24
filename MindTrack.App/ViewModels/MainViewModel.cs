@@ -126,12 +126,30 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         _uiRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromSeconds(2)
+            Interval = TimeSpan.FromSeconds(5)
         };
-        _uiRefreshTimer.Tick += async (_, _) => await RefreshVisibleViewAsync();
+        _uiRefreshTimer.Tick += async (_, _) =>
+        {
+            try
+            {
+                await RefreshVisibleViewAsync(forceOverviewRefresh: false);
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Warning("UI", "PeriodicRefresh", "Periodic UI refresh failed.", ex);
+            }
+        };
 
         _trackingStateHandler = (_, state) =>
-            Application.Current?.Dispatcher.BeginInvoke(() => UpdateTrackingStatus(state));
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                var changed = state != _trackingState;
+                UpdateTrackingStatus(state);
+                if (changed && _activePage == NavPage.Overview)
+                {
+                    _ = Overview.RefreshAsync();
+                }
+            });
         _usageFlushedHandler = (_, _) =>
             Application.Current?.Dispatcher.BeginInvoke(() => _ = UpdateTrayStatusAsync());
         _breakDueHandler = (_, prompt) =>
@@ -521,7 +539,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IsDarkTheme = updated.ThemeMode == AppThemeMode.Dark;
     }
 
-    private async Task RefreshVisibleViewAsync()
+    private async Task RefreshVisibleViewAsync(bool forceOverviewRefresh = true)
     {
         if (IsBreakModalOpen && !_tracker.IsOnBreak)
         {
@@ -534,7 +552,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         switch (_activePage)
         {
             case NavPage.Overview:
-                await Overview.RefreshAsync();
+                if (isTrackingActive || forceOverviewRefresh)
+                    await Overview.RefreshAsync();
                 break;
             case NavPage.ScreenTime:
                 if (isTrackingActive && !ScreenTime.IsCustomRange && ScreenTime.ToDateTime.Date == DateTime.Today)

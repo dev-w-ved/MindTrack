@@ -28,9 +28,9 @@ public readonly record struct IdleEvaluation(
 public interface IIdleDetector
 {
     TimeSpan GetTimeSinceLastInput();
-    bool TryGetTimeSinceLastInput(out TimeSpan idleDuration)
+    bool TryGetTimeSinceLastInput(out TimeSpan elapsed)
     {
-        idleDuration = GetTimeSinceLastInput();
+        elapsed = GetTimeSinceLastInput();
         return true;
     }
     bool IsIdle(TimeSpan threshold);
@@ -39,9 +39,8 @@ public interface IIdleDetector
     IdleEvaluation EvaluateIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
     {
         if (!TryGetTimeSinceLastInput(out var inputIdle))
-        {
-            return new IdleEvaluation(true, TimeSpan.Zero, false, MeasurementUnavailable: true);
-        }
+            return new IdleEvaluation(false, TimeSpan.Zero, false, MeasurementUnavailable: true);
+
         var isIdle = IsIdle(threshold, keepActiveDuringMedia, foregroundPid, foregroundExe);
         var keptActive = !isIdle && keepActiveDuringMedia && threshold > TimeSpan.Zero && inputIdle >= threshold;
         return new IdleEvaluation(isIdle, inputIdle, keptActive, MeasurementUnavailable: false);

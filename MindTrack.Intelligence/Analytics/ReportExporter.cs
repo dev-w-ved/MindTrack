@@ -111,7 +111,7 @@ public static class ReportExporter
     }
 
     private static string EscapeCsv(string value) =>
-        $"\"{(value ?? string.Empty).Replace("\"", "\"\"")}\"";
+        CsvSanitizer.EscapeCell(value);
 
     /// <summary>
     /// Minimal dependency-free PDF 1.4 generator with standard Helvetica Type1 fonts and accurate xref offsets.

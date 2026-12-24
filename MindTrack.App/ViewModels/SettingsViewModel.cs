@@ -650,10 +650,11 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             sb.AppendLine("Date,Application,Executable,Category,ActiveSeconds,IdleSeconds,TotalElapsedSeconds,Sessions");
             foreach (var r in rows)
             {
-                var safeDisplay = $"\"{r.DisplayName.Replace("\"", "\"\"")}\"";
-                var safeExe = $"\"{r.ExecutableName.Replace("\"", "\"\"")}\"";
+                var safeDate = CsvSanitizer.EscapeCell(r.LocalDate);
+                var safeDisplay = CsvSanitizer.EscapeCell(r.DisplayName);
+                var safeExe = CsvSanitizer.EscapeCell(r.ExecutableName);
                 sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                    $"{r.LocalDate},{safeDisplay},{safeExe},{r.Category},{r.TotalActiveSeconds},{r.TotalIdleSeconds},{r.TotalElapsedSeconds},{r.SessionCount}"));
+                    $"{safeDate},{safeDisplay},{safeExe},{r.Category},{r.TotalActiveSeconds},{r.TotalIdleSeconds},{r.TotalElapsedSeconds},{r.SessionCount}"));
             }
 
             await File.WriteAllTextAsync(filePath, sb.ToString(), Encoding.UTF8);

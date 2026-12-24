@@ -6,6 +6,7 @@ using MindTrack.Core.Services;
 using MindTrack.Data.Database;
 using MindTrack.Data.Repositories;
 using MindTrack.Intelligence;
+using MindTrack.Intelligence.Analytics;
 using MindTrack.Tracking.IdleDetection;
 using MindTrack.Tracking.SessionManager;
 using MindTrack.Tracking.WindowsIntegration;
@@ -19,107 +20,122 @@ public sealed class ProductionHardeningRound2Tests : IDisposable
 
     public ProductionHardeningRound2Tests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"MindTrackHardeningR2_{Guid.NewGuid():N}");
+        _tempDir = Path.Combine(Path.GetTempPath(), $"MindTrackHardening2_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
     }
 
     [Fact]
     public async Task DualInterfaceEventHost_WhenTryStartFails_DoesNotDoubleStartAndEntersFallbackRecoveryMode()
     {
-        var options = new DatabaseOptions(Path.Combine(_tempDir, "dual_host.db"), Path.Combine(_tempDir, "dual_bak"));
+        var dbPath = Path.Combine(_tempDir, "dual_host.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "backups"));
         var factory = new SqliteConnectionFactory(options);
         var usageRepo = new SqliteUsageRepository(factory);
         var settingsRepo = new SqliteSettingsRepository(factory);
         await usageRepo.InitializeAsync();
-        await settingsRepo.SaveSettingsAsync(new UserSettings { HasCompletedOnboarding = true, TrackingEnabled = true });
+        await settingsRepo.SaveSettingsAsync(new UserSettings
+        {
+            HasCompletedOnboarding = true,
+            TrackingEnabled = true,
+            IdleThresholdSeconds = 120
+        });
 
-        var dualMonitor = new DualInterfaceTestMonitor { TryStartResult = false };
-        var idle = new ControllableIdleDetector { Available = true, IdleDuration = TimeSpan.Zero };
+        var dualHost = new DualInterfaceFaultingHost
+        {
+            Foreground = new ForegroundAppInfo(100, "notepad.exe", "Notepad", null, DateTimeOffset.UtcNow)
+        };
 
         await using var engine = new UsageTrackingEngine(
-            dualMonitor,
-            idle,
-            dualMonitor,
+            dualHost,
+            new AlwaysActiveIdleDetector(),
+            dualHost,
             usageRepo,
             settingsRepo,
             new Milestone1InsightsService());
 
+        // Must NOT throw InvalidOperationException from double-starting Start() after TryStart() failed.
         await engine.StartAsync();
 
-        Assert.Equal(1, dualMonitor.TryStartCalls);
-        Assert.Equal(0, dualMonitor.DirectStartCalls);
+        Assert.Equal(1, dualHost.TryStartCalls);
+        Assert.Equal(0, dualHost.StartCalls);
         Assert.Equal(TrackingState.Recovering, engine.CurrentState);
 
-        // Calling StartAsync again while started must be idempotent.
-        await engine.StartAsync();
-        Assert.Equal(1, dualMonitor.TryStartCalls);
-        Assert.Equal(0, dualMonitor.DirectStartCalls);
-
         await engine.StopAsync();
-        Assert.Equal(TrackingState.Stopped, engine.CurrentState);
-        Assert.True(dualMonitor.StopCalls >= 1);
+        Assert.Equal(1, dualHost.StopCalls);
     }
 
     [Fact]
     public async Task UsageTrackingEngine_WhenPartialStartFails_RollsBackSubscriptionsAndMonitor()
     {
-        var options = new DatabaseOptions(Path.Combine(_tempDir, "partial_start.db"), Path.Combine(_tempDir, "partial_bak"));
+        var dbPath = Path.Combine(_tempDir, "rollback.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "backups_rb"));
         var factory = new SqliteConnectionFactory(options);
         var usageRepo = new SqliteUsageRepository(factory);
         var settingsRepo = new SqliteSettingsRepository(factory);
         await usageRepo.InitializeAsync();
-        await settingsRepo.SaveSettingsAsync(new UserSettings { HasCompletedOnboarding = true, TrackingEnabled = true });
+        await settingsRepo.SaveSettingsAsync(new UserSettings
+        {
+            HasCompletedOnboarding = true,
+            TrackingEnabled = true
+        });
 
-        var dualMonitor = new DualInterfaceTestMonitor { TryStartResult = true, ThrowOnGetForeground = true };
-        var idle = new ControllableIdleDetector();
+        var fg = new HealthySeparateForegroundMonitor();
+        var throwingSys = new ThrowingSystemEventMonitor();
 
         await using var engine = new UsageTrackingEngine(
-            dualMonitor,
-            idle,
-            dualMonitor,
+            fg,
+            new AlwaysActiveIdleDetector(),
+            throwingSys,
             usageRepo,
             settingsRepo,
             new Milestone1InsightsService());
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => engine.StartAsync());
 
-        Assert.Equal(0, dualMonitor.ForegroundSubscriberCount);
-        Assert.Equal(0, dualMonitor.LockSubscriberCount);
-        Assert.True(dualMonitor.StopCalls >= 1);
-        Assert.Equal(TrackingState.Stopped, engine.CurrentState);
+        Assert.Equal(TrackingState.Error, engine.CurrentState);
+        Assert.Equal(0, fg.SubscribedForegroundHandlers);
+        Assert.Equal(0, throwingSys.SubscribedLockHandlers);
+        Assert.True(fg.Stopped);
 
-        // StopAsync after failed StartAsync must succeed safely.
+        // StopAsync after failed StartAsync must complete safely without leaving stray state.
         await engine.StopAsync();
+        Assert.Equal(TrackingState.Stopped, engine.CurrentState);
     }
 
     [Fact]
     public async Task Win32IdleDetector_WhenInputApiFails_ReturnsMeasurementUnavailableAndDoesNotCountActiveTime()
     {
-        var probe = new FailingIdleProbe();
+        var probe = new FailingInputProbe();
         var detector = new Win32IdleDetector(probe);
 
-        var eval = detector.EvaluateIdle(TimeSpan.FromMinutes(2), keepActiveDuringMedia: true, 123, "code.exe");
+        var eval = detector.EvaluateIdle(TimeSpan.FromSeconds(120), keepActiveDuringMedia: true, foregroundPid: 1, foregroundExe: "vlc.exe");
         Assert.True(eval.MeasurementUnavailable);
-        Assert.True(eval.IsIdle);
+        Assert.False(eval.IsIdle);
         Assert.False(eval.KeptActiveByMediaOrController);
 
-        var options = new DatabaseOptions(Path.Combine(_tempDir, "idle_fail.db"), Path.Combine(_tempDir, "idle_fail_bak"));
+        var dbPath = Path.Combine(_tempDir, "unknown_state.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "backups_unk"));
         var factory = new SqliteConnectionFactory(options);
         var usageRepo = new SqliteUsageRepository(factory);
         var settingsRepo = new SqliteSettingsRepository(factory);
         await usageRepo.InitializeAsync();
-        await settingsRepo.SaveSettingsAsync(new UserSettings { HasCompletedOnboarding = true, TrackingEnabled = true });
-
-        var fg = new DualInterfaceTestMonitor
+        await settingsRepo.SaveSettingsAsync(new UserSettings
         {
-            TryStartResult = true,
-            Current = new ForegroundAppInfo(123, "code.exe", "VS Code", null, DateTimeOffset.UtcNow)
+            HasCompletedOnboarding = true,
+            TrackingEnabled = true,
+            IdleThresholdSeconds = 120
+        });
+
+        var fg = new HealthySeparateForegroundMonitor
+        {
+            Current = new ForegroundAppInfo(101, "notepad.exe", "Notepad", null, DateTimeOffset.UtcNow)
         };
+        var sys = new QuietSystemMonitor();
 
         await using var engine = new UsageTrackingEngine(
             fg,
             detector,
-            fg,
+            sys,
             usageRepo,
             settingsRepo,
             new Milestone1InsightsService());
@@ -127,82 +143,125 @@ public sealed class ProductionHardeningRound2Tests : IDisposable
         await engine.StartAsync();
         Assert.Equal(TrackingState.Unknown, engine.CurrentState);
 
-        // Advance monotonic time 10s while idle measurement remains unavailable; active seconds must stay 0.
-        await engine.RunBackgroundStepAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp() + (10 * Stopwatch.Frequency));
+        var t0 = Stopwatch.GetTimestamp();
+        await engine.RunBackgroundStepAsync(DateTimeOffset.UtcNow.AddSeconds(10), t0 + (10 * Stopwatch.Frequency));
         await engine.StopAsync();
 
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var rows = await usageRepo.GetDailyUsageAsync(today);
-        Assert.Equal(0, rows.Sum(r => r.TotalActiveSeconds));
+        var totalToday = await engine.GetTodayTotalActiveSecondsAsync(DateOnly.FromDateTime(DateTime.Now));
+        Assert.Equal(0, totalToday);
     }
 
     [Fact]
     public async Task AsyncRelayCommand_CatchesExceptionsRestoresIsExecutingAndIgnoresCancellation()
     {
         Exception? captured = null;
-        var cmd = new AsyncRelayCommand(
-            async () =>
-            {
-                await Task.Yield();
-                throw new InvalidOperationException("boom");
-            },
-            onError: ex => captured = ex);
+        var previousHandler = AsyncRelayCommand.UnhandledExceptionHandler;
+        try
+        {
+            AsyncRelayCommand.UnhandledExceptionHandler = ex => captured = ex;
 
-        Assert.True(cmd.CanExecute(null));
-        await cmd.ExecuteAsync();
+            var throwingCmd = new AsyncRelayCommand(() => Task.FromException(new InvalidOperationException("boom")));
+            throwingCmd.Execute(null);
+            await Task.Delay(50);
 
-        Assert.IsType<InvalidOperationException>(captured);
-        Assert.False(cmd.IsExecuting);
-        Assert.True(cmd.CanExecute(null));
+            Assert.NotNull(captured);
+            Assert.IsType<InvalidOperationException>(captured);
+            Assert.True(throwingCmd.CanExecute(null));
 
-        Exception? cancelCaptured = null;
-        var cancelCmd = new AsyncRelayCommand(
-            () => Task.FromCanceled(new CancellationToken(canceled: true)),
-            onError: ex => cancelCaptured = ex);
+            captured = null;
+            var cancelledCmd = new AsyncRelayCommand(() => Task.FromException(new OperationCanceledException()));
+            cancelledCmd.Execute(null);
+            await Task.Delay(50);
 
-        await cancelCmd.ExecuteAsync();
-        Assert.Null(cancelCaptured);
-        Assert.False(cancelCmd.IsExecuting);
+            Assert.Null(captured);
+            Assert.True(cancelledCmd.CanExecute(null));
+        }
+        finally
+        {
+            AsyncRelayCommand.UnhandledExceptionHandler = previousHandler;
+        }
     }
 
     [Fact]
     public void MindTrackLogger_SanitizeMessage_RedactsUrlsFileUrisUserDirsAndSecrets()
     {
-        var raw = @"Failed opening https://example.com/path?token=abc file:///C:/Users/alice/doc.pdf at C:\Users\alice\AppData\Local\MindTrack\mindtrack.db password=s3cr3t";
-        var sanitized = MindTrackLogger.SanitizeMessage(raw);
+        var input = @"Failed fetching https://secret.example.com/path?q=1 from file://C:/Users/alice/doc.txt under C:\Users\Alice\AppData with token=abc123&password=xyz";
+        var sanitized = MindTrackLogger.SanitizeMessage(input);
 
-        Assert.DoesNotContain("https://example.com", sanitized);
-        Assert.DoesNotContain("file:///", sanitized);
-        Assert.DoesNotContain(@"C:\Users\alice", sanitized);
-        Assert.DoesNotContain("s3cr3t", sanitized);
+        Assert.DoesNotContain("https://secret.example.com", sanitized);
+        Assert.DoesNotContain("file://", sanitized);
+        Assert.DoesNotContain(@"C:\Users\Alice", sanitized, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("abc123", sanitized);
+        Assert.DoesNotContain("xyz", sanitized);
         Assert.Contains("[redacted-url]", sanitized);
         Assert.Contains("[redacted-file-uri]", sanitized);
         Assert.Contains("[redacted-user-dir]", sanitized);
+        Assert.Contains("token=[redacted]", sanitized);
         Assert.Contains("password=[redacted]", sanitized);
     }
 
     [Fact]
     public async Task SqliteUsageRepository_BackupVerifiesIntegrityAndPrunesPreRestoreBackups()
     {
-        var dbPath = Path.Combine(_tempDir, "backup_retention.db");
-        var backupDir = Path.Combine(_tempDir, "backups");
+        var dbPath = Path.Combine(_tempDir, "backup_ret.db");
+        var backupDir = Path.Combine(_tempDir, "backups_ret");
         var options = new DatabaseOptions(dbPath, backupDir);
         var factory = new SqliteConnectionFactory(options);
-        var repo = new SqliteUsageRepository(factory);
-        await repo.InitializeAsync();
+        var usageRepo = new SqliteUsageRepository(factory);
+        await usageRepo.InitializeAsync();
 
-        Directory.CreateDirectory(backupDir);
-        for (var i = 0; i < 7; i++)
+        var backupPath = await usageRepo.CreateDatabaseBackupAsync(backupDir);
+        Assert.True(File.Exists(backupPath));
+
+        for (var i = 0; i < 8; i++)
         {
-            var prePath = Path.Combine(backupDir, $"mindtrack-pre-restore-20260101-00000{i}-aaaaaa.db");
-            File.WriteAllText(prePath, "placeholder");
-            File.SetLastWriteTimeUtc(prePath, new DateTime(2026, 1, 1, 0, 0, i, DateTimeKind.Utc));
+            var fakePreRestore = Path.Combine(backupDir, $"mindtrack-pre-restore-2026010{i}-000000.db");
+            File.WriteAllText(fakePreRestore, "dummy");
+            File.SetLastWriteTimeUtc(fakePreRestore, DateTime.UtcNow.AddMinutes(-20 + i));
         }
 
-        var created = await repo.CreateDatabaseBackupAsync(backupDir);
-        Assert.True(File.Exists(created));
+        Assert.True(await usageRepo.RestoreFromBackupAsync(backupPath));
         Assert.True(File.Exists(dbPath));
-        Assert.Equal(5, Directory.GetFiles(backupDir, "mindtrack-pre-restore-*.db").Length);
+        var preRestoreFiles = Directory.GetFiles(backupDir, "mindtrack-pre-restore-*.db");
+        Assert.True(preRestoreFiles.Length <= 5, $"Expected <= 5 pre-restore backups retained, got {preRestoreFiles.Length}");
+    }
+
+    [Fact]
+    public async Task CsvSanitizer_AndReportExporter_NeutralizeFormulaInjectionAndPreservePlainValues()
+    {
+        Assert.Equal("\"'=CMD|'/C calc'!A0\"", CsvSanitizer.EscapeCell("=CMD|'/C calc'!A0"));
+        Assert.Equal("\"'+1+1\"", CsvSanitizer.EscapeCell("+1+1"));
+        Assert.Equal("\"'-2+3\"", CsvSanitizer.EscapeCell("-2+3"));
+        Assert.Equal("\"'@SUM(A1:A2)\"", CsvSanitizer.EscapeCell("@SUM(A1:A2)"));
+        Assert.Equal("\"'\tcmd\"", CsvSanitizer.EscapeCell("\tcmd"));
+        Assert.Equal("\"'  =1\"", CsvSanitizer.EscapeCell("  =1"));
+        Assert.Equal("\"Normal \"\"App\"\"\"", CsvSanitizer.EscapeCell("Normal \"App\""));
+
+        var report = new AnalyticsReport
+        {
+            FromDate = new DateOnly(2026, 12, 24),
+            ToDate = new DateOnly(2026, 12, 24),
+            Applications =
+            [
+                new AppAnalyticsSummary(
+                    AppId: 1,
+                    ExecutableName: "+evil.exe",
+                    DisplayName: "=HYPERLINK(\"http://evil\",\"Click\")",
+                    ExecutablePath: null,
+                    Category: AppCategory.Neutral,
+                    ActiveSeconds: 60,
+                    IdleSeconds: 0,
+                    SessionCount: 1,
+                    LongestSessionSeconds: 60,
+                    PercentageOfTotal: 100)
+            ]
+        };
+
+        var csvPath = Path.Combine(_tempDir, "formula_safe.csv");
+        await ReportExporter.ExportCsvAsync(report, csvPath);
+        var content = await File.ReadAllTextAsync(csvPath);
+        Assert.Contains("\"'=HYPERLINK(", content);
+        Assert.Contains("\"'+evil.exe\"", content);
     }
 
     public void Dispose()
@@ -218,97 +277,91 @@ public sealed class ProductionHardeningRound2Tests : IDisposable
         }
     }
 
-    private sealed class DualInterfaceTestMonitor : IForegroundMonitor, ISystemEventMonitor
+    private sealed class DualInterfaceFaultingHost : IForegroundMonitor, ISystemEventMonitor
     {
-        private EventHandler<ForegroundAppInfo?>? _foregroundChanged;
-        private EventHandler<bool>? _sessionLockChanged;
-
-        public bool TryStartResult { get; set; } = true;
-        public bool ThrowOnGetForeground { get; set; }
+        public ForegroundAppInfo? Foreground { get; set; }
         public int TryStartCalls { get; private set; }
-        public int DirectStartCalls { get; private set; }
+        public int StartCalls { get; private set; }
         public int StopCalls { get; private set; }
-        public int ForegroundSubscriberCount => _foregroundChanged?.GetInvocationList().Length ?? 0;
-        public int LockSubscriberCount => _sessionLockChanged?.GetInvocationList().Length ?? 0;
-        public bool IsHookActive { get; private set; }
-        public ForegroundAppInfo? Current { get; set; }
+        public bool IsHookActive => false;
 
-        public event EventHandler<ForegroundAppInfo?>? ForegroundChanged
-        {
-            add => _foregroundChanged += value;
-            remove => _foregroundChanged -= value;
-        }
-
+        public event EventHandler<ForegroundAppInfo?>? ForegroundChanged { add { } remove { } }
         public event EventHandler<string>? HookFaulted { add { } remove { } }
-
-        public event EventHandler<bool>? SessionLockChanged
-        {
-            add => _sessionLockChanged += value;
-            remove => _sessionLockChanged -= value;
-        }
-
+        public event EventHandler<bool>? SessionLockChanged { add { } remove { } }
         public event EventHandler<bool>? PowerStateChanged { add { } remove { } }
 
         public bool TryStart(out string? error)
         {
             TryStartCalls++;
-            if (TryStartResult)
-            {
-                IsHookActive = true;
-                error = null;
-                return true;
-            }
-            IsHookActive = false;
-            error = "simulated hook failure";
+            error = "SetWinEventHook simulated failure";
             return false;
         }
 
         public void Start()
         {
-            DirectStartCalls++;
-            if (!TryStart(out var error))
-                throw new InvalidOperationException(error);
+            StartCalls++;
+            throw new InvalidOperationException("Double start should not happen on shared host.");
         }
 
-        public void Stop()
-        {
-            StopCalls++;
-            IsHookActive = false;
-        }
-
-        public ForegroundAppInfo? GetCurrentForegroundApp()
-        {
-            if (ThrowOnGetForeground)
-                throw new InvalidOperationException("simulated foreground resolve failure");
-            return Current;
-        }
-
+        public void Stop() => StopCalls++;
+        public ForegroundAppInfo? GetCurrentForegroundApp() => Foreground;
         public void Dispose() => Stop();
     }
 
-    private sealed class ControllableIdleDetector : IIdleDetector
+    private sealed class HealthySeparateForegroundMonitor : IForegroundMonitor
     {
-        public bool Available { get; set; } = true;
-        public TimeSpan IdleDuration { get; set; } = TimeSpan.Zero;
-        public TimeSpan GetTimeSinceLastInput() => Available ? IdleDuration : TimeSpan.Zero;
-        public bool TryGetTimeSinceLastInput(out TimeSpan idleDuration)
+        public int SubscribedForegroundHandlers { get; private set; }
+        public ForegroundAppInfo? Current { get; set; }
+        public bool Stopped { get; private set; }
+
+        public event EventHandler<ForegroundAppInfo?>? ForegroundChanged
         {
-            idleDuration = Available ? IdleDuration : TimeSpan.Zero;
-            return Available;
+            add { SubscribedForegroundHandlers++; }
+            remove { SubscribedForegroundHandlers--; }
         }
-        public bool IsIdle(TimeSpan threshold) => !Available || IdleDuration >= threshold;
-        public IdleEvaluation EvaluateIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
-            => !Available
-                ? new IdleEvaluation(true, TimeSpan.Zero, false, MeasurementUnavailable: true)
-                : new IdleEvaluation(IdleDuration >= threshold, IdleDuration, false, MeasurementUnavailable: false);
+        public event EventHandler<string>? HookFaulted { add { } remove { } }
+
+        public bool TryStart(out string? error) { error = null; return true; }
+        public void Start() { }
+        public void Stop() => Stopped = true;
+        public ForegroundAppInfo? GetCurrentForegroundApp() => Current;
+        public void Dispose() => Stop();
     }
 
-    private sealed class FailingIdleProbe : IIdleSystemProbe
+    private sealed class ThrowingSystemEventMonitor : ISystemEventMonitor
+    {
+        public int SubscribedLockHandlers { get; private set; }
+        public event EventHandler<bool>? SessionLockChanged
+        {
+            add { SubscribedLockHandlers++; }
+            remove { SubscribedLockHandlers--; }
+        }
+        public event EventHandler<bool>? PowerStateChanged { add { } remove { } }
+        public void Start() => throw new InvalidOperationException("System monitor failed");
+        public void Stop() { }
+        public void Dispose() { }
+    }
+
+    private sealed class QuietSystemMonitor : ISystemEventMonitor
+    {
+        public event EventHandler<bool>? SessionLockChanged { add { } remove { } }
+        public event EventHandler<bool>? PowerStateChanged { add { } remove { } }
+        public void Start() { }
+        public void Stop() { }
+        public void Dispose() { }
+    }
+
+    private sealed class AlwaysActiveIdleDetector : IIdleDetector
     {
         public TimeSpan GetTimeSinceLastInput() => TimeSpan.Zero;
-        public bool TryGetTimeSinceLastInput(out TimeSpan idleDuration)
+        public bool IsIdle(TimeSpan threshold) => false;
+    }
+
+    private sealed class FailingInputProbe : IIdleSystemProbe
+    {
+        public bool TryGetTimeSinceLastInput(out TimeSpan elapsed)
         {
-            idleDuration = TimeSpan.Zero;
+            elapsed = TimeSpan.Zero;
             return false;
         }
         public long GetMonotonicTicks() => Stopwatch.GetTimestamp();

@@ -8,12 +8,7 @@ namespace MindTrack.Tracking.IdleDetection;
 
 internal interface IIdleSystemProbe
 {
-    TimeSpan GetTimeSinceLastInput();
-    bool TryGetTimeSinceLastInput(out TimeSpan idleDuration)
-    {
-        idleDuration = GetTimeSinceLastInput();
-        return true;
-    }
+    bool TryGetTimeSinceLastInput(out TimeSpan elapsed);
     long GetMonotonicTicks();
     bool TryGetNotificationState(out NativeMethods.QUERY_USER_NOTIFICATION_STATE state);
     bool TryGetForegroundWindowMetrics(out ForegroundWindowMetrics metrics);
@@ -55,10 +50,10 @@ public sealed class Win32IdleDetector : IIdleDetector
     }
 
     public TimeSpan GetTimeSinceLastInput() =>
-        _probe.TryGetTimeSinceLastInput(out var idleDuration) ? idleDuration : TimeSpan.Zero;
+        _probe.TryGetTimeSinceLastInput(out var elapsed) ? elapsed : TimeSpan.Zero;
 
-    public bool TryGetTimeSinceLastInput(out TimeSpan idleDuration) =>
-        _probe.TryGetTimeSinceLastInput(out idleDuration);
+    public bool TryGetTimeSinceLastInput(out TimeSpan elapsed) =>
+        _probe.TryGetTimeSinceLastInput(out elapsed);
 
     public bool IsIdle(TimeSpan threshold)
     {
@@ -73,10 +68,7 @@ public sealed class Win32IdleDetector : IIdleDetector
     public IdleEvaluation EvaluateIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
     {
         if (!_probe.TryGetTimeSinceLastInput(out var inputIdle))
-        {
-            // Never assume recent activity when GetLastInputInfo fails.
-            return new IdleEvaluation(IsIdle: true, TimeSpan.Zero, KeptActiveByMediaOrController: false, MeasurementUnavailable: true);
-        }
+            return new IdleEvaluation(false, TimeSpan.Zero, false, MeasurementUnavailable: true);
 
         if (threshold <= TimeSpan.Zero)
             return new IdleEvaluation(false, inputIdle, false);
@@ -161,12 +153,9 @@ public sealed class Win32IdleDetector : IIdleDetector
         private long? _lastControllerActivityTicks;
         private bool _xinputUnavailable;
         private bool _audioProbeErrorLogged;
-        private bool _lastInputErrorLogged;
+        private long _lastInputProbeErrorMono;
 
-        public TimeSpan GetTimeSinceLastInput() =>
-            TryGetTimeSinceLastInput(out var idleDuration) ? idleDuration : TimeSpan.Zero;
-
-        public bool TryGetTimeSinceLastInput(out TimeSpan idleDuration)
+        public bool TryGetTimeSinceLastInput(out TimeSpan elapsed)
         {
             var lii = new NativeMethods.LASTINPUTINFO
             {
@@ -175,20 +164,21 @@ public sealed class Win32IdleDetector : IIdleDetector
 
             if (!NativeMethods.GetLastInputInfo(ref lii))
             {
-                idleDuration = TimeSpan.Zero;
-                if (!_lastInputErrorLogged)
+                var err = Marshal.GetLastWin32Error();
+                var nowMono = Stopwatch.GetTimestamp();
+                var prevMono = Volatile.Read(ref _lastInputProbeErrorMono);
+                if (prevMono == 0 || Stopwatch.GetElapsedTime(prevMono, nowMono) >= TimeSpan.FromMinutes(5))
                 {
-                    _lastInputErrorLogged = true;
-                    var err = Marshal.GetLastWin32Error();
-                    MindTrackLogger.Warning("Tracking", "IdleProbe", $"GetLastInputInfo failed (0x{err:X}); reporting idle state as unavailable until it recovers.");
+                    Volatile.Write(ref _lastInputProbeErrorMono, nowMono);
+                    MindTrackLogger.Warning("Tracking", "LastInputProbe", $"GetLastInputInfo failed (Win32 error 0x{err:X}); marking input signal unavailable.");
                 }
+                elapsed = TimeSpan.Zero;
                 return false;
             }
 
-            _lastInputErrorLogged = false;
             var nowTick = NativeMethods.GetTickCount();
             var elapsedMs = ComputeElapsedMilliseconds(nowTick, lii.dwTime);
-            idleDuration = TimeSpan.FromMilliseconds(elapsedMs);
+            elapsed = TimeSpan.FromMilliseconds(elapsedMs);
             return true;
         }
 

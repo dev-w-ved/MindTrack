@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using MindTrack.App.Services;
@@ -173,7 +172,6 @@ public partial class App : Application
         if (_backendStarted || _serviceProvider is null || _isShuttingDown)
             return;
 
-        _backendStarted = true;
         var tracker = _serviceProvider.GetRequiredService<IUsageTracker>();
         await tracker.StartAsync();
 
@@ -182,6 +180,8 @@ public partial class App : Application
 
         var browserBridge = _serviceProvider.GetRequiredService<IBrowserBridgeService>();
         await browserBridge.StartAsync();
+
+        _backendStarted = true;
 
         var trayService = _serviceProvider.GetRequiredService<TrayIconService>();
         await RefreshBackgroundTrayAsync(tracker, trayService);

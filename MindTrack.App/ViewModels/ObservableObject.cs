@@ -54,38 +54,29 @@ public sealed class AsyncRelayCommand : ICommand
 {
     private readonly Func<object?, Task> _execute;
     private readonly Func<object?, bool>? _canExecute;
-    private readonly Action<Exception>? _onError;
     private bool _isExecuting;
 
     /// <summary>
-    /// Optional app-wide handler invoked when an async command throws an unexpected exception.
+    /// Optional host callback invoked when an asynchronous command throws an unhandled non-cancellation exception.
     /// </summary>
     public static Action<Exception>? UnhandledExceptionHandler { get; set; }
 
-    public AsyncRelayCommand(Func<Task> execute, Func<bool>? canExecute = null, Action<Exception>? onError = null)
-        : this(_ => execute(), canExecute is null ? null : _ => canExecute(), onError)
+    public AsyncRelayCommand(Func<Task> execute, Func<bool>? canExecute = null)
+        : this(_ => execute(), canExecute is null ? null : _ => canExecute())
     {
     }
 
-    public AsyncRelayCommand(Func<object?, Task> execute, Func<object?, bool>? canExecute = null, Action<Exception>? onError = null)
+    public AsyncRelayCommand(Func<object?, Task> execute, Func<object?, bool>? canExecute = null)
     {
         _execute = execute;
         _canExecute = canExecute;
-        _onError = onError;
     }
 
     public event EventHandler? CanExecuteChanged;
 
-    public bool IsExecuting => _isExecuting;
-
     public bool CanExecute(object? parameter) => !_isExecuting && (_canExecute?.Invoke(parameter) ?? true);
 
     public async void Execute(object? parameter)
-    {
-        await ExecuteAsync(parameter);
-    }
-
-    public async Task ExecuteAsync(object? parameter = null)
     {
         if (!CanExecute(parameter))
             return;
@@ -98,19 +89,18 @@ public sealed class AsyncRelayCommand : ICommand
         }
         catch (OperationCanceledException)
         {
-            // Cooperative cancellation is expected and not surfaced as an error.
+            // Explicit or lifecycle cancellation is not an error.
         }
         catch (Exception ex)
         {
-            MindTrackLogger.Error("UI", "AsyncCommand", "Unhandled exception in async command.", ex);
-            var handler = _onError ?? UnhandledExceptionHandler;
-            if (handler is not null)
+            MindTrackLogger.Error("UI", "AsyncCommand", "Asynchronous UI command failed.", ex);
+            try
             {
-                try { handler(ex); }
-                catch (Exception handlerEx)
-                {
-                    MindTrackLogger.Warning("UI", "AsyncCommandErrorHandler", "Command error handler threw an exception.", handlerEx);
-                }
+                UnhandledExceptionHandler?.Invoke(ex);
+            }
+            catch (Exception handlerEx)
+            {
+                MindTrackLogger.Warning("UI", "AsyncCommand", "Command exception handler threw.", handlerEx);
             }
         }
         finally

@@ -487,7 +487,11 @@ public sealed class P0AuditRegressionTests : IDisposable
         public bool ControllerActive { get; set; }
         public bool ControllerMoved { get; set; }
 
-        public TimeSpan GetTimeSinceLastInput() => InputIdle;
+        public bool TryGetTimeSinceLastInput(out TimeSpan elapsed)
+        {
+            elapsed = InputIdle;
+            return true;
+        }
         public long GetMonotonicTicks() => System.Diagnostics.Stopwatch.GetTimestamp();
         public bool TryGetNotificationState(out NativeMethods.QUERY_USER_NOTIFICATION_STATE state)
         {
