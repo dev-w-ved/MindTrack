@@ -64,6 +64,8 @@ public interface IUsageTracker : IAsyncDisposable
     Task StopAsync(CancellationToken ct = default);
     Task PauseAsync(CancellationToken ct = default);
     Task ResumeAsync(CancellationToken ct = default);
+    Task PauseForMaintenanceAsync(CancellationToken ct = default) => PauseAsync(ct);
+    Task ResumeFromMaintenanceAsync(CancellationToken ct = default) => ResumeAsync(ct);
     Task StartBreakAsync(TimeSpan duration, CancellationToken ct = default) => Task.CompletedTask;
     Task EndBreakAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task ResetTrackedStateAfterHistoryDeleteAsync(CancellationToken ct = default) => Task.CompletedTask;

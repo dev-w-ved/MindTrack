@@ -272,7 +272,7 @@
                                       IsEnabled="{Binding HasBackups}"
                                       AutomationProperties.Name="Select Backup Snapshot"/>
                             <Button Style="{StaticResource SecondaryButtonStyle}"
-                                    Content="Restore"
+                                    Content="{Binding RestoreBackupLabel}"
                                     Command="{Binding RestoreBackupCommand}"
                                     IsEnabled="{Binding HasBackups}"
                                     AutomationProperties.Name="Restore Selected Backup"

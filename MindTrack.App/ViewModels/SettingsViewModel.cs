@@ -38,6 +38,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
     private bool _confirmDeletePending;
     private bool _confirmClearWebsitesPending;
     private bool _confirmResetPending;
+    private bool _confirmRestorePending;
     private bool _deleteBackupsOnClear;
     private bool _deleteLimitsOnClear;
     private BackupFileItem? _selectedBackup;
@@ -167,6 +168,16 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool ConfirmRestorePending
+    {
+        get => _confirmRestorePending;
+        private set
+        {
+            if (SetProperty(ref _confirmRestorePending, value))
+                OnPropertyChanged(nameof(RestoreBackupLabel));
+        }
+    }
+
     public bool DeleteBackupsOnClear
     {
         get => _deleteBackupsOnClear;
@@ -185,11 +196,18 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         set
         {
             if (SetProperty(ref _selectedBackup, value))
+            {
+                ConfirmRestorePending = false;
                 OnPropertyChanged(nameof(HasBackups));
+            }
         }
     }
 
     public bool HasBackups => AvailableBackups.Count > 0;
+
+    public string RestoreBackupLabel => ConfirmRestorePending
+        ? "Confirm Restore"
+        : "Restore";
 
     public string ClearWebsiteHistoryLabel => ConfirmClearWebsitesPending
         ? "Confirm: Clear Website History"
@@ -435,6 +453,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             ConfirmDeletePending = false;
             ConfirmClearWebsitesPending = false;
             ConfirmResetPending = false;
+            ConfirmRestorePending = false;
 
             var sizeBytes = await _usageRepository.GetDatabaseSizeBytesAsync();
             DatabaseSizeText = sizeBytes < 1024 * 1024
@@ -537,24 +556,50 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (!ConfirmRestorePending)
+        {
+            ConfirmRestorePending = true;
+            StatusMessage = $"Click Confirm Restore to replace the current database with '{SelectedBackup.FileName}' (a pre-restore backup will be created automatically).";
+            return;
+        }
+
+        ConfirmRestorePending = false;
+        var wasPaused = _tracker.IsPaused;
         try
         {
+            if (!wasPaused)
+                await _tracker.PauseForMaintenanceAsync();
+
             await _tracker.FlushPendingAsync();
-            var ok = await _usageRepository.RestoreFromBackupAsync(SelectedBackup.FullPath);
+            await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
+
+            var restoredFile = SelectedBackup.FullPath;
+            var restoredName = SelectedBackup.FileName;
+            var ok = await _usageRepository.RestoreFromBackupAsync(restoredFile);
             if (!ok)
             {
+                if (!wasPaused)
+                    await _tracker.ResumeFromMaintenanceAsync();
+
                 StatusMessage = "Backup verification failed; existing database was preserved.";
                 return;
             }
 
-            await _settingsService.ReloadAsync();
+            var reloaded = await _settingsService.ReloadAsync();
             await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
             await _wellbeingMonitor.ReloadRulesAsync();
+            if (!wasPaused && reloaded.TrackingEnabled)
+                await _tracker.ResumeFromMaintenanceAsync();
+
             await LoadAsync();
-            StatusMessage = $"Restored database from {SelectedBackup.FileName}.";
+            StatusMessage = $"Restored database from {restoredName} (pre-restore backup saved).";
         }
         catch (Exception ex)
         {
+            if (!wasPaused)
+            {
+                try { await _tracker.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
+            }
             MindTrackLogger.Error("Settings", "RestoreBackup", "Failed restoring backup.", ex);
             StatusMessage = "Backup restore failed. Check diagnostic logs.";
         }
@@ -567,8 +612,9 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
 
         if (Directory.Exists(_databaseOptions.BackupDirectory))
         {
-            var files = new DirectoryInfo(_databaseOptions.BackupDirectory)
-                .GetFiles("mindtrack-backup-*.db")
+            var dirInfo = new DirectoryInfo(_databaseOptions.BackupDirectory);
+            var files = dirInfo.GetFiles("mindtrack-backup-*.db")
+                .Concat(dirInfo.GetFiles("mindtrack-pre-restore-*.db"))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .ThenByDescending(f => f.Name, StringComparer.Ordinal);
 

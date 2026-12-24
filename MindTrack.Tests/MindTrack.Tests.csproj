@@ -1,11 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>$(MindTrackTargetFramework)</TargetFramework>
+    <UseWPF>true</UseWPF>
     <RootNamespace>MindTrack.Tests</RootNamespace>
     <AssemblyName>MindTrack.Tests</AssemblyName>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
@@ -18,5 +23,6 @@
     <ProjectReference Include="..\MindTrack.Data\MindTrack.Data.csproj" />
     <ProjectReference Include="..\MindTrack.Tracking\MindTrack.Tracking.csproj" />
     <ProjectReference Include="..\MindTrack.Intelligence\MindTrack.Intelligence.csproj" />
+    <ProjectReference Include="..\MindTrack.App\MindTrack.App.csproj" />
   </ItemGroup>
 </Project>

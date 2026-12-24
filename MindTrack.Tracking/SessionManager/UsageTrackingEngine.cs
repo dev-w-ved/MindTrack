@@ -217,6 +217,24 @@ public sealed class UsageTrackingEngine : IUsageTracker
         await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
     }
 
+    public async Task PauseForMaintenanceAsync(CancellationToken ct = default)
+    {
+        _isPaused = true;
+        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false).ConfigureAwait(false);
+    }
+
+    public async Task ResumeFromMaintenanceAsync(CancellationToken ct = default)
+    {
+        var current = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
+        _settings = current;
+        _isPaused = !current.TrackingEnabled;
+        if (_isPaused)
+            return;
+
+        var fg = _foregroundMonitor.GetCurrentForegroundApp();
+        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+    }
+
     public async Task StartBreakAsync(TimeSpan duration, CancellationToken ct = default)
     {
         var safeDuration = duration < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : duration;

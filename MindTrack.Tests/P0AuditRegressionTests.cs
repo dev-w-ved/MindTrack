@@ -1,6 +1,9 @@
 using System.Text.Json;
+using MindTrack.App.Services;
+using MindTrack.App.ViewModels;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
+using MindTrack.Core.Services;
 using MindTrack.Data.Database;
 using MindTrack.Data.Repositories;
 using MindTrack.Intelligence;
@@ -244,6 +247,128 @@ public sealed class P0AuditRegressionTests : IDisposable
         Assert.True(doc2.RootElement.GetProperty("keepActiveDuringMedia").GetBoolean());
     }
 
+    [Fact]
+    public async Task C5_RestoreFromBackup_CreatesPreRestoreBackup_AndReplacesAtomically()
+    {
+        var dbPath = Path.Combine(_tempDir, "c5.db");
+        var backupDir = Path.Combine(_tempDir, "backups");
+        var options = new DatabaseOptions(dbPath, backupDir);
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        var appBefore = await usageRepo.UpsertApplicationAsync("before.exe", "Before App", null, AppCategory.Productive, DateTimeOffset.UtcNow);
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        await usageRepo.PersistSessionsBatchAsync([
+            new UsageSession
+            {
+                AppId = appBefore.Id,
+                ExecutableName = "before.exe",
+                DisplayName = "Before App",
+                StartUtc = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndUtc = DateTimeOffset.UtcNow,
+                LocalDate = today.ToString("yyyy-MM-dd"),
+                LocalHour = DateTime.Now.Hour,
+                ActiveSeconds = 120,
+                EndReason = SessionEndReason.Checkpoint
+            }
+        ]);
+
+        var backupPath = await usageRepo.CreateDatabaseBackupAsync(backupDir);
+
+        // Record new activity AFTER backup was taken.
+        var appAfter = await usageRepo.UpsertApplicationAsync("after.exe", "After App", null, AppCategory.Neutral, DateTimeOffset.UtcNow);
+        await usageRepo.PersistSessionsBatchAsync([
+            new UsageSession
+            {
+                AppId = appAfter.Id,
+                ExecutableName = "after.exe",
+                DisplayName = "After App",
+                StartUtc = DateTimeOffset.UtcNow.AddMinutes(-2),
+                EndUtc = DateTimeOffset.UtcNow,
+                LocalDate = today.ToString("yyyy-MM-dd"),
+                LocalHour = DateTime.Now.Hour,
+                ActiveSeconds = 90,
+                EndReason = SessionEndReason.Checkpoint
+            }
+        ]);
+
+        Assert.Empty(Directory.GetFiles(backupDir, "mindtrack-pre-restore-*.db"));
+
+        var ok = await usageRepo.RestoreFromBackupAsync(backupPath);
+        Assert.True(ok);
+
+        // Restored live DB has before.exe and not after.exe.
+        var appsAfterRestore = await usageRepo.GetAllApplicationsAsync();
+        Assert.Contains(appsAfterRestore, a => a.ExecutableName == "before.exe");
+        Assert.DoesNotContain(appsAfterRestore, a => a.ExecutableName == "after.exe");
+
+        // Pre-restore backup was created automatically and preserves after.exe!
+        var preRestoreFiles = Directory.GetFiles(backupDir, "mindtrack-pre-restore-*.db");
+        var preRestoreFile = Assert.Single(preRestoreFiles);
+        var preFactory = new SqliteConnectionFactory(new DatabaseOptions(preRestoreFile, backupDir));
+        var preRepo = new SqliteUsageRepository(preFactory);
+        var preApps = await preRepo.GetAllApplicationsAsync();
+        Assert.Contains(preApps, a => a.ExecutableName == "after.exe");
+
+        // No leftover staging/rollback temp files remain.
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+    }
+
+    [Fact]
+    public async Task C5_SettingsViewModel_RestoreRequiresConfirmation_AndPausesTrackingDuringRestore()
+    {
+        var dbPath = Path.Combine(_tempDir, "c5_vm.db");
+        var backupDir = Path.Combine(_tempDir, "backups_vm");
+        var options = new DatabaseOptions(dbPath, backupDir);
+        var factory = new SqliteConnectionFactory(options);
+        var realUsageRepo = new SqliteUsageRepository(factory);
+        await realUsageRepo.InitializeAsync();
+        var backupPath = await realUsageRepo.CreateDatabaseBackupAsync(backupDir);
+
+        var tracker = new RecordingRestoreTracker();
+        var usageRepoSpy = new RestoreSpyUsageRepository(realUsageRepo, () => tracker.Calls.Add(tracker.IsPaused ? "RestoreWhilePaused" : "RestoreWhileRunning"));
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var settingsService = new SettingsService(settingsRepo);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        var monitor = new WellbeingMonitorService(
+            tracker,
+            websiteRepo,
+            wellbeingRepo,
+            wellbeingRepo,
+            settingsRepo,
+            new StubNotificationService(),
+            settingsService);
+
+        using var vm = new SettingsViewModel(
+            settingsService,
+            usageRepoSpy,
+            websiteRepo,
+            tracker,
+            monitor,
+            new StubStartupManager(),
+            new ThemeService(),
+            options);
+
+        await vm.LoadAsync();
+        Assert.NotNull(vm.SelectedBackup);
+        Assert.False(tracker.IsPaused);
+
+        // First click must arm confirmation without invoking restore.
+        vm.RestoreBackupCommand.Execute(null);
+        await Task.Delay(250);
+        Assert.Equal(0, usageRepoSpy.RestoreCalls);
+
+        // Second click pauses tracking, executes restore while paused, then resumes tracking.
+        vm.RestoreBackupCommand.Execute(null);
+        await Task.Delay(500);
+        Assert.Equal(1, usageRepoSpy.RestoreCalls);
+        Assert.Contains("RestoreWhilePaused", tracker.Calls);
+        Assert.DoesNotContain("RestoreWhileRunning", tracker.Calls);
+        Assert.False(tracker.IsPaused);
+    }
+
     public void Dispose()
     {
         try
@@ -355,5 +480,109 @@ public sealed class P0AuditRegressionTests : IDisposable
         public void ResumeFocus() { }
         public Task StopFocusAsync(bool completed = false, CancellationToken ct = default) => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class StubNotificationService : INotificationService
+    {
+        public void ShowNotification(string title, string message, bool isWarning = false) { }
+    }
+
+    private sealed class StubStartupManager : IStartupManager
+    {
+        public bool IsStartupEnabled() => false;
+        public void SetStartupEnabled(bool enabled) { }
+    }
+
+    private sealed class RecordingRestoreTracker : IUsageTracker
+    {
+        public List<string> Calls { get; } = [];
+        public TrackingState CurrentState => IsPaused ? TrackingState.Paused : TrackingState.Active;
+        public ForegroundAppInfo? CurrentApp => null;
+        public bool IsPaused { get; private set; }
+        public event EventHandler<TrackingState>? TrackingStateChanged { add { } remove { } }
+        public event EventHandler<ForegroundAppInfo?>? CurrentAppChanged { add { } remove { } }
+        public event EventHandler? UsageDataFlushed { add { } remove { } }
+        public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task PauseAsync(CancellationToken ct = default)
+        {
+            IsPaused = true;
+            Calls.Add("Pause");
+            return Task.CompletedTask;
+        }
+        public Task ResumeAsync(CancellationToken ct = default)
+        {
+            IsPaused = false;
+            Calls.Add("Resume");
+            return Task.CompletedTask;
+        }
+        public Task PauseForMaintenanceAsync(CancellationToken ct = default)
+        {
+            IsPaused = true;
+            Calls.Add("PauseMaintenance");
+            return Task.CompletedTask;
+        }
+        public Task ResumeFromMaintenanceAsync(CancellationToken ct = default)
+        {
+            IsPaused = false;
+            Calls.Add("ResumeMaintenance");
+            return Task.CompletedTask;
+        }
+        public Task ResetTrackedStateAfterHistoryDeleteAsync(CancellationToken ct = default)
+        {
+            Calls.Add("ResetState");
+            return Task.CompletedTask;
+        }
+        public Task FlushPendingAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public void ReloadSettings(UserSettings settings) { }
+        public void InvalidateAppCache() { }
+        public Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default) =>
+            Task.FromResult(new DashboardSnapshot { Date = date });
+        public Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, long>>(new Dictionary<string, long>());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class RestoreSpyUsageRepository : IUsageRepository
+    {
+        private readonly SqliteUsageRepository _inner;
+        private readonly Action _onRestore;
+        public int RestoreCalls { get; private set; }
+
+        public RestoreSpyUsageRepository(SqliteUsageRepository inner, Action onRestore)
+        {
+            _inner = inner;
+            _onRestore = onRestore;
+        }
+
+        public Task InitializeAsync(CancellationToken ct = default) => _inner.InitializeAsync(ct);
+        public Task<AppRecord> UpsertApplicationAsync(string exe, string display, string? path, AppCategory cat, DateTimeOffset seen, CancellationToken ct = default) =>
+            _inner.UpsertApplicationAsync(exe, display, path, cat, seen, ct);
+        public Task UpdateApplicationCategoryAsync(long appId, AppCategory cat, bool userAssigned, CancellationToken ct = default) =>
+            _inner.UpdateApplicationCategoryAsync(appId, cat, userAssigned, ct);
+        public Task UpdateApplicationExclusionAsync(long appId, bool isExcluded, CancellationToken ct = default) =>
+            _inner.UpdateApplicationExclusionAsync(appId, isExcluded, ct);
+        public Task<IReadOnlyList<AppRecord>> GetAllApplicationsAsync(CancellationToken ct = default) => _inner.GetAllApplicationsAsync(ct);
+        public Task PersistSessionsBatchAsync(IReadOnlyList<UsageSession> sessions, CancellationToken ct = default) => _inner.PersistSessionsBatchAsync(sessions, ct);
+        public Task<IReadOnlyList<DailyUsageSummary>> GetDailyUsageAsync(DateOnly date, CancellationToken ct = default) => _inner.GetDailyUsageAsync(date, ct);
+        public Task<IReadOnlyList<DailyUsageSummary>> GetUsageRangeAsync(DateOnly from, DateOnly to, CancellationToken ct = default) => _inner.GetUsageRangeAsync(from, to, ct);
+        public Task<IReadOnlyList<DailyUsageSummary>> GetApplicationDailyHistoryAsync(long appId, DateOnly from, DateOnly to, CancellationToken ct = default) =>
+            _inner.GetApplicationDailyHistoryAsync(appId, from, to, ct);
+        public Task<IReadOnlyList<UsageSession>> GetSessionsForDateAsync(DateOnly date, CancellationToken ct = default) => _inner.GetSessionsForDateAsync(date, ct);
+        public Task<IReadOnlyList<HourlyActivityPoint>> GetHourlyActivityAsync(DateOnly date, CancellationToken ct = default) => _inner.GetHourlyActivityAsync(date, ct);
+        public Task<FocusSummarySnapshot> GetFocusSummaryAsync(DateOnly date, CancellationToken ct = default) => _inner.GetFocusSummaryAsync(date, ct);
+        public Task<FocusSummarySnapshot> GetFocusSummaryRangeAsync(DateOnly from, DateOnly to, CancellationToken ct = default) => _inner.GetFocusSummaryRangeAsync(from, to, ct);
+        public Task<string> CreateDatabaseBackupAsync(string dir, CancellationToken ct = default) => _inner.CreateDatabaseBackupAsync(dir, ct);
+        public Task PurgeHistoryOlderThanAsync(DateOnly cutoff, CancellationToken ct = default) => _inner.PurgeHistoryOlderThanAsync(cutoff, ct);
+        public Task DeleteAllUsageHistoryAsync(CancellationToken ct = default) => _inner.DeleteAllUsageHistoryAsync(ct);
+        public Task DeleteAllUsageHistoryAsync(bool delBackups, bool delLimits, CancellationToken ct = default) =>
+            _inner.DeleteAllUsageHistoryAsync(delBackups, delLimits, ct);
+        public Task<long> GetDatabaseSizeBytesAsync(CancellationToken ct = default) => _inner.GetDatabaseSizeBytesAsync(ct);
+        public Task<bool> RestoreFromBackupAsync(string backupFilePath, CancellationToken ct = default)
+        {
+            RestoreCalls++;
+            _onRestore();
+            return _inner.RestoreFromBackupAsync(backupFilePath, ct);
+        }
     }
 }

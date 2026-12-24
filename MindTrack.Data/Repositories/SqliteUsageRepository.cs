@@ -921,24 +921,118 @@ public sealed class SqliteUsageRepository : IUsageRepository
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            SqliteConnection.ClearAllPools();
-
             var dbPath = _connectionFactory.DatabasePath;
-            foreach (var sidecar in new[] { dbPath + "-wal", dbPath + "-shm" })
+            var dbDir = Path.GetDirectoryName(dbPath) ?? AppContext.BaseDirectory;
+            Directory.CreateDirectory(dbDir);
+            Directory.CreateDirectory(_connectionFactory.BackupDirectory);
+
+            // 1. Always preserve a pre-restore backup of the current live database before altering anything.
+            if (File.Exists(dbPath))
             {
-                if (File.Exists(sidecar))
+                var preRestoreName = $"mindtrack-pre-restore-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}.db";
+                var preRestorePath = Path.Combine(_connectionFactory.BackupDirectory, preRestoreName);
+                var preStagePath = $"{preRestorePath}.tmp";
+
+                try
                 {
-                    try { File.Delete(sidecar); }
-                    catch (Exception ex) { MindTrackLogger.Warning("Database", "RestoreCleanup", $"Failed deleting sidecar '{Path.GetFileName(sidecar)}'.", ex); }
+                    if (await IsSqliteFileHealthyAsync(dbPath, ct).ConfigureAwait(false))
+                    {
+                        await using (var sourceConn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false))
+                        {
+                            var destBuilder = new SqliteConnectionStringBuilder
+                            {
+                                DataSource = preStagePath,
+                                Mode = SqliteOpenMode.ReadWriteCreate,
+                                Pooling = false
+                            };
+                            await using var destConn = new SqliteConnection(destBuilder.ToString());
+                            await destConn.OpenAsync(ct).ConfigureAwait(false);
+                            ct.ThrowIfCancellationRequested();
+                            sourceConn.BackupDatabase(destConn);
+                        }
+                        File.Move(preStagePath, preRestorePath, overwrite: true);
+                    }
+                    else
+                    {
+                        File.Copy(dbPath, preRestorePath, overwrite: true);
+                    }
+                }
+                catch
+                {
+                    try { if (File.Exists(preStagePath)) File.Delete(preStagePath); } catch { /* ignore */ }
+                    throw;
                 }
             }
 
-            File.Copy(backupFilePath, dbPath, overwrite: true);
-            await _connectionFactory.ConfigureDatabaseWalAsync(ct).ConfigureAwait(false);
-            await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await DatabaseMigrator.MigrateAsync(conn, ct).ConfigureAwait(false);
-            RecoveryNotice = null;
-            return true;
+            // 2. Stage and verify the candidate backup on the same volume as dbPath for atomic swap.
+            var stagedPath = Path.Combine(dbDir, $"{Path.GetFileName(dbPath)}.restore-stage-{Guid.NewGuid():N}.tmp");
+            var rollbackPath = Path.Combine(dbDir, $"{Path.GetFileName(dbPath)}.restore-prev-{Guid.NewGuid():N}.tmp");
+
+            try
+            {
+                File.Copy(backupFilePath, stagedPath, overwrite: true);
+                if (!await IsSqliteFileHealthyAsync(stagedPath, ct).ConfigureAwait(false))
+                    return false;
+
+                SqliteConnection.ClearAllPools();
+
+                foreach (var sidecar in new[] { dbPath + "-wal", dbPath + "-shm" })
+                {
+                    if (File.Exists(sidecar))
+                    {
+                        try { File.Delete(sidecar); }
+                        catch (Exception ex) { MindTrackLogger.Warning("Database", "RestoreCleanup", $"Failed deleting sidecar '{Path.GetFileName(sidecar)}'.", ex); }
+                    }
+                }
+
+                var replacedExisting = File.Exists(dbPath);
+                if (replacedExisting)
+                {
+                    File.Replace(stagedPath, dbPath, rollbackPath, ignoreMetadataErrors: true);
+                }
+                else
+                {
+                    File.Move(stagedPath, dbPath);
+                }
+
+                try
+                {
+                    await _connectionFactory.ConfigureDatabaseWalAsync(ct).ConfigureAwait(false);
+                    await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+                    await DatabaseMigrator.MigrateAsync(conn, ct).ConfigureAwait(false);
+                    RecoveryNotice = null;
+
+                    if (File.Exists(rollbackPath))
+                    {
+                        try { File.Delete(rollbackPath); } catch { /* best-effort cleanup */ }
+                    }
+                    return true;
+                }
+                catch
+                {
+                    SqliteConnection.ClearAllPools();
+                    if (replacedExisting && File.Exists(rollbackPath))
+                    {
+                        try
+                        {
+                            File.Move(rollbackPath, dbPath, overwrite: true);
+                            foreach (var sidecar in new[] { dbPath + "-wal", dbPath + "-shm" })
+                            {
+                                if (File.Exists(sidecar)) File.Delete(sidecar);
+                            }
+                        }
+                        catch (Exception rbEx)
+                        {
+                            MindTrackLogger.Error("Database", "RestoreRollback", "Failed rolling back live DB after restore failure.", rbEx);
+                        }
+                    }
+                    throw;
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(stagedPath)) File.Delete(stagedPath); } catch { /* ignore */ }
+            }
         }
         finally
         {
