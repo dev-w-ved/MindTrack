@@ -25,6 +25,7 @@ public sealed class UserSettings
     public bool GamificationEnabled { get; set; } = true;
     public bool KeepActiveDuringMedia { get; set; } = true;
     public bool HasCompletedOnboarding { get; set; } = false;
+    public long WebsiteHistoryGeneration { get; set; } = 0;
 
     public UserSettings Clone() => (UserSettings)MemberwiseClone();
 }

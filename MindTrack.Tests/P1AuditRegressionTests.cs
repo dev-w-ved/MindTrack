@@ -250,6 +250,96 @@ public sealed class P1AuditRegressionTests : IDisposable
         await bridge.StopAsync();
     }
 
+    [Fact]
+    public async Task H3_WebsiteHistoryGeneration_RejectsStaleHeartbeatsAndClearsBackupsWhenRequested()
+    {
+        var dbPath = Path.Combine(_tempDir, "h3.db");
+        var backupDir = Path.Combine(_tempDir, "h3_backups");
+        var options = new DatabaseOptions(dbPath, backupDir);
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        var settingsService = new SettingsService(settingsRepo);
+        await settingsService.UpdateAsync(s =>
+        {
+            s.HasCompletedOnboarding = true;
+            s.WebsiteTrackingEnabled = true;
+            s.WebsiteHistoryGeneration = 1;
+        });
+
+        var tracker = new OrderRecordingUsageTracker([]);
+        var focus = new OrderRecordingFocusManager([]);
+        await using var bridge = new BrowserBridgeServer(
+            websiteRepo,
+            settingsRepo,
+            wellbeingRepo,
+            tracker,
+            focus,
+            pipeNameOverride: $"MindTrack_H3Test_{Guid.NewGuid():N}",
+            settingsService: settingsService);
+
+        // 1. Seed a heartbeat and create a backup file.
+        var okRespJson = await bridge.ProcessIncomingMessageJsonAsync(JsonSerializer.Serialize(new
+        {
+            type = "heartbeat",
+            domain = "example.com",
+            browser = "Google Chrome",
+            activeSeconds = 30,
+            visitDelta = 1,
+            historyGeneration = 1
+        }));
+        using (var doc = JsonDocument.Parse(okRespJson))
+        {
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(1, doc.RootElement.GetProperty("websiteHistoryGeneration").GetInt64());
+        }
+
+        await usageRepo.CreateDatabaseBackupAsync(backupDir);
+        Assert.Single(Directory.GetFiles(backupDir, "mindtrack-backup-*.db"));
+
+        // 2. Clear website history with backup deletion + bump generation to 2.
+        await websiteRepo.ClearWebsiteHistoryAsync(deleteBackups: true);
+        await settingsService.UpdateAsync(s => s.WebsiteHistoryGeneration++);
+
+        Assert.Empty(Directory.GetFiles(backupDir, "mindtrack-backup-*.db"));
+        Assert.Empty(await websiteRepo.GetAllWebsitesAsync());
+
+        // 3. A queued heartbeat from old generation 1 must NOT re-insert the deleted domain.
+        var staleRespJson = await bridge.ProcessIncomingMessageJsonAsync(JsonSerializer.Serialize(new
+        {
+            type = "heartbeat",
+            domain = "example.com",
+            browser = "Google Chrome",
+            activeSeconds = 45,
+            visitDelta = 1,
+            historyGeneration = 1
+        }));
+        using (var staleDoc = JsonDocument.Parse(staleRespJson))
+        {
+            Assert.Equal(2, staleDoc.RootElement.GetProperty("websiteHistoryGeneration").GetInt64());
+        }
+        Assert.Empty(await websiteRepo.GetAllWebsitesAsync());
+        Assert.Null(bridge.CurrentStatus.LastDomain);
+
+        // 4. Current generation 2 records normally.
+        await bridge.ProcessIncomingMessageJsonAsync(JsonSerializer.Serialize(new
+        {
+            type = "heartbeat",
+            domain = "github.com",
+            browser = "Google Chrome",
+            activeSeconds = 15,
+            visitDelta = 1,
+            historyGeneration = 2
+        }));
+        var sites = await websiteRepo.GetAllWebsitesAsync();
+        var site = Assert.Single(sites);
+        Assert.Equal("github.com", site.Domain);
+    }
+
     private sealed class InMemoryRegistryStore : IRegistryValueStore
     {
         private readonly Dictionary<(string Key, string Name), string> _values = new();

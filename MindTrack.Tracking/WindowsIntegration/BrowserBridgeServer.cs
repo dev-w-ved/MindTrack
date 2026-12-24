@@ -263,6 +263,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         int activeSeconds = 0;
         int visitDelta = 0;
         bool? setEnabledValue = null;
+        long? clientHistoryGeneration = null;
 
         try
         {
@@ -285,6 +286,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                 visitDelta = vVal;
             if (root.TryGetProperty("enabled", out var enProp) && enProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 setEnabledValue = enProp.GetBoolean();
+            if (root.TryGetProperty("historyGeneration", out var hgProp) && hgProp.TryGetInt64(out var hgVal))
+                clientHistoryGeneration = hgVal;
         }
         catch (JsonException ex)
         {
@@ -321,9 +324,12 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
         var normalizedDomain = WebsiteCategorizer.NormalizeDomain(rawDomain ?? string.Empty);
         var trackingAllowed = settings.WebsiteTrackingEnabled && !_usageTracker.IsPaused && !_usageTracker.IsOnBreak;
+        var staleHistoryGeneration = clientHistoryGeneration.HasValue && clientHistoryGeneration.Value < settings.WebsiteHistoryGeneration;
+        var isHeartbeat = string.Equals(type, "heartbeat", StringComparison.OrdinalIgnoreCase);
 
-        if (string.Equals(type, "heartbeat", StringComparison.OrdinalIgnoreCase) &&
+        if (isHeartbeat &&
             trackingAllowed &&
+            !staleHistoryGeneration &&
             !string.IsNullOrWhiteSpace(normalizedDomain))
         {
             var clampedSec = Math.Clamp(activeSeconds, 0, 120);
@@ -351,12 +357,18 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
         lock (_statusSync)
         {
+            var nextLastDomain = !settings.WebsiteTrackingEnabled || staleHistoryGeneration
+                ? null
+                : (isHeartbeat && trackingAllowed && !string.IsNullOrWhiteSpace(normalizedDomain)
+                    ? normalizedDomain
+                    : _status.LastDomain);
+
             _status = _status with
             {
                 IsConnected = true,
                 IsWebsiteTrackingEnabled = settings.WebsiteTrackingEnabled,
                 LastBrowserName = safeBrowser ?? _status.LastBrowserName,
-                LastDomain = string.IsNullOrWhiteSpace(normalizedDomain) ? _status.LastDomain : normalizedDomain,
+                LastDomain = nextLastDomain,
                 LastHeartbeatUtc = nowUtc
             };
         }
@@ -404,6 +416,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             isPaused = _usageTracker.IsPaused,
             idleThresholdSeconds = Math.Max(15, settings.IdleThresholdSeconds),
             keepActiveDuringMedia = settings.KeepActiveDuringMedia,
+            websiteHistoryGeneration = settings.WebsiteHistoryGeneration,
             blockedDomains = blockedDomains.ToArray(),
             limitReachedDomains = limitReached.ToArray()
         };

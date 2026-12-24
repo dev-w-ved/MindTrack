@@ -117,6 +117,10 @@ public sealed class SqliteSettingsRepository : ISettingsRepository
             bool.TryParse(mediaEn, out var keepMedia))
             settings.KeepActiveDuringMedia = keepMedia;
 
+        if (map.TryGetValue(nameof(UserSettings.WebsiteHistoryGeneration), out var genStr) &&
+            long.TryParse(genStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var histGen))
+            settings.WebsiteHistoryGeneration = Math.Max(0, histGen);
+
         if (map.TryGetValue(nameof(UserSettings.HasCompletedOnboarding), out var obStr) &&
             bool.TryParse(obStr, out var onboarding))
         {
@@ -164,7 +168,8 @@ public sealed class SqliteSettingsRepository : ISettingsRepository
             [nameof(UserSettings.BedtimeRemindersEnabled)] = settings.BedtimeRemindersEnabled.ToString(),
             [nameof(UserSettings.GamificationEnabled)] = settings.GamificationEnabled.ToString(),
             [nameof(UserSettings.KeepActiveDuringMedia)] = settings.KeepActiveDuringMedia.ToString(),
-            [nameof(UserSettings.HasCompletedOnboarding)] = settings.HasCompletedOnboarding.ToString()
+            [nameof(UserSettings.HasCompletedOnboarding)] = settings.HasCompletedOnboarding.ToString(),
+            [nameof(UserSettings.WebsiteHistoryGeneration)] = Math.Max(0, settings.WebsiteHistoryGeneration).ToString(CultureInfo.InvariantCulture)
         };
 
         var nowIso = DateTimeOffset.UtcNow.ToString("O");

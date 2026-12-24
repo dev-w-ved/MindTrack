@@ -721,15 +721,20 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         if (!ConfirmClearWebsitesPending)
         {
             ConfirmClearWebsitesPending = true;
-            StatusMessage = "Click again to confirm deletion of all recorded website domains and browsing history.";
+            StatusMessage = DeleteBackupsOnClear
+                ? "Click again to confirm deletion of all recorded website domains, browsing history, and saved backups."
+                : "Click again to confirm deletion of all recorded website domains and browsing history (existing backups may still retain older snapshots).";
             return;
         }
 
         ConfirmClearWebsitesPending = false;
         try
         {
-            await _websiteRepository.ClearWebsiteHistoryAsync();
-            StatusMessage = "Website domains and browsing history cleared.";
+            await _websiteRepository.ClearWebsiteHistoryAsync(DeleteBackupsOnClear);
+            await _settingsService.UpdateAsync(s => s.WebsiteHistoryGeneration++);
+            StatusMessage = DeleteBackupsOnClear
+                ? "Website domains, browsing history, and saved backups were cleared."
+                : "Website domains and browsing history cleared (saved backups preserved).";
             await LoadAsync();
         }
         catch (Exception ex)
@@ -754,6 +759,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         try
         {
             await _usageRepository.DeleteAllUsageHistoryAsync(DeleteBackupsOnClear, DeleteLimitsOnClear);
+            await _settingsService.UpdateAsync(s => s.WebsiteHistoryGeneration++);
             await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
             await _wellbeingMonitor.ReloadRulesAsync();
             StatusMessage = DeleteBackupsOnClear

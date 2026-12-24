@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
+using MindTrack.Core.Services;
 using MindTrack.Data.Database;
 
 namespace MindTrack.Data.Repositories;
@@ -262,7 +263,10 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
         return map;
     }
 
-    public async Task ClearWebsiteHistoryAsync(CancellationToken ct = default)
+    public Task ClearWebsiteHistoryAsync(CancellationToken ct = default) =>
+        ClearWebsiteHistoryAsync(deleteBackups: false, ct);
+
+    public async Task ClearWebsiteHistoryAsync(bool deleteBackups, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -290,6 +294,15 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
             await using var walCmd = conn.CreateCommand();
             walCmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
             await walCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            if (deleteBackups && Directory.Exists(_connectionFactory.BackupDirectory))
+            {
+                foreach (var backupFile in Directory.GetFiles(_connectionFactory.BackupDirectory, "mindtrack-backup-*.db"))
+                {
+                    try { File.Delete(backupFile); }
+                    catch (Exception ex) { MindTrackLogger.Warning("Database", "ClearWebsiteBackups", $"Failed removing backup '{Path.GetFileName(backupFile)}'.", ex); }
+                }
+            }
         }
         finally
         {

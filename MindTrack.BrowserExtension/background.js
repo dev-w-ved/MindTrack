@@ -119,14 +119,16 @@ async function resolveFocusedDomain(idleThresholdSeconds, keepActiveDuringMedia)
   };
 }
 
-function mergePendingHeartbeat(list, domain, addSec, addVisit, observedAtUtc) {
+function mergePendingHeartbeat(list, domain, addSec, addVisit, observedAtUtc, historyGeneration) {
   const result = Array.isArray(list) ? list.slice() : [];
   if (!domain || (addSec <= 0 && addVisit <= 0)) return result;
 
   const observedDay = observedAtUtc ? observedAtUtc.slice(0, 10) : "";
+  const gen = typeof historyGeneration === "number" ? historyGeneration : 0;
   const existing = result.find((x) =>
     x.domain === domain &&
-    ((x.observedAtUtc || "").slice(0, 10) === observedDay));
+    ((x.observedAtUtc || "").slice(0, 10) === observedDay) &&
+    ((typeof x.historyGeneration === "number" ? x.historyGeneration : 0) === gen));
   if (existing) {
     existing.activeSeconds = Math.min(MAX_PENDING_SEC_PER_DOMAIN, (existing.activeSeconds || 0) + addSec);
     existing.visitDelta = Math.min(10, (existing.visitDelta || 0) + addVisit);
@@ -138,13 +140,14 @@ function mergePendingHeartbeat(list, domain, addSec, addVisit, observedAtUtc) {
       domain,
       activeSeconds: Math.min(MAX_PENDING_SEC_PER_DOMAIN, addSec),
       visitDelta: Math.min(10, addVisit),
-      observedAtUtc: observedAtUtc || new Date().toISOString()
+      observedAtUtc: observedAtUtc || new Date().toISOString(),
+      historyGeneration: gen
     });
   }
   return result;
 }
 
-async function drainPendingHeartbeats(queue, browser) {
+async function drainPendingHeartbeats(queue, browser, activeGeneration) {
   if (!Array.isArray(queue) || queue.length === 0) return { remaining: [], lastResp: null };
 
   const remaining = [];
@@ -152,6 +155,11 @@ async function drainPendingHeartbeats(queue, browser) {
   let broken = false;
 
   for (const item of queue) {
+    const itemGen = typeof item.historyGeneration === "number" ? item.historyGeneration : 0;
+    if (typeof activeGeneration === "number" && itemGen < activeGeneration) {
+      continue;
+    }
+
     if (broken) {
       remaining.push(item);
       continue;
@@ -167,9 +175,15 @@ async function drainPendingHeartbeats(queue, browser) {
       browser,
       activeSeconds: sendSec,
       visitDelta: sendVisits,
-      observedAtUtc: item.observedAtUtc || new Date().toISOString()
+      observedAtUtc: item.observedAtUtc || new Date().toISOString(),
+      historyGeneration: itemGen
     });
     lastResp = resp;
+
+    if (resp.ok && typeof resp.websiteHistoryGeneration === "number" && itemGen < resp.websiteHistoryGeneration) {
+      activeGeneration = resp.websiteHistoryGeneration;
+      continue;
+    }
 
     if (!resp.ok) {
       remaining.push(item);
@@ -181,7 +195,8 @@ async function drainPendingHeartbeats(queue, browser) {
           domain: item.domain,
           activeSeconds: leftoverSec,
           visitDelta: 0,
-          observedAtUtc: item.observedAtUtc || new Date().toISOString()
+          observedAtUtc: item.observedAtUtc || new Date().toISOString(),
+          historyGeneration: itemGen
         });
       }
     }
@@ -206,82 +221,26 @@ async function reconcile(reason) {
     "lastActiveSeenMs",
     "pendingHeartbeats",
     "idleThresholdSeconds",
-    "keepActiveDuringMedia"
+    "keepActiveDuringMedia",
+    "websiteTrackingEnabled",
+    "websiteHistoryGeneration"
   ]);
-  const prev = stored.activeSession || null;
+  let prev = stored.activeSession || null;
   let pendingHeartbeats = Array.isArray(stored.pendingHeartbeats) ? stored.pendingHeartbeats : [];
   let idleThresholdSeconds = normalizeIdleThresholdSeconds(stored.idleThresholdSeconds);
   let keepActiveDuringMedia = typeof stored.keepActiveDuringMedia === "boolean" ? stored.keepActiveDuringMedia : true;
+  let websiteTrackingKnownOn = stored.websiteTrackingEnabled === true;
+  let websiteHistoryGeneration = typeof stored.websiteHistoryGeneration === "number" ? stored.websiteHistoryGeneration : 0;
   applyIdleDetectionInterval(idleThresholdSeconds);
 
   const { domain: currentDomain, tabId, resetTabVisitKey } = await resolveFocusedDomain(idleThresholdSeconds, keepActiveDuringMedia);
   const currentTabDomainKey = currentDomain ? `${tabId || 0}:${currentDomain}` : "";
 
-  // 1. Account for previous active session with sub-second remainder carryover.
-  let latestResp = null;
-  let sameDomainCarryMs = 0;
-  let unackedPrevVisit = false;
-
-  if (prev && prev.domain && typeof prev.startedAtMs === "number" && prev.startedAtMs > 0) {
-    const prevObservedIso = new Date(prev.startedAtMs).toISOString();
-    if (reason === "startup") {
-      // Never attribute offline time across browser restart to active browsing.
-      if (prev.visitPending) {
-        pendingHeartbeats = mergePendingHeartbeat(pendingHeartbeats, prev.domain, 0, 1, prevObservedIso);
-      }
-    } else {
-      const rawTotalMs = Math.max(0, now - prev.startedAtMs) + (prev.remainderMs || 0);
-      const rawWholeSec = Math.floor(rawTotalMs / 1000);
-      const cappedSec = Math.min(rawWholeSec, MAX_CHECKPOINT_SEC);
-      const carryMs = currentDomain === prev.domain && rawWholeSec <= MAX_CHECKPOINT_SEC
-        ? (rawTotalMs % 1000)
-        : 0;
-
-      if (cappedSec > 0 || prev.visitPending) {
-        latestResp = await sendNative({
-          type: "heartbeat",
-          domain: prev.domain,
-          browser,
-          activeSeconds: cappedSec,
-          visitDelta: prev.visitPending ? 1 : 0,
-          observedAtUtc: prevObservedIso
-        });
-
-        if (latestResp.ok) {
-          sameDomainCarryMs = carryMs;
-        } else {
-          // Preserve unacknowledged interval when MindTrack is restarting or temporarily unreachable.
-          pendingHeartbeats = mergePendingHeartbeat(
-            pendingHeartbeats,
-            prev.domain,
-            cappedSec,
-            prev.visitPending ? 1 : 0,
-            prevObservedIso);
-          sameDomainCarryMs = carryMs;
-        }
-      } else if (currentDomain === prev.domain) {
-        sameDomainCarryMs = carryMs;
-        unackedPrevVisit = Boolean(prev.visitPending);
-      }
-    }
-  }
-
-  // 2. Query status if no heartbeat succeeded yet, then drain any buffered heartbeats on active connection.
-  if (!latestResp) {
-    latestResp = await sendNative({
-      type: "status",
-      domain: currentDomain,
-      browser
-    });
-  }
-
-  if (latestResp.ok && pendingHeartbeats.length > 0 && latestResp.websiteTrackingEnabled && !latestResp.isPaused) {
-    const drained = await drainPendingHeartbeats(pendingHeartbeats, browser);
-    pendingHeartbeats = drained.remaining;
-    if (drained.lastResp) {
-      latestResp = drained.lastResp;
-    }
-  }
+  // Query status first (without sending any domain) so tracking enablement and clear-history generation are verified before flushing queued items.
+  let latestResp = await sendNative({
+    type: "status",
+    browser
+  });
 
   if (latestResp.ok) {
     if (typeof latestResp.idleThresholdSeconds === "number") {
@@ -291,6 +250,91 @@ async function reconcile(reason) {
     if (typeof latestResp.keepActiveDuringMedia === "boolean") {
       keepActiveDuringMedia = latestResp.keepActiveDuringMedia;
     }
+
+    const remoteGen = typeof latestResp.websiteHistoryGeneration === "number"
+      ? latestResp.websiteHistoryGeneration
+      : websiteHistoryGeneration;
+    if (remoteGen > websiteHistoryGeneration || latestResp.websiteTrackingEnabled === false) {
+      pendingHeartbeats = [];
+      prev = null;
+    }
+    websiteHistoryGeneration = remoteGen;
+    websiteTrackingKnownOn = Boolean(latestResp.websiteTrackingEnabled);
+  }
+
+  // 1. Account for previous active session only when website tracking has been confirmed enabled.
+  let sameDomainCarryMs = 0;
+  let unackedPrevVisit = false;
+
+  if (websiteTrackingKnownOn && prev && prev.domain && typeof prev.startedAtMs === "number" && prev.startedAtMs > 0) {
+    const prevGen = typeof prev.historyGeneration === "number" ? prev.historyGeneration : 0;
+    if (prevGen >= websiteHistoryGeneration) {
+      const prevObservedIso = new Date(prev.startedAtMs).toISOString();
+      if (reason === "startup") {
+        // Never attribute offline time across browser restart to active browsing.
+        if (prev.visitPending) {
+          pendingHeartbeats = mergePendingHeartbeat(pendingHeartbeats, prev.domain, 0, 1, prevObservedIso, prevGen);
+        }
+      } else {
+        const rawTotalMs = Math.max(0, now - prev.startedAtMs) + (prev.remainderMs || 0);
+        const rawWholeSec = Math.floor(rawTotalMs / 1000);
+        const cappedSec = Math.min(rawWholeSec, MAX_CHECKPOINT_SEC);
+        const carryMs = currentDomain === prev.domain && rawWholeSec <= MAX_CHECKPOINT_SEC
+          ? (rawTotalMs % 1000)
+          : 0;
+
+        if (cappedSec > 0 || prev.visitPending) {
+          latestResp = await sendNative({
+            type: "heartbeat",
+            domain: prev.domain,
+            browser,
+            activeSeconds: cappedSec,
+            visitDelta: prev.visitPending ? 1 : 0,
+            observedAtUtc: prevObservedIso,
+            historyGeneration: prevGen
+          });
+
+          if (latestResp.ok) {
+            if (typeof latestResp.websiteHistoryGeneration === "number" && latestResp.websiteHistoryGeneration > websiteHistoryGeneration) {
+              websiteHistoryGeneration = latestResp.websiteHistoryGeneration;
+              pendingHeartbeats = [];
+            } else {
+              sameDomainCarryMs = carryMs;
+            }
+          } else {
+            // Preserve unacknowledged interval when MindTrack is restarting or temporarily unreachable.
+            pendingHeartbeats = mergePendingHeartbeat(
+              pendingHeartbeats,
+              prev.domain,
+              cappedSec,
+              prev.visitPending ? 1 : 0,
+              prevObservedIso,
+              prevGen);
+            sameDomainCarryMs = carryMs;
+          }
+        } else if (currentDomain === prev.domain) {
+          sameDomainCarryMs = carryMs;
+          unackedPrevVisit = Boolean(prev.visitPending);
+        }
+      }
+    }
+  }
+
+  // 2. Drain any buffered heartbeats from the current generation when connected and tracking is active.
+  if (latestResp.ok && pendingHeartbeats.length > 0 && latestResp.websiteTrackingEnabled && !latestResp.isPaused) {
+    const drained = await drainPendingHeartbeats(pendingHeartbeats, browser, websiteHistoryGeneration);
+    pendingHeartbeats = drained.remaining;
+    if (drained.lastResp) {
+      latestResp = drained.lastResp;
+    }
+  }
+
+  if (latestResp.ok && (latestResp.websiteTrackingEnabled === false ||
+      (typeof latestResp.websiteHistoryGeneration === "number" && latestResp.websiteHistoryGeneration > websiteHistoryGeneration))) {
+    if (typeof latestResp.websiteHistoryGeneration === "number") {
+      websiteHistoryGeneration = latestResp.websiteHistoryGeneration;
+    }
+    pendingHeartbeats = [];
   }
 
   blockedDomains = Array.isArray(latestResp.blockedDomains) ? latestResp.blockedDomains : [];
@@ -310,8 +354,28 @@ async function reconcile(reason) {
       pendingHeartbeats,
       idleThresholdSeconds,
       keepActiveDuringMedia,
+      websiteHistoryGeneration,
       connected: Boolean(latestResp.ok),
       websiteTrackingEnabled: Boolean(latestResp.websiteTrackingEnabled),
+      isPaused: Boolean(latestResp.isPaused),
+      lastUpdatedUtc: new Date(now).toISOString(),
+      reason: latestResp.reason || ""
+    });
+    return;
+  }
+
+  if (!websiteTrackingKnownOn) {
+    await chrome.storage.local.set({
+      activeSession: null,
+      lastDomain: "",
+      lastTabDomainKey: "",
+      lastActiveSeenMs: 0,
+      pendingHeartbeats: [],
+      idleThresholdSeconds,
+      keepActiveDuringMedia,
+      websiteHistoryGeneration,
+      connected: Boolean(latestResp.ok),
+      websiteTrackingEnabled: false,
       isPaused: Boolean(latestResp.isPaused),
       lastUpdatedUtc: new Date(now).toISOString(),
       reason: latestResp.reason || ""
@@ -336,7 +400,8 @@ async function reconcile(reason) {
         domain: currentDomain,
         startedAtMs: now,
         remainderMs: sameDomainCarryMs,
-        visitPending: isNewVisit
+        visitPending: isNewVisit,
+        historyGeneration: websiteHistoryGeneration
       }
     : null;
 
@@ -348,6 +413,7 @@ async function reconcile(reason) {
     pendingHeartbeats,
     idleThresholdSeconds,
     keepActiveDuringMedia,
+    websiteHistoryGeneration,
     connected: Boolean(latestResp.ok),
     websiteTrackingEnabled: Boolean(latestResp.websiteTrackingEnabled),
     isPaused: Boolean(latestResp.isPaused),
@@ -418,10 +484,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "set_enabled") {
     sendNative({ type: "set_enabled", enabled: Boolean(msg.enabled), browser: detectBrowserName() })
       .then((resp) => {
-        chrome.storage.local.set({
+        const update = {
           connected: Boolean(resp.ok),
           websiteTrackingEnabled: Boolean(resp.websiteTrackingEnabled)
-        });
+        };
+        if (typeof resp.websiteHistoryGeneration === "number") {
+          update.websiteHistoryGeneration = resp.websiteHistoryGeneration;
+        }
+        if (!resp.websiteTrackingEnabled) {
+          update.activeSession = null;
+          update.pendingHeartbeats = [];
+          update.lastDomain = "";
+        }
+        chrome.storage.local.set(update);
         sendResponse(resp);
       });
     return true;
