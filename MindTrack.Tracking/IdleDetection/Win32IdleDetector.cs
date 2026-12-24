@@ -348,7 +348,7 @@ public sealed class Win32IdleDetector : IIdleDetector
     }
 
     [ComImport]
-    [Guid("F4B1A598-7269-43E5-A613-C993D64B564C")]
+    [Guid("F4B1A599-7266-4319-A8CA-E70ACB11E8CD")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioSessionControl
     {
