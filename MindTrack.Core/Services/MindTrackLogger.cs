@@ -22,6 +22,15 @@ public static partial class MindTrackLogger
     [GeneratedRegex(@"https?://[^\s""']+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex UrlStripRegex();
 
+    [GeneratedRegex(@"file://[^\s""']+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex FileUriStripRegex();
+
+    [GeneratedRegex(@"\b[A-Za-z]:\\Users\\[^\\/\s""']+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex UserProfilePathRegex();
+
+    [GeneratedRegex(@"(?i)\b(password|passwd|secret|token|api[_-]?key)\s*=\s*[^\s;,&""']+")]
+    private static partial Regex SecretPairRegex();
+
     public static string LogDirectory
     {
         get
@@ -51,7 +60,11 @@ public static partial class MindTrackLogger
             return string.Empty;
 
         var singleLine = message.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        return UrlStripRegex().Replace(singleLine, "[redacted-url]");
+        singleLine = UrlStripRegex().Replace(singleLine, "[redacted-url]");
+        singleLine = FileUriStripRegex().Replace(singleLine, "[redacted-file-uri]");
+        singleLine = UserProfilePathRegex().Replace(singleLine, @"[redacted-user-dir]");
+        singleLine = SecretPairRegex().Replace(singleLine, "$1=[redacted]");
+        return singleLine;
     }
 
     private static string FormatWithException(string message, Exception? ex)

@@ -568,6 +568,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             TrackingState.Suspended => "Suspended",
             TrackingState.Recovering => "Recovering Tracking",
             TrackingState.Error => "Tracking Error",
+            TrackingState.Unknown => "Signal Unavailable",
             _ => "Stopped"
         };
     }
@@ -582,9 +583,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             TrackingState.Idle => "Idle",
             TrackingState.Paused => _tracker.IsOnBreak ? "Break" : "Paused",
             TrackingState.Locked => "Locked",
+            TrackingState.Suspended => "Suspended",
             TrackingState.Recovering => "Recovering",
             TrackingState.Error => "Error",
-            _ => "Tracking"
+            TrackingState.Unknown => "Unknown",
+            TrackingState.Stopped => "Stopped",
+            _ => "Unknown"
         };
         _trayIconService.UpdateStatus(
             $"MindTrack — Today: {activeStr} ({stateTag})",

@@ -486,6 +486,7 @@ public sealed class SessionTimeAccumulator
         TrackingState.Stopped => SessionEndReason.Shutdown,
         TrackingState.Error => SessionEndReason.Shutdown,
         TrackingState.Recovering => SessionEndReason.Checkpoint,
+        TrackingState.Unknown => SessionEndReason.Checkpoint,
         _ => SessionEndReason.AppSwitched
     };
 

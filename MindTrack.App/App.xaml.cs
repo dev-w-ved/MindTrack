@@ -25,10 +25,6 @@ public partial class App : Application
     private const string MutexName = "Local\\MindTrack_SingleInstance_Mutex";
     private const string ShowEventName = "Local\\MindTrack_SingleInstance_ShowEvent";
 
-    [DllImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
-
     private ServiceProvider? _serviceProvider;
     private Mutex? _singleInstanceMutex;
     private bool _ownsMutex;
@@ -152,10 +148,6 @@ public partial class App : Application
                 {
                     await ShowOrCreateWindowAsync();
                 }
-                else
-                {
-                    TrimWorkingSet();
-                }
             }
             else
             {
@@ -232,7 +224,7 @@ public partial class App : Application
 
                     if (minimizeToTray && _backendStarted)
                     {
-                        TrimWorkingSet();
+                        return;
                     }
                     else
                     {
@@ -275,7 +267,10 @@ public partial class App : Application
                 MindTrack.Core.Models.TrackingState.Locked => "Locked",
                 MindTrack.Core.Models.TrackingState.Recovering => "Recovering",
                 MindTrack.Core.Models.TrackingState.Error => "Error",
-                _ => "Tracking"
+                MindTrack.Core.Models.TrackingState.Suspended => "Suspended",
+                MindTrack.Core.Models.TrackingState.Unknown => "Unknown",
+                MindTrack.Core.Models.TrackingState.Stopped => "Stopped",
+                _ => "Unknown"
             };
             trayService.UpdateStatus(
                 $"MindTrack — Today: {activeStr} ({stateTag})",
@@ -285,20 +280,6 @@ public partial class App : Application
         catch (Exception ex)
         {
             MindTrack.Core.Services.MindTrackLogger.Warning("Tray", "Refresh", "Failed updating tray status.", ex);
-        }
-    }
-
-    private static void TrimWorkingSet()
-    {
-        GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-        try
-        {
-            using var proc = Process.GetCurrentProcess();
-            SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
-        }
-        catch (Exception ex)
-        {
-            MindTrack.Core.Services.MindTrackLogger.Warning("App", "MemoryTrim", "Best-effort working set trim failed.", ex);
         }
     }
 
@@ -635,6 +616,24 @@ public partial class App : Application
     {
         var recentUiErrors = 0;
         var lastUiErrorUtc = DateTimeOffset.MinValue;
+        var lastCommandErrorUtc = DateTimeOffset.MinValue;
+
+        AsyncRelayCommand.UnhandledExceptionHandler = _ =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            if ((now - lastCommandErrorUtc) < TimeSpan.FromSeconds(5))
+                return;
+            lastCommandErrorUtc = now;
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                MessageBox.Show(
+                    "That action could not be completed. Details were saved to the local diagnostic log (Settings -> Open Diagnostic Logs).",
+                    "MindTrack Action Error",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            });
+        };
 
         DispatcherUnhandledException += (_, args) =>
         {

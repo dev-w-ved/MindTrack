@@ -243,6 +243,7 @@ public sealed class OverviewViewModel : ObservableObject
             TrackingState.Idle => "User idle — active clock paused",
             TrackingState.Recovering => "Recovering foreground tracking monitor...",
             TrackingState.Error => "Tracking error — check diagnostic logs",
+            TrackingState.Unknown => "Idle signal unavailable — active clock paused",
             TrackingState.Active when snapshot.CurrentForegroundApp is not null =>
                 $"Tracking {snapshot.CurrentForegroundApp.DisplayName}",
             _ => "Monitoring active window..."

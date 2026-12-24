@@ -49,6 +49,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private DateTimeOffset? _breakEndsAtUtc;
     private volatile bool _stopping;
     private bool _started;
+    private bool _resourcesAttached;
+    private bool _foregroundStarted;
+    private bool _systemMonitorStartedSeparately;
     private bool _disposed;
 
     public UsageTrackingEngine(
@@ -94,50 +97,73 @@ public sealed class UsageTrackingEngine : IUsageTracker
         await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_started || _disposed)
+            if (_started || _disposed || _loopTask is not null)
                 return;
 
             _stopping = false;
-            await _usageRepository.InitializeAsync(ct).ConfigureAwait(false);
-            var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
-            _settings = settings;
-            _isPaused = !settings.TrackingEnabled;
-            _settingsService.SettingsChanged += OnSettingsChanged;
-
-            var existingApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
-            foreach (var app in existingApps)
+            var sameMonitorInstance = ReferenceEquals(_foregroundMonitor, _systemEventMonitor);
+            try
             {
-                _appCache[app.ExecutableName] = app;
+                await _usageRepository.InitializeAsync(ct).ConfigureAwait(false);
+                var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
+                _settings = settings;
+                _isPaused = !settings.TrackingEnabled;
+                _settingsService.SettingsChanged += OnSettingsChanged;
+                _resourcesAttached = true;
+
+                var existingApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
+                foreach (var app in existingApps)
+                {
+                    _appCache[app.ExecutableName] = app;
+                }
+
+                _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
+                _foregroundMonitor.HookFaulted += OnHookFaulted;
+                _systemEventMonitor.SessionLockChanged += OnSessionLockChanged;
+                _systemEventMonitor.PowerStateChanged += OnPowerStateChanged;
+
+                var startMono = Stopwatch.GetTimestamp();
+                Volatile.Write(ref _lastFlushMono, startMono);
+                Volatile.Write(ref _lastReconcileMono, startMono);
+
+                _foregroundStarted = true;
+                if (!_foregroundMonitor.TryStart(out var hookError))
+                {
+                    _hookFaulted = true;
+                    Volatile.Write(ref _lastHookRetryMono, startMono);
+                    MindTrackLogger.Warning("Tracking", "EngineStart", $"Primary foreground hook unavailable ({hookError}); using reconciliation fallback.");
+                }
+                else
+                {
+                    _hookFaulted = false;
+                }
+
+                // When Win32EventHost implements both interfaces, never call Start() a second time on the same instance.
+                if (!sameMonitorInstance)
+                {
+                    try
+                    {
+                        _systemEventMonitor.Start();
+                        _systemMonitorStartedSeparately = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        MindTrackLogger.Warning("Tracking", "SystemEventStart", "System event monitor failed to start; lock/sleep notifications may be unavailable.", ex);
+                    }
+                }
+
+                _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
+                await EvaluateStateAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), ct).ConfigureAwait(false);
+
+                _cts = new CancellationTokenSource();
+                _loopTask = Task.Run(() => RunBackgroundLoopAsync(_cts.Token));
+                _started = true;
             }
-
-            _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
-            _foregroundMonitor.HookFaulted += OnHookFaulted;
-            _systemEventMonitor.SessionLockChanged += OnSessionLockChanged;
-            _systemEventMonitor.PowerStateChanged += OnPowerStateChanged;
-
-            var startMono = Stopwatch.GetTimestamp();
-            Volatile.Write(ref _lastFlushMono, startMono);
-            Volatile.Write(ref _lastReconcileMono, startMono);
-
-            if (!_foregroundMonitor.TryStart(out var hookError))
+            catch
             {
-                _hookFaulted = true;
-                Volatile.Write(ref _lastHookRetryMono, startMono);
-                MindTrackLogger.Warning("Tracking", "EngineStart", $"Primary foreground hook unavailable ({hookError}); using reconciliation fallback.");
+                await RollbackPartialStartAsync().ConfigureAwait(false);
+                throw;
             }
-            else
-            {
-                _hookFaulted = false;
-            }
-
-            _systemEventMonitor.Start();
-
-            _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
-            await EvaluateStateAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), ct).ConfigureAwait(false);
-
-            _cts = new CancellationTokenSource();
-            _loopTask = Task.Run(() => RunBackgroundLoopAsync(_cts.Token));
-            _started = true;
         }
         finally
         {
@@ -145,21 +171,63 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
     }
 
+    private async Task RollbackPartialStartAsync()
+    {
+        _stopping = true;
+        _started = false;
+        DetachEventHandlers();
+
+        if (_cts is not null)
+        {
+            try { await _cts.CancelAsync().ConfigureAwait(false); } catch { /* ignore */ }
+            if (_loopTask is not null)
+            {
+                try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                _loopTask = null;
+            }
+            _cts.Dispose();
+            _cts = null;
+        }
+
+        if (_foregroundStarted)
+        {
+            try { _foregroundMonitor.Stop(); }
+            catch (Exception ex) { MindTrackLogger.Warning("Tracking", "RollbackStop", "Error stopping foreground monitor during rollback.", ex); }
+            _foregroundStarted = false;
+        }
+
+        if (_systemMonitorStartedSeparately)
+        {
+            try { _systemEventMonitor.Stop(); }
+            catch (Exception ex) { MindTrackLogger.Warning("Tracking", "RollbackStop", "Error stopping system monitor during rollback.", ex); }
+            _systemMonitorStartedSeparately = false;
+        }
+
+        _resourcesAttached = false;
+        UpdateReportedState(TrackingState.Stopped);
+    }
+
+    private void DetachEventHandlers()
+    {
+        _settingsService.SettingsChanged -= OnSettingsChanged;
+        _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
+        _foregroundMonitor.HookFaulted -= OnHookFaulted;
+        _systemEventMonitor.SessionLockChanged -= OnSessionLockChanged;
+        _systemEventMonitor.PowerStateChanged -= OnPowerStateChanged;
+    }
+
     public async Task StopAsync(CancellationToken ct = default)
     {
         await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!_started)
+            if (!_started && !_resourcesAttached && _loopTask is null && _cts is null && !_foregroundStarted && !_systemMonitorStartedSeparately)
                 return;
 
             _stopping = true;
             _started = false;
-            _settingsService.SettingsChanged -= OnSettingsChanged;
-            _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
-            _foregroundMonitor.HookFaulted -= OnHookFaulted;
-            _systemEventMonitor.SessionLockChanged -= OnSessionLockChanged;
-            _systemEventMonitor.PowerStateChanged -= OnPowerStateChanged;
+            _resourcesAttached = false;
+            DetachEventHandlers();
 
             if (_cts is not null)
             {
@@ -180,8 +248,19 @@ public sealed class UsageTrackingEngine : IUsageTracker
             }
             try { await pendingEval.ConfigureAwait(false); } catch (Exception ex) { MindTrackLogger.Warning("Tracking", "ShutdownEval", "Pending evaluation task faulted during shutdown.", ex); }
 
-            _foregroundMonitor.Stop();
-            _systemEventMonitor.Stop();
+            if (_foregroundStarted || !ReferenceEquals(_foregroundMonitor, _systemEventMonitor))
+            {
+                try { _foregroundMonitor.Stop(); }
+                catch (Exception ex) { MindTrackLogger.Warning("Tracking", "StopForeground", "Error stopping foreground monitor.", ex); }
+                _foregroundStarted = false;
+            }
+
+            if (_systemMonitorStartedSeparately)
+            {
+                try { _systemEventMonitor.Stop(); }
+                catch (Exception ex) { MindTrackLogger.Warning("Tracking", "StopSystem", "Error stopping system event monitor.", ex); }
+                _systemMonitorStartedSeparately = false;
+            }
 
             await _stateLock.WaitAsync(ct).ConfigureAwait(false);
             try
@@ -323,13 +402,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isOnBreak && !_isLocked && !_isSuspended)
                 {
                     var fg = _latestForeground;
-                    var recoveryState = _idleDetector.IsIdle(
+                    var eval = _idleDetector.EvaluateIdle(
                         TimeSpan.FromSeconds(Math.Max(15, _settings.IdleThresholdSeconds)),
                         _settings.KeepActiveDuringMedia,
                         fg?.ProcessId ?? 0,
-                        fg?.ExecutableName)
-                        ? TrackingState.Idle
-                        : TrackingState.Active;
+                        fg?.ExecutableName);
+                    var recoveryState = eval.MeasurementUnavailable
+                        ? TrackingState.Unknown
+                        : (eval.IsIdle ? TrackingState.Idle : TrackingState.Active);
                     UpdateReportedState(recoveryState);
                 }
                 UsageDataFlushed?.Invoke(this, EventArgs.Empty);
@@ -803,7 +883,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
                     }
                     var eval = _idleDetector.EvaluateIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fgAfterBreak?.ProcessId ?? 0, fgAfterBreak?.ExecutableName);
                     idleEval = eval;
-                    targetState = eval.IsIdle ? TrackingState.Idle : TrackingState.Active;
+                    targetState = eval.MeasurementUnavailable
+                        ? TrackingState.Unknown
+                        : (eval.IsIdle ? TrackingState.Idle : TrackingState.Active);
                 }
                 else
                 {
@@ -824,7 +906,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
                 var eval = _idleDetector.EvaluateIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fg?.ProcessId ?? 0, fg?.ExecutableName);
                 idleEval = eval;
-                targetState = eval.IsIdle ? TrackingState.Idle : TrackingState.Active;
+                targetState = eval.MeasurementUnavailable
+                    ? TrackingState.Unknown
+                    : (eval.IsIdle ? TrackingState.Idle : TrackingState.Active);
             }
 
             _accumulator.AdvanceMonotonic(nowUtc, monotonicTicks, targetState, appRecord);
@@ -833,6 +917,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
             {
                 if (prevAccumulatorState == TrackingState.Active &&
                     targetState == TrackingState.Idle &&
+                    !ev.MeasurementUnavailable &&
                     !ev.KeptActiveByMediaOrController &&
                     !_hadMediaOrControllerKeepAlive)
                 {
@@ -877,9 +962,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
         var effectiveUiState = _consecutiveFlushFailures >= 3
             ? TrackingState.Error
-            : (_consecutiveFlushFailures > 0 || (_hookFaulted && targetState is TrackingState.Active or TrackingState.Idle))
-                ? TrackingState.Recovering
-                : targetState;
+            : targetState == TrackingState.Unknown
+                ? TrackingState.Unknown
+                : (_consecutiveFlushFailures > 0 || (_hookFaulted && targetState is TrackingState.Active or TrackingState.Idle))
+                    ? TrackingState.Recovering
+                    : targetState;
 
         UpdateReportedState(effectiveUiState);
         return shouldFlushAfterTransition;

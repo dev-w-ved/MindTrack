@@ -151,6 +151,16 @@ public sealed class WindowProcessResolver
             // Process exited before resolution.
             return null;
         }
+        catch (InvalidOperationException)
+        {
+            // Process exited while reading ProcessName.
+            return null;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // Elevated or protected process denied metadata access.
+            return null;
+        }
         catch (Exception ex)
         {
             MindTrackLogger.Warning("Tracking", "ProcessLookup", $"Fallback process lookup failed for PID {pid}", ex);

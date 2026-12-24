@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — Production Hardening (2026-12-24)
+
+### Tracking Engine & Lifecycle
+- Fixed dual-interface `Win32EventHost` startup crash in `UsageTrackingEngine.StartAsync()` when the same instance serves both `IForegroundMonitor` and `ISystemEventMonitor`; added partial-start rollback and safe `StopAsync()` cleanup.
+- Switched `Win32IdleDetector` / `RealWin32IdleSystemProbe` to explicit `TryGetTimeSinceLastInput` failure handling (rate-limited logging) so `GetLastInputInfo` failures report `TrackingState.Unknown` instead of silently counting as `Active`.
+- Propagated `TrackingState.Unknown` cleanly across `SessionTimeAccumulator`, `MainViewModel`, `OverviewViewModel`, `TrackingStateToBrushConverter`, and tray tooltips (fixing fallback `"Tracking"` tooltip for non-active states).
+- Handled `InvalidOperationException` and `Win32Exception` gracefully during process name lookup in `WindowProcessResolver`.
+- Previously committed P0/P1 fixes (`53cba3d`..`c230776`): `IAudioSessionControl` GUID fix, pre-detection idle back-dating, maximized caption window exclusion & 3h media grace cap, browser idle threshold sync, safe atomic backup restore, per-window DI scopes with `DisposeAsync`, monotonic flush/reconcile/retry timers, tracker-first shutdown order, 6-hour periodic maintenance loop, stale startup/Native Messaging path repair, `dotnet publish` NativeHost inclusion, `WebsiteHistoryGeneration` invalidation, persistent `connectNative` port with 500 ms debounce, Focus session 15s checkpointing & crash recovery, and Experimental Developer Mode labeling.
+
+### UI Reliability, Database & Security
+- Added centralized exception handling (`IsExecuting`, cooperative cancellation, optional `onError` + global `UnhandledExceptionHandler`) to `AsyncRelayCommand` in `ObservableObject.cs`.
+- Removed forced `GC.Collect(2)` and `SetProcessWorkingSetSize(-1, -1)` (`TrimWorkingSet`) from `App.xaml.cs` after resolving the root ViewModel DI scope leak.
+- Added SQLite integrity verification (`PRAGMA quick_check`) before promoting newly created backup files, plus bounded retention of up to 5 `mindtrack-pre-restore-*.db` backups alongside 7 regular backups.
+- Expanded `MindTrackLogger.SanitizeMessage` to redact `file://` URIs, `C:\Users\<user>` path prefixes, and `password`/`secret`/`token`/`api_key` values in addition to `http://`/`https://` URLs.
+- Verified zero unexpected network client APIs across all production projects.
+
 ## v0.1.0 (2026-12-21)
 
 ### Milestone 1 — Core Foundation & Live Tracking

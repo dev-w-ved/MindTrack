@@ -723,6 +723,11 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     sourceConn.BackupDatabase(destConn);
                 }
 
+                if (!await IsSqliteFileHealthyAsync(tempPath, ct).ConfigureAwait(false))
+                {
+                    throw new InvalidDataException("Generated SQLite backup failed integrity verification.");
+                }
+
                 File.Move(tempPath, destPath, overwrite: true);
             }
             catch
@@ -744,20 +749,28 @@ public sealed class SqliteUsageRepository : IUsageRepository
             _writeLock.Release();
         }
 
-        // Retain at most 7 most recent backups automatically.
-        var existingBackups = new DirectoryInfo(destinationDirectory)
-            .GetFiles("mindtrack-backup-*.db")
+        PruneOldBackups(destinationDirectory, "mindtrack-backup-*.db", keepCount: 7);
+        PruneOldBackups(destinationDirectory, "mindtrack-pre-restore-*.db", keepCount: 5);
+
+        return destPath;
+    }
+
+    private static void PruneOldBackups(string directory, string searchPattern, int keepCount)
+    {
+        if (keepCount < 0 || !Directory.Exists(directory))
+            return;
+
+        var existingBackups = new DirectoryInfo(directory)
+            .GetFiles(searchPattern)
             .OrderByDescending(f => f.LastWriteTimeUtc)
             .ThenByDescending(f => f.Name, StringComparer.Ordinal)
-            .Skip(7);
+            .Skip(keepCount);
 
         foreach (var oldBackup in existingBackups)
         {
             try { oldBackup.Delete(); }
             catch (Exception ex) { MindTrackLogger.Warning("Database", "BackupRetention", $"Failed pruning old backup '{oldBackup.Name}'.", ex); }
         }
-
-        return destPath;
     }
 
     public async Task PurgeHistoryOlderThanAsync(DateOnly cutoffDate, CancellationToken ct = default)
@@ -1006,6 +1019,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     {
                         try { File.Delete(rollbackPath); } catch { /* best-effort cleanup */ }
                     }
+                    PruneOldBackups(_connectionFactory.BackupDirectory, "mindtrack-pre-restore-*.db", keepCount: 5);
                     return true;
                 }
                 catch
