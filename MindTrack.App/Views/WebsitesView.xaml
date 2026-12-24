@@ -50,7 +50,7 @@
 
                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                     <TextBlock Text="Websites" Style="{StaticResource PageTitleStyle}"/>
-                    <TextBlock Text="Privacy-first domain usage from Chrome and Microsoft Edge without storing URLs or passwords."
+                    <TextBlock Text="Experimental (Developer Mode): Privacy-first domain usage from Chrome and Microsoft Edge without storing URLs or passwords."
                                FontSize="{StaticResource FontSizeCaption}"
                                Foreground="{DynamicResource SecondaryTextBrush}"
                                TextWrapping="Wrap"
@@ -157,9 +157,16 @@
                     Margin="0,0,0,16"
                     Visibility="{Binding ShowSetupGuide, Converter={StaticResource BoolToVis}}">
                 <StackPanel>
-                    <TextBlock Text="CHROME &amp; MICROSOFT EDGE SETUP GUIDE"
+                    <TextBlock Text="CHROME &amp; MICROSOFT EDGE SETUP GUIDE (EXPERIMENTAL — DEVELOPER MODE)"
                                Style="{StaticResource SectionHeadingStyle}"
                                Foreground="{DynamicResource PrimaryAccentBrush}"
+                               Margin="0,0,0,8"/>
+
+                    <TextBlock Text="Experimental: Website tracking is not yet published to Chrome Web Store or Edge Add-ons and currently requires Developer Mode unpacked extension loading."
+                               FontSize="{StaticResource FontSizeCaption}"
+                               Foreground="{DynamicResource WarningTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
                                Margin="0,0,0,12"/>
 
                     <TextBlock Text="1. Click 'Register Browser Bridge' below to register MindTrack's local Native Messaging host (com.mindtrack.bridge) and enable Website Tracking."

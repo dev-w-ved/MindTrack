@@ -83,7 +83,7 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     private bool _isConnected;
     private bool _isNativeRegistered;
     private bool _showSetupGuide = true;
-    private string _connectionBadgeText = "Extension Not Connected";
+    private string _connectionBadgeText = "Experimental Setup Required";
     private string _customExtensionId = string.Empty;
     private string _setupMessage = string.Empty;
     private string _todayBrowsingText = "0m";
@@ -336,16 +336,19 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
         {
             var browser = string.IsNullOrWhiteSpace(status.LastBrowserName) ? "Browser" : status.LastBrowserName;
             var dom = string.IsNullOrWhiteSpace(status.LastDomain) ? "Idle" : status.LastDomain;
-            ConnectionBadgeText = $"Connected ({browser}) • {dom}";
+            var heartbeat = status.LastHeartbeatUtc.HasValue
+                ? $" • Heartbeat {status.LastHeartbeatUtc.Value.ToLocalTime():HH:mm:ss}"
+                : string.Empty;
+            ConnectionBadgeText = $"Connected ({browser}) • {dom}{heartbeat}";
             ShowSetupGuide = false;
         }
         else if (status.IsNativeHostRegistered)
         {
-            ConnectionBadgeText = "Bridge Registered — Load extension in Chrome/Edge";
+            ConnectionBadgeText = "Bridge Registered (Experimental) — Load extension in Chrome/Edge";
         }
         else
         {
-            ConnectionBadgeText = "Setup Required";
+            ConnectionBadgeText = "Experimental Setup Required";
         }
     }
 

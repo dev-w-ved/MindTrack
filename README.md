@@ -67,12 +67,12 @@ powershell -ExecutionPolicy Bypass -File .\Installer\Build-Release.ps1
 ## Troubleshooting & Known Limitations
 
 - **Diagnostic Logs**: Open **Settings -> Open Diagnostic Logs** (or check `%LocalAppData%\MindTrack\logs\mindtrack.log`) for sanitized, size-rotated local diagnostics.
-- **Website Tracking Setup**: Browser tracking requires Chrome or Microsoft Edge Native Messaging registration (click **Register Browser Bridge** on the **Websites** page) and loading `MindTrack.BrowserExtension` as an unpacked extension.
+- **Website Tracking Setup (Experimental)**: Browser tracking supports Google Chrome and Microsoft Edge only and currently requires Native Messaging registration (click **Register Browser Bridge** on the **Websites** page) plus loading `MindTrack.BrowserExtension` in Developer Mode until store listings are published.
 - **UIPI Elevation Restriction**: Windows prevents non-elevated applications from enforcing Strict Focus minimize (`ShowWindow`) on elevated administrator windows; non-elevated targets minimize normally.
 
 ## Building
 
-> Note: `Directory.Build.props` currently targets `net8.0-windows` (`net8.0` for Core/Data/Intelligence) to match the installed .NET 8 SDK, and can be switched to `net10.0-windows` with a one-line edit when .NET 10 LTS is installed.
+> Note: `Directory.Build.props` targets `net10.0-windows` (`net10.0` for Core and Data/Intelligence libraries) using the .NET 10 SDK.
 
 ```powershell
 dotnet restore MindTrack.sln
