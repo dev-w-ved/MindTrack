@@ -4,9 +4,30 @@ const MAX_CHECKPOINT_SEC = 90; // Tolerates MV3 alarm scheduling jitter while ca
 const VISIT_RETURN_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_PENDING_DOMAINS = 25;
 const MAX_PENDING_SEC_PER_DOMAIN = 3600;
+const DEFAULT_IDLE_THRESHOLD_SEC = 120;
 
 let blockedDomains = [];
+let appliedIdleIntervalSec = null;
 let reconcileQueue = Promise.resolve();
+
+function normalizeIdleThresholdSeconds(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_IDLE_THRESHOLD_SEC;
+  return Math.max(15, Math.min(86400, Math.round(num)));
+}
+
+function applyIdleDetectionInterval(seconds) {
+  const normalized = normalizeIdleThresholdSeconds(seconds);
+  if (appliedIdleIntervalSec === normalized) return;
+  appliedIdleIntervalSec = normalized;
+  try {
+    if (chrome.idle && chrome.idle.setDetectionInterval) {
+      chrome.idle.setDetectionInterval(normalized);
+    }
+  } catch {
+    // Ignore unsupported range errors cleanly.
+  }
+}
 
 function detectBrowserName() {
   const ua = navigator.userAgent || "";
@@ -66,7 +87,7 @@ async function sendNative(payload) {
   });
 }
 
-async function resolveFocusedDomain() {
+async function resolveFocusedDomain(idleThresholdSeconds, keepActiveDuringMedia) {
   let activeTab = null;
   let windowFocused = false;
   try {
@@ -79,11 +100,14 @@ async function resolveFocusedDomain() {
     windowFocused = false;
   }
 
+  const thresholdSec = normalizeIdleThresholdSeconds(idleThresholdSeconds);
   const idleState = await new Promise((resolve) => {
-    chrome.idle.queryState(60, (state) => resolve(state || "active"));
+    chrome.idle.queryState(thresholdSec, (state) => resolve(state || "active"));
   });
 
-  if (!windowFocused || !activeTab || activeTab.incognito || (idleState !== "active" && !activeTab.audible)) {
+  const keepMedia = keepActiveDuringMedia !== false;
+  const mediaAllowed = keepMedia && Boolean(activeTab && activeTab.audible);
+  if (!windowFocused || !activeTab || activeTab.incognito || idleState === "locked" || (idleState !== "active" && !mediaAllowed)) {
     return { domain: "", tabId: activeTab ? activeTab.id : null, resetTabVisitKey: false };
   }
 
@@ -180,12 +204,17 @@ async function reconcile(reason) {
     "activeSession",
     "lastTabDomainKey",
     "lastActiveSeenMs",
-    "pendingHeartbeats"
+    "pendingHeartbeats",
+    "idleThresholdSeconds",
+    "keepActiveDuringMedia"
   ]);
   const prev = stored.activeSession || null;
   let pendingHeartbeats = Array.isArray(stored.pendingHeartbeats) ? stored.pendingHeartbeats : [];
+  let idleThresholdSeconds = normalizeIdleThresholdSeconds(stored.idleThresholdSeconds);
+  let keepActiveDuringMedia = typeof stored.keepActiveDuringMedia === "boolean" ? stored.keepActiveDuringMedia : true;
+  applyIdleDetectionInterval(idleThresholdSeconds);
 
-  const { domain: currentDomain, tabId, resetTabVisitKey } = await resolveFocusedDomain();
+  const { domain: currentDomain, tabId, resetTabVisitKey } = await resolveFocusedDomain(idleThresholdSeconds, keepActiveDuringMedia);
   const currentTabDomainKey = currentDomain ? `${tabId || 0}:${currentDomain}` : "";
 
   // 1. Account for previous active session with sub-second remainder carryover.
@@ -254,6 +283,16 @@ async function reconcile(reason) {
     }
   }
 
+  if (latestResp.ok) {
+    if (typeof latestResp.idleThresholdSeconds === "number") {
+      idleThresholdSeconds = normalizeIdleThresholdSeconds(latestResp.idleThresholdSeconds);
+      applyIdleDetectionInterval(idleThresholdSeconds);
+    }
+    if (typeof latestResp.keepActiveDuringMedia === "boolean") {
+      keepActiveDuringMedia = latestResp.keepActiveDuringMedia;
+    }
+  }
+
   blockedDomains = Array.isArray(latestResp.blockedDomains) ? latestResp.blockedDomains : [];
 
   // 3. Enforce Strict Focus website block if active tab matches blockedDomains.
@@ -269,6 +308,8 @@ async function reconcile(reason) {
       lastDomain: "",
       lastTabDomainKey: "",
       pendingHeartbeats,
+      idleThresholdSeconds,
+      keepActiveDuringMedia,
       connected: Boolean(latestResp.ok),
       websiteTrackingEnabled: Boolean(latestResp.websiteTrackingEnabled),
       isPaused: Boolean(latestResp.isPaused),
@@ -305,6 +346,8 @@ async function reconcile(reason) {
     lastTabDomainKey: currentDomain ? currentTabDomainKey : (resetTabVisitKey ? "" : prevTabKey),
     lastActiveSeenMs: currentDomain ? now : prevSeenMs,
     pendingHeartbeats,
+    idleThresholdSeconds,
+    keepActiveDuringMedia,
     connected: Boolean(latestResp.ok),
     websiteTrackingEnabled: Boolean(latestResp.websiteTrackingEnabled),
     isPaused: Boolean(latestResp.isPaused),

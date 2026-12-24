@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
 using MindTrack.Data.Database;
@@ -197,6 +198,52 @@ public sealed class P0AuditRegressionTests : IDisposable
         Assert.False(detector.EvaluateIdle(TimeSpan.FromMinutes(2), true, 123, "vlc.exe").IsIdle);
     }
 
+    [Fact]
+    public async Task C6_BrowserBridge_ReturnsDesktopIdleThresholdAndMediaSetting()
+    {
+        var options = new DatabaseOptions(Path.Combine(_tempDir, "c6_bridge.db"), Path.Combine(_tempDir, "backups"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+        await settingsRepo.SaveSettingsAsync(new UserSettings
+        {
+            HasCompletedOnboarding = true,
+            WebsiteTrackingEnabled = true,
+            IdleThresholdSeconds = 300,
+            KeepActiveDuringMedia = false
+        });
+
+        await using var bridge = new BrowserBridgeServer(
+            websiteRepo,
+            settingsRepo,
+            wellbeingRepo,
+            new StubUsageTracker(),
+            new StubFocusManager(),
+            pipeNameOverride: $"MindTrackTest_{Guid.NewGuid():N}");
+
+        var respJson = await bridge.ProcessIncomingMessageJsonAsync("""{"type":"status","domain":"github.com","browser":"Microsoft Edge"}""");
+        using var doc = JsonDocument.Parse(respJson);
+        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal(300, doc.RootElement.GetProperty("idleThresholdSeconds").GetInt32());
+        Assert.False(doc.RootElement.GetProperty("keepActiveDuringMedia").GetBoolean());
+
+        // Values below Chrome's 15-second chrome.idle minimum are clamped to 15.
+        await settingsRepo.SaveSettingsAsync(new UserSettings
+        {
+            HasCompletedOnboarding = true,
+            WebsiteTrackingEnabled = true,
+            IdleThresholdSeconds = 5,
+            KeepActiveDuringMedia = true
+        });
+        var clampedJson = await bridge.ProcessIncomingMessageJsonAsync("""{"type":"status","domain":"github.com"}""");
+        using var doc2 = JsonDocument.Parse(clampedJson);
+        Assert.Equal(15, doc2.RootElement.GetProperty("idleThresholdSeconds").GetInt32());
+        Assert.True(doc2.RootElement.GetProperty("keepActiveDuringMedia").GetBoolean());
+    }
+
     public void Dispose()
     {
         try
@@ -274,5 +321,39 @@ public sealed class P0AuditRegressionTests : IDisposable
             physicallyMovedRecently = ControllerMoved;
             return ControllerActive;
         }
+    }
+
+    private sealed class StubUsageTracker : IUsageTracker
+    {
+        public TrackingState CurrentState => TrackingState.Active;
+        public ForegroundAppInfo? CurrentApp => null;
+        public bool IsPaused => false;
+        public event EventHandler<TrackingState>? TrackingStateChanged { add { } remove { } }
+        public event EventHandler<ForegroundAppInfo?>? CurrentAppChanged { add { } remove { } }
+        public event EventHandler? UsageDataFlushed { add { } remove { } }
+        public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task PauseAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task ResumeAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task FlushPendingAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public void ReloadSettings(UserSettings settings) { }
+        public void InvalidateAppCache() { }
+        public Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default) =>
+            Task.FromResult(new DashboardSnapshot { Date = date });
+        public Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, long>>(new Dictionary<string, long>());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class StubFocusManager : IFocusManager
+    {
+        public FocusRuntimeState CurrentState => new(false, false, false, 0, 0, 0, "", FocusEnforcementMode.Flexible, 0, [], []);
+        public event EventHandler<FocusRuntimeState>? StateChanged { add { } remove { } }
+        public event EventHandler<string>? DistractionDetected { add { } remove { } }
+        public Task StartFocusAsync(FocusSessionConfig config, CancellationToken ct = default) => Task.CompletedTask;
+        public void PauseFocus() { }
+        public void ResumeFocus() { }
+        public Task StopFocusAsync(bool completed = false, CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

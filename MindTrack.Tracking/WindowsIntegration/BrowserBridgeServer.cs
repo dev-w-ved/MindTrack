@@ -362,6 +362,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             ok = true,
             websiteTrackingEnabled = settings.WebsiteTrackingEnabled,
             isPaused = _usageTracker.IsPaused,
+            idleThresholdSeconds = Math.Max(15, settings.IdleThresholdSeconds),
+            keepActiveDuringMedia = settings.KeepActiveDuringMedia,
             blockedDomains = blockedDomains.ToArray(),
             limitReachedDomains = limitReached.ToArray()
         };
