@@ -31,8 +31,10 @@ internal static partial class NativeMethods
     internal const int NOTIFY_FOR_THIS_SESSION = 0;
 
     internal const uint WS_OVERLAPPED = 0x00000000;
+    internal const uint WS_CAPTION = 0x00C00000;
     internal const uint WS_EX_TOOLWINDOW = 0x00000080;
     internal const uint WS_EX_NOACTIVATE = 0x08000000;
+    internal const int GWL_STYLE = -16;
     internal const int SW_MINIMIZE = 6;
 
     internal delegate void WinEventDelegate(
@@ -298,6 +300,21 @@ internal static partial class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsZoomed(IntPtr hWnd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+    private static extern nint GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    internal static ulong GetWindowStyle(IntPtr hWnd) =>
+        IntPtr.Size == 8
+            ? unchecked((ulong)(long)GetWindowLongPtr64(hWnd, GWL_STYLE))
+            : unchecked((uint)GetWindowLong32(hWnd, GWL_STYLE));
 
     [DllImport("xinput1_4.dll")]
     internal static extern uint XInputGetState(uint dwUserIndex, out XINPUT_STATE pState);

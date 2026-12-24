@@ -6,32 +6,50 @@ using MindTrack.Tracking.WindowsIntegration;
 
 namespace MindTrack.Tracking.IdleDetection;
 
+internal interface IIdleSystemProbe
+{
+    TimeSpan GetTimeSinceLastInput();
+    long GetMonotonicTicks();
+    bool TryGetNotificationState(out NativeMethods.QUERY_USER_NOTIFICATION_STATE state);
+    bool TryGetForegroundWindowMetrics(out ForegroundWindowMetrics metrics);
+    bool IsForegroundAudioPlaying(int foregroundPid, string? foregroundExe);
+    bool IsControllerRecentlyActive(TimeSpan threshold, out bool physicallyMovedRecently);
+}
+
+internal readonly record struct ForegroundWindowMetrics(
+    string? ClassName,
+    NativeMethods.RECT WindowRect,
+    NativeMethods.RECT MonitorRect,
+    bool IsZoomed,
+    ulong Style);
+
 public sealed class Win32IdleDetector : IIdleDetector
 {
+    public static readonly TimeSpan DefaultMaxMediaGraceDuration = TimeSpan.FromHours(3);
     private const float ActiveAudioPeakThreshold = 0.0005f;
     private const short ThumbstickDeadzone = 8000;
 
-    private readonly object _controllerSync = new();
-    private readonly uint[] _lastControllerPacket = new uint[4];
-    private readonly bool[] _controllerSeen = new bool[4];
-    private long? _lastControllerActivityTicks;
-    private bool _xinputUnavailable;
-    private bool _audioProbeErrorLogged;
+    private readonly IIdleSystemProbe _probe;
+    private readonly TimeSpan _maxMediaGraceDuration;
 
-    public TimeSpan GetTimeSinceLastInput()
+    public Win32IdleDetector()
+        : this(DefaultMaxMediaGraceDuration)
     {
-        var lii = new NativeMethods.LASTINPUTINFO
-        {
-            cbSize = (uint)Marshal.SizeOf<NativeMethods.LASTINPUTINFO>()
-        };
-
-        if (!NativeMethods.GetLastInputInfo(ref lii))
-            return TimeSpan.Zero;
-
-        var nowTick = NativeMethods.GetTickCount();
-        var elapsedMs = ComputeElapsedMilliseconds(nowTick, lii.dwTime);
-        return TimeSpan.FromMilliseconds(elapsedMs);
     }
+
+    public Win32IdleDetector(TimeSpan maxMediaGraceDuration)
+        : this(new RealWin32IdleSystemProbe(), maxMediaGraceDuration)
+    {
+    }
+
+    internal Win32IdleDetector(IIdleSystemProbe probe, TimeSpan? maxMediaGraceDuration = null)
+    {
+        _probe = probe ?? throw new ArgumentNullException(nameof(probe));
+        var grace = maxMediaGraceDuration ?? DefaultMaxMediaGraceDuration;
+        _maxMediaGraceDuration = grace > TimeSpan.Zero ? grace : DefaultMaxMediaGraceDuration;
+    }
+
+    public TimeSpan GetTimeSinceLastInput() => _probe.GetTimeSinceLastInput();
 
     public bool IsIdle(TimeSpan threshold)
     {
@@ -45,7 +63,7 @@ public sealed class Win32IdleDetector : IIdleDetector
 
     public IdleEvaluation EvaluateIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
     {
-        var inputIdle = GetTimeSinceLastInput();
+        var inputIdle = _probe.GetTimeSinceLastInput();
         if (threshold <= TimeSpan.Zero)
             return new IdleEvaluation(false, inputIdle, false);
 
@@ -53,17 +71,21 @@ public sealed class Win32IdleDetector : IIdleDetector
             return new IdleEvaluation(inputIdle >= threshold, inputIdle, false);
 
         // Track gamepad packet changes continuously so switching from keyboard to controller has zero idle gap.
-        var controllerRecentlyActive = IsControllerRecentlyActive(threshold);
-        if (inputIdle < threshold)
+        var controllerRecentlyActive = _probe.IsControllerRecentlyActive(threshold, out var controllerPhysicalInput);
+        if (inputIdle < threshold || controllerPhysicalInput)
             return new IdleEvaluation(false, inputIdle, false);
 
         if (controllerRecentlyActive)
             return new IdleEvaluation(false, inputIdle, true);
 
+        // Enforce an upper limit on continuous media/fullscreen grace without physical input.
+        if (inputIdle >= _maxMediaGraceDuration)
+            return new IdleEvaluation(true, inputIdle, false);
+
         if (IsFullscreenOrPresentationActive())
             return new IdleEvaluation(false, inputIdle, true);
 
-        if (IsForegroundAudioPlaying(foregroundPid, foregroundExe))
+        if (_probe.IsForegroundAudioPlaying(foregroundPid, foregroundExe))
             return new IdleEvaluation(false, inputIdle, true);
 
         return new IdleEvaluation(true, inputIdle, false);
@@ -77,80 +99,11 @@ public sealed class Win32IdleDetector : IIdleDetector
         return unchecked(currentTickCount - lastInputTickCount);
     }
 
-    private bool IsControllerRecentlyActive(TimeSpan threshold)
-    {
-        if (_xinputUnavailable)
-            return false;
-
-        lock (_controllerSync)
-        {
-            var nowTicks = Stopwatch.GetTimestamp();
-            var movedNow = false;
-
-            for (uint slot = 0; slot < 4; slot++)
-            {
-                try
-                {
-                    if (NativeMethods.XInputGetState(slot, out var state) != NativeMethods.XINPUT_ERROR_SUCCESS)
-                    {
-                        _controllerSeen[slot] = false;
-                        continue;
-                    }
-
-                    if (!_controllerSeen[slot])
-                    {
-                        _controllerSeen[slot] = true;
-                        _lastControllerPacket[slot] = state.dwPacketNumber;
-                        if (HasActiveControllerDeflection(state.Gamepad))
-                            movedNow = true;
-                    }
-                    else if (state.dwPacketNumber != _lastControllerPacket[slot])
-                    {
-                        _lastControllerPacket[slot] = state.dwPacketNumber;
-                        movedNow = true;
-                    }
-                }
-                catch (DllNotFoundException)
-                {
-                    _xinputUnavailable = true;
-                    return false;
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    _xinputUnavailable = true;
-                    return false;
-                }
-            }
-
-            if (movedNow)
-            {
-                _lastControllerActivityTicks = nowTicks;
-                return true;
-            }
-
-            if (_lastControllerActivityTicks is long lastTicks)
-            {
-                return Stopwatch.GetElapsedTime(lastTicks, nowTicks) < threshold;
-            }
-
-            return false;
-        }
-    }
-
-    private static bool HasActiveControllerDeflection(NativeMethods.XINPUT_GAMEPAD pad) =>
-        pad.wButtons != 0 ||
-        pad.bLeftTrigger > 30 ||
-        pad.bRightTrigger > 30 ||
-        Math.Abs((int)pad.sThumbLX) > ThumbstickDeadzone ||
-        Math.Abs((int)pad.sThumbLY) > ThumbstickDeadzone ||
-        Math.Abs((int)pad.sThumbRX) > ThumbstickDeadzone ||
-        Math.Abs((int)pad.sThumbRY) > ThumbstickDeadzone;
-
-    private static bool IsFullscreenOrPresentationActive()
+    private bool IsFullscreenOrPresentationActive()
     {
         try
         {
-            if (NativeMethods.SHQueryUserNotificationState(out var state) == 0 &&
+            if (_probe.TryGetNotificationState(out var state) &&
                 state is NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY
                     or NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN
                     or NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE)
@@ -165,17 +118,71 @@ public sealed class Win32IdleDetector : IIdleDetector
 
         try
         {
+            if (!_probe.TryGetForegroundWindowMetrics(out var m))
+                return false;
+
+            if (m.ClassName is "Progman" or "WorkerW" or "Shell_TrayWnd")
+                return false;
+
+            // Maximized standard windows (with caption) on auto-hide taskbar or secondary monitors are NOT fullscreen.
+            if (m.IsZoomed && (m.Style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION)
+                return false;
+
+            return m.WindowRect.Left <= m.MonitorRect.Left &&
+                   m.WindowRect.Top <= m.MonitorRect.Top &&
+                   m.WindowRect.Right >= m.MonitorRect.Right &&
+                   m.WindowRect.Bottom >= m.MonitorRect.Bottom;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private sealed class RealWin32IdleSystemProbe : IIdleSystemProbe
+    {
+        private readonly object _controllerSync = new();
+        private readonly uint[] _lastControllerPacket = new uint[4];
+        private readonly bool[] _controllerSeen = new bool[4];
+        private long? _lastControllerActivityTicks;
+        private bool _xinputUnavailable;
+        private bool _audioProbeErrorLogged;
+
+        public TimeSpan GetTimeSinceLastInput()
+        {
+            var lii = new NativeMethods.LASTINPUTINFO
+            {
+                cbSize = (uint)Marshal.SizeOf<NativeMethods.LASTINPUTINFO>()
+            };
+
+            if (!NativeMethods.GetLastInputInfo(ref lii))
+                return TimeSpan.Zero;
+
+            var nowTick = NativeMethods.GetTickCount();
+            var elapsedMs = ComputeElapsedMilliseconds(nowTick, lii.dwTime);
+            return TimeSpan.FromMilliseconds(elapsedMs);
+        }
+
+        public long GetMonotonicTicks() => Stopwatch.GetTimestamp();
+
+        public bool TryGetNotificationState(out NativeMethods.QUERY_USER_NOTIFICATION_STATE state)
+        {
+            return NativeMethods.SHQueryUserNotificationState(out state) == 0;
+        }
+
+        public bool TryGetForegroundWindowMetrics(out ForegroundWindowMetrics metrics)
+        {
+            metrics = default;
             var hwnd = NativeMethods.GetForegroundWindow();
             if (hwnd == IntPtr.Zero)
                 return false;
 
+            string? className = null;
             var classBuf = new char[64];
             var classLen = NativeMethods.GetClassName(hwnd, classBuf, classBuf.Length);
             if (classLen > 0)
             {
-                var className = new string(classBuf, 0, classLen);
-                if (className is "Progman" or "WorkerW" or "Shell_TrayWnd")
-                    return false;
+                className = new string(classBuf, 0, classLen);
             }
 
             if (!NativeMethods.GetWindowRect(hwnd, out var winRect))
@@ -192,113 +199,179 @@ public sealed class Win32IdleDetector : IIdleDetector
             if (!NativeMethods.GetMonitorInfo(hMonitor, ref monitorInfo))
                 return false;
 
-            var mon = monitorInfo.rcMonitor;
-            return winRect.Left <= mon.Left &&
-                   winRect.Top <= mon.Top &&
-                   winRect.Right >= mon.Right &&
-                   winRect.Bottom >= mon.Bottom;
+            var isZoomed = NativeMethods.IsZoomed(hwnd);
+            var style = NativeMethods.GetWindowStyle(hwnd);
+            metrics = new ForegroundWindowMetrics(className, winRect, monitorInfo.rcMonitor, isZoomed, style);
+            return true;
         }
-        catch
+
+        public bool IsControllerRecentlyActive(TimeSpan threshold, out bool physicallyMovedRecently)
         {
-            return false;
-        }
-    }
-
-    private bool IsForegroundAudioPlaying(int foregroundPid, string? foregroundExe)
-    {
-        if (foregroundPid <= 0 && string.IsNullOrWhiteSpace(foregroundExe))
-            return false;
-
-        IMMDeviceEnumerator? enumerator = null;
-        IMMDevice? device = null;
-        IAudioSessionManager2? sessionManager = null;
-        IAudioSessionEnumerator? sessionEnum = null;
-
-        try
-        {
-            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device is null)
+            physicallyMovedRecently = false;
+            if (_xinputUnavailable)
                 return false;
 
-            var iidSessionMgr = typeof(IAudioSessionManager2).GUID;
-            if (device.Activate(ref iidSessionMgr, 1 /* CLSCTX_INPROC_SERVER */, IntPtr.Zero, out var mgrObj) != 0 || mgrObj is null)
-                return false;
-
-            sessionManager = (IAudioSessionManager2)mgrObj;
-            if (sessionManager.GetSessionEnumerator(out sessionEnum) != 0 || sessionEnum is null)
-                return false;
-
-            if (sessionEnum.GetCount(out var count) != 0 || count <= 0)
-                return false;
-
-            for (var i = 0; i < count; i++)
+            lock (_controllerSync)
             {
-                IAudioSessionControl? control = null;
-                try
+                var nowTicks = Stopwatch.GetTimestamp();
+                var movedNow = false;
+
+                for (uint slot = 0; slot < 4; slot++)
                 {
-                    if (sessionEnum.GetSession(i, out control) != 0 || control is null)
-                        continue;
-
-                    if (control.GetState(out var sessionState) != 0 || sessionState != 1 /* AudioSessionStateActive */)
-                        continue;
-
-                    var matchesForeground = false;
-                    if (control is IAudioSessionControl2 control2)
+                    try
                     {
-                        if (control2.IsSystemSoundsSession() == 0) // S_OK means system sounds
-                            continue;
-
-                        if (control2.GetProcessId(out var sessionPid) == 0 && sessionPid > 0)
+                        if (NativeMethods.XInputGetState(slot, out var state) != NativeMethods.XINPUT_ERROR_SUCCESS)
                         {
-                            if (foregroundPid > 0 && sessionPid == (uint)foregroundPid)
-                            {
-                                matchesForeground = true;
-                            }
-                            else if (!string.IsNullOrWhiteSpace(foregroundExe))
-                            {
-                                matchesForeground = ProcessMatchesExecutableName((int)sessionPid, foregroundExe);
-                            }
+                            _controllerSeen[slot] = false;
+                            continue;
+                        }
+
+                        if (!_controllerSeen[slot])
+                        {
+                            _controllerSeen[slot] = true;
+                            _lastControllerPacket[slot] = state.dwPacketNumber;
+                            if (HasActiveControllerDeflection(state.Gamepad))
+                                movedNow = true;
+                        }
+                        else if (state.dwPacketNumber != _lastControllerPacket[slot])
+                        {
+                            _lastControllerPacket[slot] = state.dwPacketNumber;
+                            movedNow = true;
                         }
                     }
-
-                    if (!matchesForeground)
-                        continue;
-
-                    if (control is IAudioMeterInformation meter &&
-                        meter.GetPeakValue(out var peak) == 0 &&
-                        peak > ActiveAudioPeakThreshold)
+                    catch (DllNotFoundException)
                     {
-                        return true;
+                        _xinputUnavailable = true;
+                        return false;
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        _xinputUnavailable = true;
+                        return false;
                     }
                 }
-                finally
-                {
-                    if (control is not null && Marshal.IsComObject(control))
-                        Marshal.ReleaseComObject(control);
-                }
-            }
 
-            return false;
-        }
-        catch (Exception ex)
-        {
-            if (!_audioProbeErrorLogged)
-            {
-                _audioProbeErrorLogged = true;
-                MindTrackLogger.Warning("Tracking", "AudioIdleProbe", "WASAPI foreground audio probe unavailable in current environment.", ex);
+                if (movedNow)
+                {
+                    _lastControllerActivityTicks = nowTicks;
+                    physicallyMovedRecently = true;
+                    return true;
+                }
+
+                if (_lastControllerActivityTicks is long lastTicks)
+                {
+                    return Stopwatch.GetElapsedTime(lastTicks, nowTicks) < threshold;
+                }
+
+                return false;
             }
-            return false;
         }
-        finally
+
+        private static bool HasActiveControllerDeflection(NativeMethods.XINPUT_GAMEPAD pad) =>
+            pad.wButtons != 0 ||
+            pad.bLeftTrigger > 30 ||
+            pad.bRightTrigger > 30 ||
+            Math.Abs((int)pad.sThumbLX) > ThumbstickDeadzone ||
+            Math.Abs((int)pad.sThumbLY) > ThumbstickDeadzone ||
+            Math.Abs((int)pad.sThumbRX) > ThumbstickDeadzone ||
+            Math.Abs((int)pad.sThumbRY) > ThumbstickDeadzone;
+
+        public bool IsForegroundAudioPlaying(int foregroundPid, string? foregroundExe)
         {
-            if (sessionEnum is not null && Marshal.IsComObject(sessionEnum))
-                Marshal.ReleaseComObject(sessionEnum);
-            if (sessionManager is not null && Marshal.IsComObject(sessionManager))
-                Marshal.ReleaseComObject(sessionManager);
-            if (device is not null && Marshal.IsComObject(device))
-                Marshal.ReleaseComObject(device);
-            if (enumerator is not null && Marshal.IsComObject(enumerator))
-                Marshal.ReleaseComObject(enumerator);
+            if (foregroundPid <= 0 && string.IsNullOrWhiteSpace(foregroundExe))
+                return false;
+
+            IMMDeviceEnumerator? enumerator = null;
+            IMMDevice? device = null;
+            IAudioSessionManager2? sessionManager = null;
+            IAudioSessionEnumerator? sessionEnum = null;
+
+            try
+            {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device is null)
+                    return false;
+
+                var iidSessionMgr = typeof(IAudioSessionManager2).GUID;
+                if (device.Activate(ref iidSessionMgr, 1 /* CLSCTX_INPROC_SERVER */, IntPtr.Zero, out var mgrObj) != 0 || mgrObj is null)
+                    return false;
+
+                sessionManager = (IAudioSessionManager2)mgrObj;
+                if (sessionManager.GetSessionEnumerator(out sessionEnum) != 0 || sessionEnum is null)
+                    return false;
+
+                if (sessionEnum.GetCount(out var count) != 0 || count <= 0)
+                    return false;
+
+                for (var i = 0; i < count; i++)
+                {
+                    IAudioSessionControl? control = null;
+                    try
+                    {
+                        if (sessionEnum.GetSession(i, out control) != 0 || control is null)
+                            continue;
+
+                        if (control.GetState(out var sessionState) != 0 || sessionState != 1 /* AudioSessionStateActive */)
+                            continue;
+
+                        var matchesForeground = false;
+                        if (control is IAudioSessionControl2 control2)
+                        {
+                            if (control2.IsSystemSoundsSession() == 0) // S_OK means system sounds
+                                continue;
+
+                            if (control2.GetProcessId(out var sessionPid) == 0 && sessionPid > 0)
+                            {
+                                if (foregroundPid > 0 && sessionPid == (uint)foregroundPid)
+                                {
+                                    matchesForeground = true;
+                                }
+                                else if (!string.IsNullOrWhiteSpace(foregroundExe))
+                                {
+                                    matchesForeground = ProcessMatchesExecutableName((int)sessionPid, foregroundExe);
+                                }
+                            }
+                        }
+
+                        if (!matchesForeground)
+                            continue;
+
+                        if (control is IAudioMeterInformation meter &&
+                            meter.GetPeakValue(out var peak) == 0 &&
+                            peak > ActiveAudioPeakThreshold)
+                        {
+                            return true;
+                        }
+                    }
+                    finally
+                    {
+                        if (control is not null && Marshal.IsComObject(control))
+                            Marshal.ReleaseComObject(control);
+                    }
+                }
+
+                return false;
+            }
+            catch (Exception ex)
+            {
+                if (!_audioProbeErrorLogged)
+                {
+                    _audioProbeErrorLogged = true;
+                    MindTrackLogger.Warning("Tracking", "AudioIdleProbe", "WASAPI foreground audio probe unavailable in current environment.", ex);
+                }
+                return false;
+            }
+            finally
+            {
+                if (sessionEnum is not null && Marshal.IsComObject(sessionEnum))
+                    Marshal.ReleaseComObject(sessionEnum);
+                if (sessionManager is not null && Marshal.IsComObject(sessionManager))
+                    Marshal.ReleaseComObject(sessionManager);
+                if (device is not null && Marshal.IsComObject(device))
+                    Marshal.ReleaseComObject(device);
+                if (enumerator is not null && Marshal.IsComObject(enumerator))
+                    Marshal.ReleaseComObject(enumerator);
+            }
         }
     }
 

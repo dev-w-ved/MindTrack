@@ -3,7 +3,9 @@ using MindTrack.Core.Models;
 using MindTrack.Data.Database;
 using MindTrack.Data.Repositories;
 using MindTrack.Intelligence;
+using MindTrack.Tracking.IdleDetection;
 using MindTrack.Tracking.SessionManager;
+using MindTrack.Tracking.WindowsIntegration;
 using Xunit;
 
 namespace MindTrack.Tests;
@@ -131,6 +133,70 @@ public sealed class P0AuditRegressionTests : IDisposable
         Assert.True(row.TotalActiveSeconds >= 2, $"Media active time should not be back-dated into idle; got {row.TotalActiveSeconds}s");
     }
 
+    [Fact]
+    public void C3_MaximizedWindowWithCaption_IsNotTreatedAsFullscreen_WhileTrueFullscreenStillCounts()
+    {
+        var mon = new NativeMethods.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+        var probe = new FakeIdleSystemProbe
+        {
+            InputIdle = TimeSpan.FromMinutes(5),
+            NotificationState = NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_ACCEPTS_NOTIFICATIONS,
+            WindowMetrics = new ForegroundWindowMetrics(
+                "Chrome_WidgetWin_1",
+                mon,
+                mon,
+                IsZoomed: true,
+                Style: NativeMethods.WS_CAPTION)
+        };
+
+        var detector = new Win32IdleDetector(probe, TimeSpan.FromHours(3));
+        var maximizedEval = detector.EvaluateIdle(TimeSpan.FromMinutes(2), true, 123, "chrome.exe");
+        Assert.True(maximizedEval.IsIdle);
+        Assert.False(maximizedEval.KeptActiveByMediaOrController);
+
+        // Chrome F11 / HTML5 fullscreen removes WS_CAPTION -> real fullscreen counts
+        probe.WindowMetrics = new ForegroundWindowMetrics(
+            "Chrome_WidgetWin_1",
+            mon,
+            mon,
+            IsZoomed: true,
+            Style: 0);
+        var fullscreenEval = detector.EvaluateIdle(TimeSpan.FromMinutes(2), true, 123, "chrome.exe");
+        Assert.False(fullscreenEval.IsIdle);
+        Assert.True(fullscreenEval.KeptActiveByMediaOrController);
+
+        // Exclusive D3D game or presentation mode counts too
+        probe.WindowMetrics = new ForegroundWindowMetrics("Notepad", mon, mon, IsZoomed: true, Style: NativeMethods.WS_CAPTION);
+        probe.NotificationState = NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE;
+        Assert.False(detector.EvaluateIdle(TimeSpan.FromMinutes(2), true, 456, "powerpnt.exe").IsIdle);
+    }
+
+    [Fact]
+    public void C3_MediaGracePeriod_ExpiresAfterMaxLimit_AndResetsOnPhysicalInput()
+    {
+        var probe = new FakeIdleSystemProbe
+        {
+            InputIdle = TimeSpan.FromMinutes(20),
+            AudioPlaying = true
+        };
+        var detector = new Win32IdleDetector(probe, maxMediaGraceDuration: TimeSpan.FromHours(3));
+
+        // Within 3 hours -> media keeps user active
+        var withinGrace = detector.EvaluateIdle(TimeSpan.FromMinutes(2), true, 123, "vlc.exe");
+        Assert.False(withinGrace.IsIdle);
+        Assert.True(withinGrace.KeptActiveByMediaOrController);
+
+        // Exceeds 3-hour cap without physical input -> marked idle
+        probe.InputIdle = TimeSpan.FromHours(3);
+        var expired = detector.EvaluateIdle(TimeSpan.FromMinutes(2), true, 123, "vlc.exe");
+        Assert.True(expired.IsIdle);
+        Assert.False(expired.KeptActiveByMediaOrController);
+
+        // Physical input returns -> resets grace eligibility
+        probe.InputIdle = TimeSpan.FromSeconds(1);
+        Assert.False(detector.EvaluateIdle(TimeSpan.FromMinutes(2), true, 123, "vlc.exe").IsIdle);
+    }
+
     public void Dispose()
     {
         try
@@ -177,5 +243,36 @@ public sealed class P0AuditRegressionTests : IDisposable
         public void Start() { }
         public void Stop() { }
         public void Dispose() { }
+    }
+
+    private sealed class FakeIdleSystemProbe : IIdleSystemProbe
+    {
+        public TimeSpan InputIdle { get; set; }
+        public NativeMethods.QUERY_USER_NOTIFICATION_STATE NotificationState { get; set; } =
+            NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_ACCEPTS_NOTIFICATIONS;
+        public ForegroundWindowMetrics WindowMetrics { get; set; }
+        public bool HasWindow { get; set; } = true;
+        public bool AudioPlaying { get; set; }
+        public bool ControllerActive { get; set; }
+        public bool ControllerMoved { get; set; }
+
+        public TimeSpan GetTimeSinceLastInput() => InputIdle;
+        public long GetMonotonicTicks() => System.Diagnostics.Stopwatch.GetTimestamp();
+        public bool TryGetNotificationState(out NativeMethods.QUERY_USER_NOTIFICATION_STATE state)
+        {
+            state = NotificationState;
+            return true;
+        }
+        public bool TryGetForegroundWindowMetrics(out ForegroundWindowMetrics metrics)
+        {
+            metrics = WindowMetrics;
+            return HasWindow;
+        }
+        public bool IsForegroundAudioPlaying(int foregroundPid, string? foregroundExe) => AudioPlaying;
+        public bool IsControllerRecentlyActive(TimeSpan threshold, out bool physicallyMovedRecently)
+        {
+            physicallyMovedRecently = ControllerMoved;
+            return ControllerActive;
+        }
     }
 }
