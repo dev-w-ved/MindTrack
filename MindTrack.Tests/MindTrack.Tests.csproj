@@ -24,5 +24,6 @@
     <ProjectReference Include="..\MindTrack.Tracking\MindTrack.Tracking.csproj" />
     <ProjectReference Include="..\MindTrack.Intelligence\MindTrack.Intelligence.csproj" />
     <ProjectReference Include="..\MindTrack.App\MindTrack.App.csproj" />
+    <ProjectReference Include="..\MindTrack.NativeHost\MindTrack.NativeHost.csproj" />
   </ItemGroup>
 </Project>

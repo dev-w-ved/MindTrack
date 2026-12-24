@@ -5,10 +5,15 @@ const VISIT_RETURN_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_PENDING_DOMAINS = 25;
 const MAX_PENDING_SEC_PER_DOMAIN = 3600;
 const DEFAULT_IDLE_THRESHOLD_SEC = 120;
+const NATIVE_CALL_TIMEOUT_MS = 3500;
+const EVENT_DEBOUNCE_MS = 500;
 
 let blockedDomains = [];
 let appliedIdleIntervalSec = null;
 let reconcileQueue = Promise.resolve();
+let reconcileDebounceTimer = null;
+let nativePort = null;
+const nativeWaiters = [];
 
 function normalizeIdleThresholdSeconds(value) {
   const num = Number(value);
@@ -59,30 +64,93 @@ function domainMatchesList(domain, list) {
   });
 }
 
+function makeNativeErrorResponse(reason) {
+  return {
+    ok: false,
+    reason: reason || "no_response",
+    websiteTrackingEnabled: false,
+    blockedDomains: [],
+    limitReachedDomains: []
+  };
+}
+
+function resetNativePort(reason) {
+  if (nativePort) {
+    try { nativePort.disconnect(); } catch { /* ignore */ }
+    nativePort = null;
+  }
+  while (nativeWaiters.length > 0) {
+    const waiter = nativeWaiters.shift();
+    clearTimeout(waiter.timerId);
+    waiter.resolve(makeNativeErrorResponse(reason || "port_disconnected"));
+  }
+}
+
+function ensureNativePort() {
+  if (nativePort) return nativePort;
+  if (!chrome.runtime || !chrome.runtime.connectNative) return null;
+
+  const port = chrome.runtime.connectNative(NATIVE_HOST);
+  port.onMessage.addListener((response) => {
+    const waiter = nativeWaiters.shift();
+    if (!waiter) return;
+    clearTimeout(waiter.timerId);
+    waiter.resolve(response || makeNativeErrorResponse("empty_response"));
+  });
+
+  port.onDisconnect.addListener(() => {
+    const msg = chrome.runtime.lastError ? chrome.runtime.lastError.message : "port_disconnected";
+    if (nativePort === port) {
+      nativePort = null;
+    }
+    resetNativePort(msg);
+  });
+
+  nativePort = port;
+  return port;
+}
+
 async function sendNative(payload) {
+  const port = (() => {
+    try { return ensureNativePort(); } catch { return null; }
+  })();
+
+  if (port) {
+    return new Promise((resolve) => {
+      const entry = {
+        resolve,
+        timerId: setTimeout(() => {
+          const idx = nativeWaiters.indexOf(entry);
+          if (idx >= 0) nativeWaiters.splice(idx, 1);
+          resetNativePort("native_timeout");
+          resolve(makeNativeErrorResponse("native_timeout"));
+        }, NATIVE_CALL_TIMEOUT_MS)
+      };
+
+      nativeWaiters.push(entry);
+      try {
+        port.postMessage(payload);
+      } catch (err) {
+        const idx = nativeWaiters.indexOf(entry);
+        if (idx >= 0) nativeWaiters.splice(idx, 1);
+        clearTimeout(entry.timerId);
+        resetNativePort(String(err));
+        resolve(makeNativeErrorResponse(String(err)));
+      }
+    });
+  }
+
   return new Promise((resolve) => {
     try {
       chrome.runtime.sendNativeMessage(NATIVE_HOST, payload, (response) => {
         if (chrome.runtime.lastError || !response) {
-          resolve({
-            ok: false,
-            reason: chrome.runtime.lastError ? chrome.runtime.lastError.message : "no_response",
-            websiteTrackingEnabled: false,
-            blockedDomains: [],
-            limitReachedDomains: []
-          });
+          resolve(makeNativeErrorResponse(chrome.runtime.lastError ? chrome.runtime.lastError.message : "no_response"));
           return;
         }
         resolve(response);
       });
     } catch (err) {
-      resolve({
-        ok: false,
-        reason: String(err),
-        websiteTrackingEnabled: false,
-        blockedDomains: [],
-        limitReachedDomains: []
-      });
+      resolve(makeNativeErrorResponse(String(err)));
     }
   });
 }
@@ -206,10 +274,24 @@ async function drainPendingHeartbeats(queue, browser, activeGeneration) {
 }
 
 function enqueueReconcile(reason) {
+  if (reconcileDebounceTimer !== null) {
+    clearTimeout(reconcileDebounceTimer);
+    reconcileDebounceTimer = null;
+  }
   reconcileQueue = reconcileQueue
     .then(() => reconcile(reason))
     .catch(() => {});
   return reconcileQueue;
+}
+
+function scheduleDebouncedReconcile(reason, delayMs = EVENT_DEBOUNCE_MS) {
+  if (reconcileDebounceTimer !== null) {
+    clearTimeout(reconcileDebounceTimer);
+  }
+  reconcileDebounceTimer = setTimeout(() => {
+    reconcileDebounceTimer = null;
+    enqueueReconcile(reason);
+  }, delayMs);
 }
 
 async function reconcile(reason) {
@@ -443,30 +525,30 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.tabs.onActivated.addListener(() => {
-  enqueueReconcile("tab_activated");
+  scheduleDebouncedReconcile("tab_activated");
 });
 
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (tab.active && (changeInfo.url || changeInfo.status === "complete" || changeInfo.audible !== undefined)) {
-    enqueueReconcile("tab_updated");
+    scheduleDebouncedReconcile("tab_updated");
   }
 });
 
 chrome.tabs.onRemoved.addListener(() => {
-  enqueueReconcile("tab_removed");
+  scheduleDebouncedReconcile("tab_removed");
 });
 
 chrome.windows.onFocusChanged.addListener(() => {
-  enqueueReconcile("window_focus");
+  scheduleDebouncedReconcile("window_focus");
 });
 
 chrome.windows.onRemoved.addListener(() => {
-  enqueueReconcile("window_removed");
+  scheduleDebouncedReconcile("window_removed");
 });
 
 if (chrome.windows && chrome.windows.onBoundsChanged) {
   chrome.windows.onBoundsChanged.addListener(() => {
-    enqueueReconcile("window_bounds");
+    scheduleDebouncedReconcile("window_bounds");
   });
 }
 
@@ -476,7 +558,7 @@ chrome.idle.onStateChanged.addListener(() => {
 
 if (chrome.runtime && chrome.runtime.onSuspend) {
   chrome.runtime.onSuspend.addListener(() => {
-    enqueueReconcile("suspend");
+    enqueueReconcile("suspend").finally(() => resetNativePort("suspend"));
   });
 }
 

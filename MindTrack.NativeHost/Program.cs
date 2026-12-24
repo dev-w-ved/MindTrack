@@ -13,11 +13,21 @@ internal static class Program
     {
         using var stdin = Console.OpenStandardInput();
         using var stdout = Console.OpenStandardOutput();
+        await using var bridge = new PersistentPipeBridgeClient(PipeName);
+        await RunMessageLoopAsync(stdin, stdout, bridge).ConfigureAwait(false);
+    }
+
+    internal static async Task RunMessageLoopAsync(
+        Stream stdin,
+        Stream stdout,
+        PersistentPipeBridgeClient bridge,
+        CancellationToken ct = default)
+    {
         var lenBuf = new byte[4];
 
-        while (true)
+        while (!ct.IsCancellationRequested)
         {
-            if (!await ReadExactAsync(stdin, lenBuf, 4).ConfigureAwait(false))
+            if (!await ReadExactAsync(stdin, lenBuf, 4, ct).ConfigureAwait(false))
                 break;
 
             var length = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
@@ -25,53 +35,132 @@ internal static class Program
                 break;
 
             var msgBuf = new byte[length];
-            if (!await ReadExactAsync(stdin, msgBuf, length).ConfigureAwait(false))
+            if (!await ReadExactAsync(stdin, msgBuf, length, ct).ConfigureAwait(false))
                 break;
 
             var json = Encoding.UTF8.GetString(msgBuf);
-            var responseJson = await ForwardToMindTrackAsync(json).ConfigureAwait(false);
-            await WriteNativeMessageAsync(stdout, responseJson).ConfigureAwait(false);
+            var responseJson = await bridge.ForwardAsync(json, ct).ConfigureAwait(false);
+            await WriteNativeMessageAsync(stdout, responseJson, ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task<string> ForwardToMindTrackAsync(string json)
+    internal sealed class PersistentPipeBridgeClient : IAsyncDisposable
     {
-        try
+        private readonly string _pipeName;
+        private readonly SemaphoreSlim _sendLock = new(1, 1);
+        private NamedPipeClientStream? _pipe;
+        private StreamWriter? _writer;
+        private StreamReader? _reader;
+
+        public PersistentPipeBridgeClient(string pipeName)
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            using var pipe = new NamedPipeClientStream(
+            _pipeName = pipeName;
+        }
+
+        public async Task<string> ForwardAsync(string json, CancellationToken ct = default)
+        {
+            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var cleanJson = json.Replace("\r", string.Empty).Replace("\n", string.Empty);
+
+                for (var attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        using var callCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        callCts.CancelAfter(TimeSpan.FromSeconds(3));
+
+                        await EnsureConnectedAsync(callCts.Token).ConfigureAwait(false);
+                        await _writer!.WriteLineAsync(cleanJson.AsMemory(), callCts.Token).ConfigureAwait(false);
+                        var response = await _reader!.ReadLineAsync(callCts.Token).ConfigureAwait(false);
+
+                        if (string.IsNullOrWhiteSpace(response))
+                        {
+                            // Broken pipe EOF on reused handle: reconnect once before failing.
+                            await ResetPipeAsync().ConfigureAwait(false);
+                            if (attempt == 0)
+                                continue;
+
+                            return """{"ok":false,"reason":"empty_response","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+                        }
+
+                        return response;
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        await ResetPipeAsync().ConfigureAwait(false);
+                        return """{"ok":false,"reason":"mindtrack_pipe_timeout","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+                    }
+                    catch (TimeoutException)
+                    {
+                        await ResetPipeAsync().ConfigureAwait(false);
+                        return """{"ok":false,"reason":"mindtrack_pipe_timeout","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+                    }
+                    catch (IOException) when (attempt == 0)
+                    {
+                        await ResetPipeAsync().ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        await ResetPipeAsync().ConfigureAwait(false);
+                        return """{"ok":false,"reason":"mindtrack_not_running","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+                    }
+                }
+
+                return """{"ok":false,"reason":"mindtrack_not_running","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+
+        private async Task EnsureConnectedAsync(CancellationToken ct)
+        {
+            if (_pipe is { IsConnected: true } && _writer is not null && _reader is not null)
+                return;
+
+            await ResetPipeAsync().ConfigureAwait(false);
+
+            var pipe = new NamedPipeClientStream(
                 ".",
-                PipeName,
+                _pipeName,
                 PipeDirection.InOut,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            await pipe.ConnectAsync(750, cts.Token).ConfigureAwait(false);
+            await pipe.ConnectAsync(750, ct).ConfigureAwait(false);
 
-            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+            _pipe = pipe;
+            _writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            _reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+        }
 
-            var cleanJson = json.Replace("\r", string.Empty).Replace("\n", string.Empty);
-            await writer.WriteLineAsync(cleanJson.AsMemory(), cts.Token).ConfigureAwait(false);
-            var response = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
-            return string.IsNullOrWhiteSpace(response)
-                ? """{"ok":false,"reason":"empty_response","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}"""
-                : response;
-        }
-        catch (TimeoutException)
+        private async Task ResetPipeAsync()
         {
-            return """{"ok":false,"reason":"mindtrack_pipe_timeout","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+            try { _reader?.Dispose(); } catch { }
+            try { _writer?.Dispose(); } catch { }
+            if (_pipe is not null)
+            {
+                try { await _pipe.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            _reader = null;
+            _writer = null;
+            _pipe = null;
         }
-        catch
+
+        public async ValueTask DisposeAsync()
         {
-            return """{"ok":false,"reason":"mindtrack_not_running","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+            await ResetPipeAsync().ConfigureAwait(false);
+            _sendLock.Dispose();
         }
     }
 
-    private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int count)
+    internal static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct = default)
     {
         var offset = 0;
         while (offset < count)
         {
-            var read = await stream.ReadAsync(buffer.AsMemory(offset, count - offset)).ConfigureAwait(false);
+            var read = await stream.ReadAsync(buffer.AsMemory(offset, count - offset), ct).ConfigureAwait(false);
             if (read == 0)
                 return false;
             offset += read;
@@ -79,14 +168,14 @@ internal static class Program
         return true;
     }
 
-    private static async Task WriteNativeMessageAsync(Stream stdout, string json)
+    internal static async Task WriteNativeMessageAsync(Stream stdout, string json, CancellationToken ct = default)
     {
         var payload = Encoding.UTF8.GetBytes(json);
         var lenPrefix = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(lenPrefix, payload.Length);
-        await stdout.WriteAsync(lenPrefix).ConfigureAwait(false);
-        await stdout.WriteAsync(payload).ConfigureAwait(false);
-        await stdout.FlushAsync().ConfigureAwait(false);
+        await stdout.WriteAsync(lenPrefix, ct).ConfigureAwait(false);
+        await stdout.WriteAsync(payload, ct).ConfigureAwait(false);
+        await stdout.FlushAsync(ct).ConfigureAwait(false);
     }
 
     private static string BuildPipeName()

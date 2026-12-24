@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using MindTrack.Core.Interfaces;
@@ -338,6 +340,100 @@ public sealed class P1AuditRegressionTests : IDisposable
         var sites = await websiteRepo.GetAllWebsitesAsync();
         var site = Assert.Single(sites);
         Assert.Equal("github.com", site.Domain);
+    }
+
+    [Fact]
+    public async Task ProcessChurn_NativeHostRunMessageLoop_ProcessesMultipleMessagesOverPersistentPipeAndRecoversOnReconnect()
+    {
+        var dbPath = Path.Combine(_tempDir, "native_persistent.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "native_backups"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        var settingsService = new SettingsService(settingsRepo);
+        await settingsService.UpdateAsync(s =>
+        {
+            s.HasCompletedOnboarding = true;
+            s.WebsiteTrackingEnabled = true;
+        });
+
+        var pipeName = $"MindTrack_NativePersist_{Guid.NewGuid():N}";
+        var tracker = new OrderRecordingUsageTracker([]);
+        var focus = new OrderRecordingFocusManager([]);
+
+        await using var bridge = new BrowserBridgeServer(
+            websiteRepo,
+            settingsRepo,
+            wellbeingRepo,
+            tracker,
+            focus,
+            pipeNameOverride: pipeName,
+            settingsService: settingsService);
+
+        await bridge.StartAsync();
+
+        static byte[] FrameMessage(string json)
+        {
+            var payload = Encoding.UTF8.GetBytes(json);
+            var frame = new byte[4 + payload.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), payload.Length);
+            payload.CopyTo(frame.AsSpan(4));
+            return frame;
+        }
+
+        await using var client = new MindTrack.NativeHost.Program.PersistentPipeBridgeClient(pipeName);
+
+        // Pass two framed messages into a single RunMessageLoopAsync invocation (simulating connectNative persistent port).
+        var msg1 = FrameMessage("""{"type":"status","browser":"Google Chrome"}""");
+        var msg2 = FrameMessage("""{"type":"heartbeat","domain":"learn.microsoft.com","browser":"Google Chrome","activeSeconds":25,"visitDelta":1}""");
+        var combined = new byte[msg1.Length + msg2.Length];
+        msg1.CopyTo(combined, 0);
+        msg2.CopyTo(combined, msg1.Length);
+
+        using var stdin = new MemoryStream(combined);
+        using var stdout = new MemoryStream();
+        await MindTrack.NativeHost.Program.RunMessageLoopAsync(stdin, stdout, client);
+
+        stdout.Position = 0;
+        var lenBuf = new byte[4];
+
+        Assert.True(await MindTrack.NativeHost.Program.ReadExactAsync(stdout, lenBuf, 4));
+        var len1 = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+        var respBuf1 = new byte[len1];
+        Assert.True(await MindTrack.NativeHost.Program.ReadExactAsync(stdout, respBuf1, len1));
+        using (var doc1 = JsonDocument.Parse(respBuf1))
+        {
+            Assert.True(doc1.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(doc1.RootElement.GetProperty("websiteTrackingEnabled").GetBoolean());
+        }
+
+        Assert.True(await MindTrack.NativeHost.Program.ReadExactAsync(stdout, lenBuf, 4));
+        var len2 = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+        var respBuf2 = new byte[len2];
+        Assert.True(await MindTrack.NativeHost.Program.ReadExactAsync(stdout, respBuf2, len2));
+        using (var doc2 = JsonDocument.Parse(respBuf2))
+        {
+            Assert.True(doc2.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        var recorded = Assert.Single(await websiteRepo.GetAllWebsitesAsync());
+        Assert.Equal("learn.microsoft.com", recorded.Domain);
+
+        // Verify transparent reconnect when pipe resets.
+        await bridge.StopAsync();
+        await bridge.StartAsync();
+
+        var afterRestartJson = await client.ForwardAsync("""{"type":"status","browser":"Microsoft Edge"}""");
+        using (var doc3 = JsonDocument.Parse(afterRestartJson))
+        {
+            Assert.True(doc3.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        await bridge.StopAsync();
     }
 
     private sealed class InMemoryRegistryStore : IRegistryValueStore
