@@ -23,10 +23,34 @@
   </ItemGroup>
 
   <Target Name="CopyNativeHostOutput" AfterTargets="Build">
+    <PropertyGroup>
+      <_NativeHostRidSegment Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)\</_NativeHostRidSegment>
+      <_NativeHostOutDir>..\MindTrack.NativeHost\bin\$(Configuration)\$(MindTrackTargetFramework)\$(_NativeHostRidSegment)</_NativeHostOutDir>
+    </PropertyGroup>
     <ItemGroup>
-      <_NativeHostFiles Include="..\MindTrack.NativeHost\bin\$(Configuration)\$(MindTrackTargetFramework)\MindTrack.NativeHost.*" />
+      <_NativeHostFiles Include="$(_NativeHostOutDir)MindTrack.NativeHost.*" />
     </ItemGroup>
     <Copy SourceFiles="@(_NativeHostFiles)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishNativeHostOutput" AfterTargets="Publish" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_NativeHostPublishStage>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)nativehost-publish\'))</_NativeHostPublishStage>
+      <_NativeHostPublishProps>Configuration=$(Configuration);PublishDir=$(_NativeHostPublishStage)</_NativeHostPublishProps>
+      <_NativeHostPublishProps Condition="'$(RuntimeIdentifier)' != ''">$(_NativeHostPublishProps);RuntimeIdentifier=$(RuntimeIdentifier)</_NativeHostPublishProps>
+      <_NativeHostPublishProps Condition="'$(SelfContained)' != ''">$(_NativeHostPublishProps);SelfContained=$(SelfContained)</_NativeHostPublishProps>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_NativeHostPublishStage)" />
+    <MSBuild Projects="..\MindTrack.NativeHost\MindTrack.NativeHost.csproj"
+             Targets="Publish"
+             Properties="$(_NativeHostPublishProps)" />
+    <ItemGroup>
+      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.exe" />
+      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.dll" />
+      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.deps.json" />
+      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.runtimeconfig.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PublishedNativeHostFiles)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>
 
   <ItemGroup>
