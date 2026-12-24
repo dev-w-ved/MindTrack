@@ -422,8 +422,22 @@ public partial class App : Application
         }
     }
 
-    private static async Task StopBackendServicesAsync(ServiceProvider provider)
+    internal static async Task StopBackendServicesAsync(IServiceProvider provider)
     {
+        // Flush and stop the usage tracker first so active screen time is saved before session-ending timeouts.
+        var tracker = provider.GetService<IUsageTracker>();
+        if (tracker is not null)
+        {
+            try
+            {
+                await tracker.StopAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Warning("App", "ShutdownTracker", "Failed stopping usage tracker cleanly on shutdown.", ex);
+            }
+        }
+
         var focusManager = provider.GetService<IFocusManager>();
         if (focusManager is not null)
         {
@@ -445,11 +459,8 @@ public partial class App : Application
             await wellbeingMonitor.DisposeAsync().ConfigureAwait(false);
         }
 
-        var tracker = provider.GetService<IUsageTracker>();
         if (tracker is not null)
         {
-            await tracker.StopAsync().ConfigureAwait(false);
-
             // Persist today's wellbeing score before exit when usage exists so daily score history is retained.
             try
             {

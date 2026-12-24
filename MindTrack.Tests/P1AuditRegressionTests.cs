@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
 using MindTrack.Data.Database;
@@ -75,6 +76,98 @@ public sealed class P1AuditRegressionTests : IDisposable
         var today = DateOnly.FromDateTime(backwardWallClock.LocalDateTime);
         var rows = await usageRepo.GetDailyUsageAsync(today);
         Assert.Contains(rows, r => r.ExecutableName == "code.exe" && r.TotalActiveSeconds > 0);
+    }
+
+    [Fact]
+    public async Task H6_StopBackendServicesAsync_StopsAndFlushesTrackerFirstBeforeOtherServices()
+    {
+        var callOrder = new List<string>();
+        var services = new ServiceCollection();
+        services.AddSingleton<IUsageTracker>(new OrderRecordingUsageTracker(callOrder));
+        services.AddSingleton<IFocusManager>(new OrderRecordingFocusManager(callOrder));
+        services.AddSingleton<IBrowserBridgeService>(new OrderRecordingBrowserBridge(callOrder));
+        services.AddSingleton<IWellbeingMonitor>(new OrderRecordingWellbeingMonitor(callOrder));
+
+        await using var provider = services.BuildServiceProvider();
+        await global::MindTrack.App.App.StopBackendServicesAsync(provider);
+
+        Assert.Equal("Tracker.Stop", callOrder[0]);
+        Assert.Equal(
+            new[]
+            {
+                "Tracker.Stop",
+                "Focus.Stop",
+                "Focus.Dispose",
+                "Bridge.Stop",
+                "Bridge.Dispose",
+                "Monitor.Stop",
+                "Monitor.Dispose",
+                "Tracker.Dispose"
+            },
+            callOrder);
+    }
+
+    private sealed class OrderRecordingUsageTracker(List<string> log) : IUsageTracker
+    {
+        public TrackingState CurrentState => TrackingState.Active;
+        public ForegroundAppInfo? CurrentApp => null;
+        public bool IsPaused => false;
+        public event EventHandler<TrackingState>? TrackingStateChanged { add { } remove { } }
+        public event EventHandler<ForegroundAppInfo?>? CurrentAppChanged { add { } remove { } }
+        public event EventHandler? UsageDataFlushed { add { } remove { } }
+        public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct = default) { log.Add("Tracker.Stop"); return Task.CompletedTask; }
+        public Task PauseAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task ResumeAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task FlushPendingAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public void ReloadSettings(UserSettings settings) { }
+        public void InvalidateAppCache() { }
+        public Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default) =>
+            Task.FromResult(new DashboardSnapshot());
+        public Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, long>>(new Dictionary<string, long>());
+        public ValueTask DisposeAsync() { log.Add("Tracker.Dispose"); return ValueTask.CompletedTask; }
+    }
+
+    private sealed class OrderRecordingFocusManager(List<string> log) : IFocusManager
+    {
+        public FocusRuntimeState CurrentState => new(false, false, false, 0, 0, 0, string.Empty, FocusEnforcementMode.Strict, 0, []);
+        public event EventHandler<FocusRuntimeState>? StateChanged { add { } remove { } }
+        public event EventHandler<string>? DistractionDetected { add { } remove { } }
+        public Task StartFocusAsync(FocusSessionConfig config, CancellationToken ct = default) => Task.CompletedTask;
+        public void PauseFocus() { }
+        public void ResumeFocus() { }
+        public Task StopFocusAsync(bool completed = false, CancellationToken ct = default) { log.Add("Focus.Stop"); return Task.CompletedTask; }
+        public ValueTask DisposeAsync() { log.Add("Focus.Dispose"); return ValueTask.CompletedTask; }
+    }
+
+    private sealed class OrderRecordingBrowserBridge(List<string> log) : IBrowserBridgeService
+    {
+        public BrowserBridgeStatus CurrentStatus => new(false, false, null, null, null, false, string.Empty);
+        public event EventHandler<BrowserBridgeStatus>? StatusChanged { add { } remove { } }
+        public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct = default) { log.Add("Bridge.Stop"); return Task.CompletedTask; }
+        public bool RegisterNativeMessagingHosts(string? extensionId = null) => true;
+        public Task<string> ProcessIncomingMessageJsonAsync(string json, CancellationToken ct = default) => Task.FromResult("{}");
+        public ValueTask DisposeAsync() { log.Add("Bridge.Dispose"); return ValueTask.CompletedTask; }
+    }
+
+    private sealed class OrderRecordingWellbeingMonitor(List<string> log) : IWellbeingMonitor
+    {
+        public event EventHandler<ActiveBreakPrompt>? BreakDue { add { } remove { } }
+        public event EventHandler<UsageLimitStatus>? LimitAlertTriggered { add { } remove { } }
+        public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct = default) { log.Add("Monitor.Stop"); return Task.CompletedTask; }
+        public Task<IReadOnlyList<UsageLimitStatus>> GetCurrentLimitStatusesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<UsageLimitStatus>>([]);
+        public IReadOnlyDictionary<long, int> GetBreakSecondsRemainingSnapshot() => new Dictionary<long, int>();
+        public Task SnoozeBreakAsync(long ruleId, int snoozeMinutes = 5, CancellationToken ct = default) => Task.CompletedTask;
+        public Task CompleteBreakAsync(long ruleId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task DismissBreakAsync(long ruleId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task TriggerManualBreakAsync(long ruleId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task GrantExtraTimeAsync(long limitId, int extraMinutes = 15, CancellationToken ct = default) => Task.CompletedTask;
+        public Task ReloadRulesAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() { log.Add("Monitor.Dispose"); return ValueTask.CompletedTask; }
     }
 
     public void Dispose()
