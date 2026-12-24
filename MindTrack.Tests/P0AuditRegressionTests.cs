@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using MindTrack.App;
 using MindTrack.App.Services;
 using MindTrack.App.ViewModels;
 using MindTrack.Core.Interfaces;
@@ -367,6 +369,63 @@ public sealed class P0AuditRegressionTests : IDisposable
         Assert.Contains("RestoreWhilePaused", tracker.Calls);
         Assert.DoesNotContain("RestoreWhileRunning", tracker.Calls);
         Assert.False(tracker.IsPaused);
+    }
+
+    [Fact]
+    public async Task C4_ViewModelsAndWindow_AreScopedAndGarbageCollectedWhenWindowScopeDisposes()
+    {
+        var services = new ServiceCollection();
+        global::MindTrack.App.App.ConfigureServices(services);
+        services.AddSingleton(new DatabaseOptions(Path.Combine(_tempDir, "c4.db"), Path.Combine(_tempDir, "backups_c4")));
+
+        var uiTypes = new[]
+        {
+            typeof(MainWindow),
+            typeof(MainViewModel),
+            typeof(OverviewViewModel),
+            typeof(ScreenTimeViewModel),
+            typeof(ApplicationsViewModel),
+            typeof(WebsitesViewModel),
+            typeof(FocusViewModel),
+            typeof(LimitsViewModel),
+            typeof(BreaksViewModel),
+            typeof(InsightsViewModel),
+            typeof(SettingsViewModel)
+        };
+
+        foreach (var t in uiTypes)
+        {
+            var descriptor = Assert.Single(services, d => d.ServiceType == t);
+            Assert.Equal(ServiceLifetime.Scoped, descriptor.Lifetime);
+        }
+
+        await using var rootProvider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        // Resolving MainViewModel directly from root without a window scope must be rejected.
+        Assert.Throws<InvalidOperationException>(() => rootProvider.GetRequiredService<MainViewModel>());
+
+        // Simulate opening and closing a window via an IServiceScope and verify ViewModels are collected.
+        var (weakMain, weakOverview, weakSettings) = OpenAndCloseWindowScope(rootProvider);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.False(weakMain.IsAlive, "MainViewModel leaked after window scope disposal.");
+        Assert.False(weakOverview.IsAlive, "OverviewViewModel leaked after window scope disposal.");
+        Assert.False(weakSettings.IsAlive, "SettingsViewModel leaked after window scope disposal.");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (WeakReference Main, WeakReference Overview, WeakReference Settings) OpenAndCloseWindowScope(IServiceProvider rootProvider)
+    {
+        using var windowScope = rootProvider.CreateScope();
+        var mainVm = windowScope.ServiceProvider.GetRequiredService<MainViewModel>();
+        var weakMain = new WeakReference(mainVm);
+        var weakOverview = new WeakReference(mainVm.Overview);
+        var weakSettings = new WeakReference(mainVm.Settings);
+        mainVm.Dispose();
+        return (weakMain, weakOverview, weakSettings);
     }
 
     public void Dispose()

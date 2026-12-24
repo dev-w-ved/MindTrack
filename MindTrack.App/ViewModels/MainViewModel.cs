@@ -49,6 +49,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _onboardingEnableAppTracking = true;
     private bool _onboardingEnableWebsiteTracking;
     private int _onboardingDailyGoalMinutes = 360;
+    private bool _disposed;
 
     public MainViewModel(
         IUsageTracker tracker,
@@ -626,6 +627,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+            return;
+
+        _disposed = true;
         _uiRefreshTimer.Stop();
         _breakTimer?.Stop();
         _tracker.TrackingStateChanged -= _trackingStateHandler;

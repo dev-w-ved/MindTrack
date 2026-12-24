@@ -36,6 +36,7 @@ public partial class App : Application
     private CancellationTokenSource? _ipcWatchCts;
     private Task? _ipcWatchTask;
     private Task? _startupMaintenanceTask;
+    private IServiceScope? _activeWindowScope;
     private MainWindow? _activeWindow;
     private MainViewModel? _activeViewModel;
     private bool _backendStarted;
@@ -68,7 +69,10 @@ public partial class App : Application
 
         var services = new ServiceCollection();
         ConfigureServices(services);
-        _serviceProvider = services.BuildServiceProvider();
+        _serviceProvider = services.BuildServiceProvider(new ServiceProviderOptions
+        {
+            ValidateScopes = true
+        });
 
         try
         {
@@ -203,36 +207,53 @@ public partial class App : Application
 
         if (_activeWindow is null)
         {
-            _activeViewModel = _serviceProvider.GetRequiredService<MainViewModel>();
-            _activeViewModel.OnOnboardingAcceptedAsync = EnsureBackendServicesStartedAsync;
-            _activeViewModel.OnOnboardingDeclinedAsync = ShutdownApplicationAsync;
-            await _activeViewModel.InitializeAsync();
-
-            var window = ActivatorUtilities.CreateInstance<MainWindow>(_serviceProvider, _activeViewModel);
-            _activeWindow = window;
-            MainWindow = window;
-
-            window.Closed += async (_, _) =>
+            var windowScope = _serviceProvider.CreateScope();
+            _activeWindowScope = windowScope;
+            try
             {
-                var minimizeToTray = window.MinimizeToTrayOnClose;
-                _activeWindow = null;
+                var scopedProvider = windowScope.ServiceProvider;
+                _activeViewModel = scopedProvider.GetRequiredService<MainViewModel>();
+                _activeViewModel.OnOnboardingAcceptedAsync = EnsureBackendServicesStartedAsync;
+                _activeViewModel.OnOnboardingDeclinedAsync = ShutdownApplicationAsync;
+                await _activeViewModel.InitializeAsync();
+
+                var window = scopedProvider.GetRequiredService<MainWindow>();
+                _activeWindow = window;
+                MainWindow = window;
+
+                window.Closed += async (_, _) =>
+                {
+                    var minimizeToTray = window.MinimizeToTrayOnClose;
+                    _activeWindow = null;
+                    _activeViewModel = null;
+                    MainWindow = null;
+
+                    var scopeToDispose = _activeWindowScope;
+                    _activeWindowScope = null;
+                    scopeToDispose?.Dispose();
+
+                    if (_isShuttingDown)
+                        return;
+
+                    if (minimizeToTray && _backendStarted)
+                    {
+                        TrimWorkingSet();
+                    }
+                    else
+                    {
+                        await ShutdownApplicationAsync();
+                    }
+                };
+
+                window.Show();
+            }
+            catch
+            {
+                _activeWindowScope = null;
                 _activeViewModel = null;
-                MainWindow = null;
-
-                if (_isShuttingDown)
-                    return;
-
-                if (minimizeToTray && _backendStarted)
-                {
-                    TrimWorkingSet();
-                }
-                else
-                {
-                    await ShutdownApplicationAsync();
-                }
-            };
-
-            window.Show();
+                windowScope.Dispose();
+                throw;
+            }
         }
         else
         {
@@ -286,7 +307,7 @@ public partial class App : Application
         }
     }
 
-    private static void ConfigureServices(IServiceCollection services)
+    internal static void ConfigureServices(IServiceCollection services)
     {
         services.AddSingleton(new DatabaseOptions());
         services.AddSingleton<SqliteConnectionFactory>();
@@ -323,18 +344,18 @@ public partial class App : Application
         services.AddSingleton<IWellbeingMonitor, WellbeingMonitorService>();
         services.AddSingleton<IBrowserBridgeService, BrowserBridgeServer>();
 
-        // Transient UI views/viewmodels allow releasing SkiaSharp/WPF visual memory when minimized to tray.
-        services.AddTransient<OverviewViewModel>();
-        services.AddTransient<ScreenTimeViewModel>();
-        services.AddTransient<ApplicationsViewModel>();
-        services.AddTransient<WebsitesViewModel>();
-        services.AddTransient<FocusViewModel>();
-        services.AddTransient<LimitsViewModel>();
-        services.AddTransient<BreaksViewModel>();
-        services.AddTransient<InsightsViewModel>();
-        services.AddTransient<SettingsViewModel>();
-        services.AddTransient<MainViewModel>();
-        services.AddTransient<MainWindow>();
+        // One DI scope per opened MainWindow ensures all ViewModels and UI resources are disposed and reclaimed on close.
+        services.AddScoped<OverviewViewModel>();
+        services.AddScoped<ScreenTimeViewModel>();
+        services.AddScoped<ApplicationsViewModel>();
+        services.AddScoped<WebsitesViewModel>();
+        services.AddScoped<FocusViewModel>();
+        services.AddScoped<LimitsViewModel>();
+        services.AddScoped<BreaksViewModel>();
+        services.AddScoped<InsightsViewModel>();
+        services.AddScoped<SettingsViewModel>();
+        services.AddScoped<MainViewModel>();
+        services.AddScoped<MainWindow>();
     }
 
     private void StartSingleInstanceListener()
@@ -487,13 +508,15 @@ public partial class App : Application
 
             _activeViewModel?.Dispose();
             _activeViewModel = null;
+            _activeWindowScope?.Dispose();
+            _activeWindowScope = null;
 
             var tray = _serviceProvider.GetService<TrayIconService>();
             tray?.Dispose();
 
             await StopBackendServicesAsync(_serviceProvider);
 
-            _serviceProvider.Dispose();
+            await _serviceProvider.DisposeAsync();
             _serviceProvider = null;
         }
 
