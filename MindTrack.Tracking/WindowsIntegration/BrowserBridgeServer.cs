@@ -20,8 +20,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     public const int MaxMessageBytes = 64 * 1024;
     private const int MaxConcurrentClients = 16;
 
-    private const string ChromeNativeHostsKey = @"Software\Google\Chrome\NativeMessagingHosts\" + NativeHostName;
-    private const string EdgeNativeHostsKey = @"Software\Microsoft\Edge\NativeMessagingHosts\" + NativeHostName;
+    private const string DefaultChromeNativeHostsKey = @"Software\Google\Chrome\NativeMessagingHosts\" + NativeHostName;
+    private const string DefaultEdgeNativeHostsKey = @"Software\Microsoft\Edge\NativeMessagingHosts\" + NativeHostName;
 
     private readonly IWebsiteRepository _websiteRepository;
     private readonly ISettingsRepository _settingsRepository;
@@ -33,6 +33,11 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
     private readonly string _pipeName;
     private readonly string _extensionDirectory;
+    private readonly string _chromeKeyPath;
+    private readonly string _edgeKeyPath;
+    private readonly string _nativeHostExePath;
+    private readonly string _manifestDirectory;
+    private readonly IRegistryValueStore _registry;
     private readonly object _statusSync = new();
     private readonly SemaphoreSlim _clientGate = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -53,6 +58,34 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         IFocusManager focusManager,
         string? pipeNameOverride = null,
         ISettingsService? settingsService = null)
+        : this(
+            websiteRepository,
+            settingsRepository,
+            limitsRepository,
+            usageTracker,
+            focusManager,
+            pipeNameOverride,
+            settingsService,
+            chromeKeyPathOverride: null,
+            edgeKeyPathOverride: null,
+            nativeHostExePathOverride: null,
+            manifestDirectoryOverride: null)
+    {
+    }
+
+    internal BrowserBridgeServer(
+        IWebsiteRepository websiteRepository,
+        ISettingsRepository settingsRepository,
+        ILimitsRepository limitsRepository,
+        IUsageTracker usageTracker,
+        IFocusManager focusManager,
+        string? pipeNameOverride,
+        ISettingsService? settingsService,
+        string? chromeKeyPathOverride,
+        string? edgeKeyPathOverride,
+        string? nativeHostExePathOverride,
+        string? manifestDirectoryOverride,
+        IRegistryValueStore? registryOverride = null)
     {
         _websiteRepository = websiteRepository;
         _settingsRepository = settingsRepository;
@@ -74,6 +107,15 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             ? $"MindTrack_BrowserBridge_{sanitizedUser}"
             : pipeNameOverride;
         _extensionDirectory = ResolveExtensionDirectory();
+        _chromeKeyPath = string.IsNullOrWhiteSpace(chromeKeyPathOverride) ? DefaultChromeNativeHostsKey : chromeKeyPathOverride;
+        _edgeKeyPath = string.IsNullOrWhiteSpace(edgeKeyPathOverride) ? DefaultEdgeNativeHostsKey : edgeKeyPathOverride;
+        _nativeHostExePath = string.IsNullOrWhiteSpace(nativeHostExePathOverride)
+            ? Path.Combine(AppContext.BaseDirectory, "MindTrack.NativeHost.exe")
+            : nativeHostExePathOverride;
+        _manifestDirectory = string.IsNullOrWhiteSpace(manifestDirectoryOverride)
+            ? ResolveDefaultManifestDirectory()
+            : manifestDirectoryOverride;
+        _registry = registryOverride ?? CurrentUserRegistryStore.Instance;
 
         _status = new BrowserBridgeStatus(
             IsConnected: false,
@@ -100,6 +142,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             if (_started || _disposed)
                 return;
 
+            RepairNativeMessagingIfRegistered();
             var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
             lock (_statusSync)
             {
@@ -186,11 +229,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             if (string.IsNullOrWhiteSpace(manifestPath))
                 return false;
 
-            using (var chromeKey = Registry.CurrentUser.CreateSubKey(ChromeNativeHostsKey))
-                chromeKey?.SetValue(null, manifestPath, RegistryValueKind.String);
-
-            using (var edgeKey = Registry.CurrentUser.CreateSubKey(EdgeNativeHostsKey))
-                edgeKey?.SetValue(null, manifestPath, RegistryValueKind.String);
+            _registry.SetStringValue(_chromeKeyPath, null, manifestPath);
+            _registry.SetStringValue(_edgeKeyPath, null, manifestPath);
 
             lock (_statusSync)
             {
@@ -579,21 +619,33 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         }
     }
 
-    private static string WriteNativeMessagingManifest(string? customExtensionId)
+    private static string ResolveDefaultManifestDirectory()
     {
         var envDataDir = Environment.GetEnvironmentVariable("MINDTRACK_DATA_DIR");
         var baseDir = !string.IsNullOrWhiteSpace(envDataDir)
             ? envDataDir
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MindTrack");
+        return Path.Combine(baseDir, "native_messaging");
+    }
 
-        var nmDir = Path.Combine(baseDir, "native_messaging");
-        Directory.CreateDirectory(nmDir);
+    private string WriteNativeMessagingManifest(string? customExtensionId, IEnumerable<string>? preserveOrigins = null)
+    {
+        Directory.CreateDirectory(_manifestDirectory);
 
-        var nativeExePath = Path.Combine(AppContext.BaseDirectory, "MindTrack.NativeHost.exe");
         var origins = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             $"chrome-extension://{DefaultPinnedExtensionId}/"
         };
+
+        var manifestPath = Path.Combine(_manifestDirectory, $"{NativeHostName}.json");
+        if (preserveOrigins is not null)
+        {
+            foreach (var origin in preserveOrigins)
+            {
+                if (!string.IsNullOrWhiteSpace(origin))
+                    origins.Add(origin);
+            }
+        }
 
         if (!string.IsNullOrWhiteSpace(customExtensionId))
         {
@@ -615,31 +667,127 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         {
             name = NativeHostName,
             description = "MindTrack Local Privacy-First Browser Bridge",
-            path = nativeExePath,
+            path = _nativeHostExePath,
             type = "stdio",
             allowed_origins = origins.ToArray()
         };
 
-        var manifestPath = Path.Combine(nmDir, $"{NativeHostName}.json");
         File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
         return manifestPath;
     }
 
-    private static bool CheckNativeHostRegistered()
+    internal bool RepairNativeMessagingIfRegistered()
     {
         try
         {
-            using var chromeKey = Registry.CurrentUser.OpenSubKey(ChromeNativeHostsKey);
-            using var edgeKey = Registry.CurrentUser.OpenSubKey(EdgeNativeHostsKey);
-            var chromeVal = chromeKey?.GetValue(null) as string;
-            var edgeVal = edgeKey?.GetValue(null) as string;
-            return (!string.IsNullOrWhiteSpace(chromeVal) && File.Exists(chromeVal)) ||
-                   (!string.IsNullOrWhiteSpace(edgeVal) && File.Exists(edgeVal));
+            var chromeVal = _registry.GetStringValue(_chromeKeyPath);
+            var edgeVal = _registry.GetStringValue(_edgeKeyPath);
+
+            var hasChrome = !string.IsNullOrWhiteSpace(chromeVal);
+            var hasEdge = !string.IsNullOrWhiteSpace(edgeVal);
+            if (!hasChrome && !hasEdge)
+                return false;
+
+            if (!File.Exists(_nativeHostExePath))
+            {
+                MindTrackLogger.Warning("BrowserBridge", "ManifestRepair", $"Cannot repair Native Messaging manifest because host binary was not found at '{_nativeHostExePath}'.");
+                return false;
+            }
+
+            var expectedManifestPath = Path.Combine(_manifestDirectory, $"{NativeHostName}.json");
+            var existingInfo = ReadManifestInfo(expectedManifestPath)
+                ?? ReadManifestInfo(chromeVal)
+                ?? ReadManifestInfo(edgeVal);
+
+            var needsManifestRewrite = existingInfo is null ||
+                !File.Exists(expectedManifestPath) ||
+                !string.Equals(existingInfo.Value.HostPath, _nativeHostExePath, StringComparison.OrdinalIgnoreCase);
+
+            var needsRegistryUpdate =
+                (hasChrome && !string.Equals(chromeVal, expectedManifestPath, StringComparison.OrdinalIgnoreCase)) ||
+                (hasEdge && !string.Equals(edgeVal, expectedManifestPath, StringComparison.OrdinalIgnoreCase));
+
+            if (!needsManifestRewrite && !needsRegistryUpdate)
+                return false;
+
+            var writtenPath = WriteNativeMessagingManifest(customExtensionId: null, preserveOrigins: existingInfo?.AllowedOrigins);
+            if (string.IsNullOrWhiteSpace(writtenPath))
+                return false;
+
+            if (hasChrome)
+                _registry.SetStringValue(_chromeKeyPath, null, writtenPath);
+
+            if (hasEdge)
+                _registry.SetStringValue(_edgeKeyPath, null, writtenPath);
+
+            MindTrackLogger.Info("BrowserBridge", "ManifestRepair", "Repaired stale Native Messaging manifest or registry path to match current installation.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("BrowserBridge", "ManifestRepair", "Failed repairing Native Messaging registration.", ex);
+            return false;
+        }
+    }
+
+    private bool CheckNativeHostRegistered()
+    {
+        try
+        {
+            var chromeVal = _registry.GetStringValue(_chromeKeyPath);
+            var edgeVal = _registry.GetStringValue(_edgeKeyPath);
+            return IsManifestPointingToCurrentHost(chromeVal) ||
+                   IsManifestPointingToCurrentHost(edgeVal);
         }
         catch (Exception ex)
         {
             MindTrackLogger.Warning("BrowserBridge", "RegistryCheck", "Failed checking Native Messaging registry keys.", ex);
             return false;
+        }
+    }
+
+    private bool IsManifestPointingToCurrentHost(string? manifestPath)
+    {
+        if (string.IsNullOrWhiteSpace(manifestPath) || !File.Exists(manifestPath))
+            return false;
+
+        var info = ReadManifestInfo(manifestPath);
+        if (info is null || !string.Equals(info.Value.HostPath, _nativeHostExePath, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return File.Exists(_nativeHostExePath);
+    }
+
+    private static (string? HostPath, IReadOnlyList<string> AllowedOrigins)? ReadManifestInfo(string? manifestPath)
+    {
+        if (string.IsNullOrWhiteSpace(manifestPath) || !File.Exists(manifestPath))
+            return null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return null;
+
+            string? hostPath = doc.RootElement.TryGetProperty("path", out var pEl) && pEl.ValueKind == JsonValueKind.String
+                ? pEl.GetString()
+                : null;
+
+            var origins = new List<string>();
+            if (doc.RootElement.TryGetProperty("allowed_origins", out var oEl) && oEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in oEl.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                        origins.Add(item.GetString()!);
+                }
+            }
+
+            return (hostPath, origins);
+        }
+        catch
+        {
+            return null;
         }
     }
 

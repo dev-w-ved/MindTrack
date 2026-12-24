@@ -83,6 +83,7 @@ public partial class App : Application
 
             var settingsService = _serviceProvider.GetRequiredService<ISettingsService>();
             var settings = await settingsService.GetCurrentAsync();
+            _serviceProvider.GetRequiredService<IStartupManager>().RepairStartupPathIfEnabled(settings.StartWithWindows);
 
             var themeService = _serviceProvider.GetRequiredService<ThemeService>();
             themeService.ApplyTheme(settings.ThemeMode);

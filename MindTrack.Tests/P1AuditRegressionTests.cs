@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
@@ -7,6 +8,7 @@ using MindTrack.Data.Database;
 using MindTrack.Data.Repositories;
 using MindTrack.Intelligence;
 using MindTrack.Tracking.SessionManager;
+using MindTrack.Tracking.WindowsIntegration;
 using Xunit;
 
 namespace MindTrack.Tests;
@@ -167,6 +169,99 @@ public sealed class P1AuditRegressionTests : IDisposable
         await global::MindTrack.App.App.RunMaintenanceCycleAsync(provider, day3);
         Assert.Equal(2, Directory.GetFiles(backupDir, "*.db").Length);
         Assert.Empty(await repo.GetDailyUsageAsync(oldDate));
+    }
+
+    [Fact]
+    public async Task H4_StartupAndNativeHost_RepairStalePathsWhenPortableFolderMoves()
+    {
+        var registry = new InMemoryRegistryStore();
+        var runKeyPath = @"Software\MindTrackTests\Run";
+        var chromeKeyPath = @"Software\Google\Chrome\NativeMessagingHosts\com.mindtrack.bridge";
+        var edgeKeyPath = @"Software\Microsoft\Edge\NativeMessagingHosts\com.mindtrack.bridge";
+
+        var oldExe = Path.Combine(_tempDir, "old", "MindTrack.exe");
+        var newExe = Path.Combine(_tempDir, "new", "MindTrack.exe");
+        var oldNativeHost = Path.Combine(_tempDir, "old", "MindTrack.NativeHost.exe");
+        var newNativeHost = Path.Combine(_tempDir, "new", "MindTrack.NativeHost.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(newNativeHost)!);
+        File.WriteAllText(newNativeHost, string.Empty);
+        var manifestDir = Path.Combine(_tempDir, "nm");
+        Directory.CreateDirectory(manifestDir);
+
+        // 1. Seed stale startup registry path, then repair with Startup enabled.
+        registry.SetStringValue(runKeyPath, "MindTrack", $"\"{oldExe}\" --minimized");
+
+        var startupMgr = new RegistryStartupManager(runKeyPath, newExe, registry);
+        startupMgr.RepairStartupPathIfEnabled(startupEnabled: true);
+        Assert.Equal($"\"{newExe}\" --minimized", registry.GetStringValue(runKeyPath, "MindTrack"));
+
+        // When disabled, stale entry is left alone rather than re-enabling startup.
+        registry.SetStringValue(runKeyPath, "MindTrack", $"\"{oldExe}\" --minimized");
+        startupMgr.RepairStartupPathIfEnabled(startupEnabled: false);
+        Assert.Equal($"\"{oldExe}\" --minimized", registry.GetStringValue(runKeyPath, "MindTrack"));
+
+        // 2. Seed stale Native Messaging manifest preserving a custom extension origin, then StartAsync bridge.
+        var customOrigin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
+        var manifestPath = Path.Combine(manifestDir, $"{BrowserBridgeServer.NativeHostName}.json");
+        File.WriteAllText(
+            manifestPath,
+            JsonSerializer.Serialize(new
+            {
+                name = BrowserBridgeServer.NativeHostName,
+                description = "stale",
+                path = oldNativeHost,
+                type = "stdio",
+                allowed_origins = new[] { $"chrome-extension://{BrowserBridgeServer.DefaultPinnedExtensionId}/", customOrigin }
+            }));
+        registry.SetStringValue(chromeKeyPath, null, manifestPath);
+
+        var options = new DatabaseOptions(Path.Combine(_tempDir, "h4.db"), Path.Combine(_tempDir, "h4_backups"));
+        var factory = new SqliteConnectionFactory(options);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await new SqliteUsageRepository(factory).InitializeAsync();
+
+        var tracker = new OrderRecordingUsageTracker([]);
+        var focus = new OrderRecordingFocusManager([]);
+        await using var bridge = new BrowserBridgeServer(
+            websiteRepo,
+            settingsRepo,
+            wellbeingRepo,
+            tracker,
+            focus,
+            pipeNameOverride: $"MindTrack_H4Test_{Guid.NewGuid():N}",
+            settingsService: null,
+            chromeKeyPathOverride: chromeKeyPath,
+            edgeKeyPathOverride: edgeKeyPath,
+            nativeHostExePathOverride: newNativeHost,
+            manifestDirectoryOverride: manifestDir,
+            registryOverride: registry);
+
+        Assert.False(bridge.CurrentStatus.IsNativeHostRegistered);
+        await bridge.StartAsync();
+
+        Assert.True(bridge.CurrentStatus.IsNativeHostRegistered);
+        using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        Assert.Equal(newNativeHost, doc.RootElement.GetProperty("path").GetString());
+        var origins = doc.RootElement.GetProperty("allowed_origins").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.Contains(customOrigin, origins);
+
+        await bridge.StopAsync();
+    }
+
+    private sealed class InMemoryRegistryStore : IRegistryValueStore
+    {
+        private readonly Dictionary<(string Key, string Name), string> _values = new();
+
+        public string? GetStringValue(string subKeyPath, string? valueName = null) =>
+            _values.TryGetValue((subKeyPath, valueName ?? string.Empty), out var v) ? v : null;
+
+        public void SetStringValue(string subKeyPath, string? valueName, string value) =>
+            _values[(subKeyPath, valueName ?? string.Empty)] = value;
+
+        public void DeleteValue(string subKeyPath, string valueName) =>
+            _values.Remove((subKeyPath, valueName));
     }
 
     private sealed class OrderRecordingUsageTracker(List<string> log) : IUsageTracker

@@ -51,4 +51,5 @@ public interface IStartupManager
 {
     bool IsStartupEnabled();
     void SetStartupEnabled(bool enabled);
+    void RepairStartupPathIfEnabled(bool startupEnabled) { }
 }
