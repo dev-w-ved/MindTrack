@@ -18,6 +18,22 @@ public static class WellbeingScoreCalculator
         long lateNightSeconds,
         WellbeingScoreRecord? yesterdayRecord = null)
     {
+        if (activeSeconds <= 0)
+        {
+            return new WellbeingScoreRecord
+            {
+                LocalDate = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                Score = 0,
+                GoalAdherencePoints = 0,
+                ProductivityPoints = 0,
+                FocusPoints = 0,
+                BreakPoints = 0,
+                RoutinePoints = 0,
+                Explanation = "No recorded screen activity yet today.",
+                ComputedUtc = DateTimeOffset.UtcNow
+            };
+        }
+
         // 1. Goal Adherence (0-25): Full 25 when within goal; smoothly tapers down above goal.
         int goalPts;
         if (activeSeconds == 0)

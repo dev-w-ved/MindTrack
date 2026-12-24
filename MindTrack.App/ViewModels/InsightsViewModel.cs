@@ -27,12 +27,17 @@ public sealed class AchievementRowViewModel
 public sealed class InsightsViewModel : ObservableObject, IDisposable
 {
     private readonly IUsageTracker _tracker;
-    private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
     private readonly InsightsHubOrchestrator _orchestrator;
     private readonly ThemeService _themeService;
     private readonly EventHandler<AppThemeMode> _themeChangedHandler;
 
     private bool _isLoading;
+    private bool _isPageLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
+    private bool _hasInsights;
     private int _todayScore;
     private string _scoreDeltaText = "First day scored";
     private string _weeklyAvgText = "—";
@@ -72,12 +77,12 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
 
     public InsightsViewModel(
         IUsageTracker tracker,
-        ISettingsRepository settingsRepository,
+        ISettingsService settingsService,
         InsightsHubOrchestrator orchestrator,
         ThemeService themeService)
     {
         _tracker = tracker;
-        _settingsRepository = settingsRepository;
+        _settingsService = settingsService;
         _orchestrator = orchestrator;
         _themeService = themeService;
 
@@ -186,6 +191,10 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
     public string ChallengeProgressText { get => _challengeProgressText; private set => SetProperty(ref _challengeProgressText, value); }
     public double ChallengePercent { get => _challengePercent; private set => SetProperty(ref _challengePercent, value); }
     public string FocusStreakText { get => _focusStreakText; private set => SetProperty(ref _focusStreakText, value); }
+    public bool IsPageLoading { get => _isPageLoading; private set => SetProperty(ref _isPageLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
+    public bool HasInsights { get => _hasInsights; private set => SetProperty(ref _hasInsights, value); }
 
     public ISeries[] TrendSeries { get => _trendSeries; private set => SetProperty(ref _trendSeries, value); }
     public Axis[] TrendXAxes { get => _trendXAxes; private set => SetProperty(ref _trendXAxes, value); }
@@ -195,10 +204,15 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
 
     public async Task RefreshAsync()
     {
+        if (!_hasLoadedOnce)
+            IsPageLoading = true;
+
         _isLoading = true;
         try
         {
-            var settings = await _settingsRepository.GetSettingsAsync();
+            HasError = false;
+            ErrorMessage = string.Empty;
+            var settings = await _settingsService.GetCurrentAsync();
             _bedtimeHour = settings.BedtimeHour;
             _wakeUpHour = settings.WakeUpHour;
             _bedtimeRemindersEnabled = settings.BedtimeRemindersEnabled;
@@ -208,15 +222,21 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(BedtimeRemindersEnabled));
             OnPropertyChanged(nameof(GamificationEnabled));
         }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Insights", "RefreshSettings", "Failed reading routine settings.", ex);
+        }
         finally
         {
             _isLoading = false;
         }
 
-        await _tracker.FlushPendingAsync();
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var snapshot = await _tracker.GetDashboardSnapshotAsync(today);
-        var hub = await _orchestrator.BuildHubReportAsync(today, snapshot);
+        try
+        {
+            await _tracker.FlushPendingAsync();
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var snapshot = await _tracker.GetDashboardSnapshotAsync(today);
+            var hub = await _orchestrator.BuildHubReportAsync(today, snapshot);
 
         // Score
         var score = hub.Wellbeing.Today;
@@ -280,6 +300,7 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
         SmartInsights.Clear();
         foreach (var item in hub.Insights)
             SmartInsights.Add(item);
+        HasInsights = SmartInsights.Count > 0;
 
         // Routine
         TodayLateNightText = DurationFormatter.FormatCompact(hub.Routine.TodayLateNightSeconds);
@@ -308,26 +329,39 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
                 IsUnlocked = a.IsUnlocked
             });
         }
+        _hasLoadedOnce = true;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Insights", "Refresh", "Failed loading wellbeing insights.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load insights and wellbeing data. Please try again.";
+        }
+        finally
+        {
+            IsPageLoading = false;
+        }
     }
 
     private async Task SaveRoutineAndRefreshAsync()
     {
-        var settings = await _settingsRepository.GetSettingsAsync();
-        settings.BedtimeHour = _bedtimeHour;
-        settings.BedtimeMinute = 0;
-        settings.WakeUpHour = _wakeUpHour;
-        settings.WakeUpMinute = 0;
-        settings.BedtimeRemindersEnabled = _bedtimeRemindersEnabled;
-        settings.GamificationEnabled = _gamificationEnabled;
-        await _settingsRepository.SaveSettingsAsync(settings);
+        await _settingsService.UpdateAsync(settings =>
+        {
+            settings.BedtimeHour = _bedtimeHour;
+            settings.BedtimeMinute = 0;
+            settings.WakeUpHour = _wakeUpHour;
+            settings.WakeUpMinute = 0;
+            settings.BedtimeRemindersEnabled = _bedtimeRemindersEnabled;
+            settings.GamificationEnabled = _gamificationEnabled;
+        });
         await RefreshAsync();
     }
 
     private void RebuildAxes(string[] labels)
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0x92, 0x94, 0x9D) : new SKColor(0x5C, 0x62, 0x70));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x25, 0x29, 0x33) : new SKColor(0xE4, 0xE7, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
         {
             StrokeThickness = 1
         };
@@ -335,10 +369,22 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
         TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1F, 0x25) : new SKColor(0xFF, 0xFF, 0xFF));
         TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF4, 0xF4, 0xF5) : new SKColor(0x14, 0x16, 0x1D));
 
-        var step = Math.Max(1, labels.Length / 6);
-        var axisLabels = labels
-            .Select((l, i) => i % step == 0 || i == labels.Length - 1 ? l : string.Empty)
-            .ToArray();
+        var step = Math.Max(1, labels.Length / 5);
+        var axisLabels = new string[labels.Length];
+        var lastIdx = -100;
+        for (var i = 0; i < labels.Length; i++)
+        {
+            var isLast = i == labels.Length - 1;
+            if ((i % step == 0 && (!isLast || i - lastIdx >= Math.Max(2, step))) || (isLast && i - lastIdx >= 2))
+            {
+                axisLabels[i] = labels[i];
+                lastIdx = i;
+            }
+            else
+            {
+                axisLabels[i] = string.Empty;
+            }
+        }
 
         TrendXAxes =
         [
@@ -346,7 +392,7 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
             {
                 Labels = axisLabels,
                 LabelsPaint = labelPaint,
-                TextSize = 10.5,
+                TextSize = 12,
                 ForceStepToMin = true,
                 MinStep = 1,
                 SeparatorsPaint = null
@@ -360,7 +406,7 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
                 MinLimit = 0,
                 MaxLimit = 100,
                 LabelsPaint = labelPaint,
-                TextSize = 10.5,
+                TextSize = 12,
                 SeparatorsPaint = gridPaint
             }
         ];

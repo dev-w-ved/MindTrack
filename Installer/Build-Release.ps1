@@ -1,5 +1,5 @@
 param(
-    [switch]$SelfContained = $false,
+    [switch]$SelfContained = $true,
     [switch]$NoRestore = $false,
     [string]$Version = "0.1.0"
 )
@@ -26,7 +26,7 @@ if (Test-Path $portableDir) { Remove-Item -Recurse -Force $portableDir }
 New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
 
 $scFlag = if ($SelfContained) { "true" } else { "false" }
-$ridArgs = if ($NoRestore) { @() } else { @("-r", "win-x64", "--self-contained", $scFlag) }
+$ridArgs = @("-r", "win-x64", "--self-contained", $scFlag)
 
 Write-Host "Publishing MindTrack.App ($scFlag self-contained)..."
 dotnet publish (Join-Path $root "MindTrack.App\MindTrack.App.csproj") `
@@ -55,8 +55,9 @@ Copy-Item -Force (Join-Path $root "PRIVACY.md") $portableDir
 Copy-Item -Force (Join-Path $root "CHANGELOG.md") $portableDir
 Copy-Item -Force (Join-Path $root "README.md") $portableDir
 
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path "$portableDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+[System.IO.Compression.ZipFile]::CreateFromDirectory($portableDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Write-Host "Portable ZIP created: $zipPath"
 
 $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"

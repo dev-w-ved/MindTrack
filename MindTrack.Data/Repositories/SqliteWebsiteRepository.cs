@@ -276,6 +276,7 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
                 cmd.CommandText = """
                     DELETE FROM WebsiteSessions;
                     DELETE FROM DailyWebsiteUsage;
+                    DELETE FROM Websites;
                     """;
                 await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
@@ -285,6 +286,10 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
                 await transaction.RollbackAsync(ct).ConfigureAwait(false);
                 throw;
             }
+
+            await using var walCmd = conn.CreateCommand();
+            walCmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            await walCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         finally
         {

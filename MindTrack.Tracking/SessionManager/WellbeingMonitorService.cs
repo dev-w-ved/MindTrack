@@ -15,7 +15,10 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
     private readonly ILimitsRepository _limitsRepository;
     private readonly IBreaksRepository _breaksRepository;
     private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
+    private readonly bool _ownsSettingsService;
     private readonly INotificationService _notificationService;
+    private readonly Func<DateTimeOffset> _utcNowProvider;
 
     private readonly SemaphoreSlim _sync = new(1, 1);
     private readonly ConcurrentDictionary<long, int> _breakActiveSeconds = new();
@@ -24,8 +27,9 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
     private volatile IReadOnlyList<UsageLimitRule> _limitRules = [];
     private volatile IReadOnlyList<BreakRule> _breakRules = [];
     private string _lastCheckedLocalDate = string.Empty;
-    private string _bedtimeNotifiedLocalDate = string.Empty;
-    private DateTimeOffset _lastTickUtc = DateTimeOffset.UtcNow;
+    private string _bedtimeNotifiedNightKey = string.Empty;
+    private DateTimeOffset? _awayStartedUtc;
+    private DateTimeOffset _lastTickUtc;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
     private bool _started;
@@ -37,14 +41,27 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         ILimitsRepository limitsRepository,
         IBreaksRepository breaksRepository,
         ISettingsRepository settingsRepository,
-        INotificationService notificationService)
+        INotificationService notificationService,
+        ISettingsService? settingsService = null,
+        Func<DateTimeOffset>? utcNowProvider = null)
     {
         _usageTracker = usageTracker;
         _websiteRepository = websiteRepository;
         _limitsRepository = limitsRepository;
         _breaksRepository = breaksRepository;
         _settingsRepository = settingsRepository;
+        if (settingsService is not null)
+        {
+            _settingsService = settingsService;
+        }
+        else
+        {
+            _settingsService = new SettingsService(settingsRepository);
+            _ownsSettingsService = true;
+        }
         _notificationService = notificationService;
+        _utcNowProvider = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
+        _lastTickUtc = _utcNowProvider();
     }
 
     public event EventHandler<ActiveBreakPrompt>? BreakDue;
@@ -56,7 +73,7 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
             return;
 
         await ReloadRulesAsync(ct).ConfigureAwait(false);
-        _lastTickUtc = DateTimeOffset.UtcNow;
+        _lastTickUtc = _utcNowProvider();
         _cts = new CancellationTokenSource();
         _loopTask = Task.Run(() => RunLoopAsync(_cts.Token));
         _started = true;
@@ -82,7 +99,7 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async Task ReloadRulesAsync(CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(DateTime.Now).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var today = DateOnly.FromDateTime(_utcNowProvider().ToLocalTime().DateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         await _limitsRepository.ResetDailyStatesIfNeededAsync(today, ct).ConfigureAwait(false);
 
         var limits = await _limitsRepository.GetAllLimitsAsync(ct).ConfigureAwait(false);
@@ -110,7 +127,7 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async Task<IReadOnlyList<UsageLimitStatus>> GetCurrentLimitStatusesAsync(CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = DateOnly.FromDateTime(_utcNowProvider().ToLocalTime().DateTime);
         var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var activeByApp = await _usageTracker.GetTodayActiveSecondsByAppAsync(today, ct).ConfigureAwait(false);
         var activeByDomain = await _websiteRepository.GetTodayActiveSecondsByDomainAsync(today, ct).ConfigureAwait(false);
@@ -162,7 +179,8 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         if (rule is null)
             return;
 
-        _snoozedUntilUtc[ruleId] = DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, snoozeMinutes));
+        var nowUtc = _utcNowProvider();
+        _snoozedUntilUtc[ruleId] = nowUtc.AddMinutes(Math.Max(1, snoozeMinutes));
         _breakActiveSeconds[ruleId] = Math.Max(0, (rule.IntervalMinutes * 60) - 10);
 
         await _breaksRepository.RecordBreakActionAsync(new BreakHistoryRecord
@@ -170,8 +188,8 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
             RuleId = rule.Id,
             BreakKind = rule.Kind,
             Title = rule.Title,
-            LocalDate = DateOnly.FromDateTime(DateTime.Now).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            TriggeredUtc = DateTimeOffset.UtcNow,
+            LocalDate = DateOnly.FromDateTime(nowUtc.ToLocalTime().DateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TriggeredUtc = nowUtc,
             ActionTaken = BreakActionTaken.Snoozed,
             DurationSeconds = 0
         }, ct).ConfigureAwait(false);
@@ -186,13 +204,14 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         _breakActiveSeconds[ruleId] = 0;
         _snoozedUntilUtc.TryRemove(ruleId, out _);
 
+        var nowUtc = _utcNowProvider();
         await _breaksRepository.RecordBreakActionAsync(new BreakHistoryRecord
         {
             RuleId = rule.Id,
             BreakKind = rule.Kind,
             Title = rule.Title,
-            LocalDate = DateOnly.FromDateTime(DateTime.Now).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            TriggeredUtc = DateTimeOffset.UtcNow,
+            LocalDate = DateOnly.FromDateTime(nowUtc.ToLocalTime().DateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TriggeredUtc = nowUtc,
             ActionTaken = BreakActionTaken.Completed,
             DurationSeconds = rule.BreakDurationSeconds
         }, ct).ConfigureAwait(false);
@@ -207,13 +226,14 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         _breakActiveSeconds[ruleId] = 0;
         _snoozedUntilUtc.TryRemove(ruleId, out _);
 
+        var nowUtc = _utcNowProvider();
         await _breaksRepository.RecordBreakActionAsync(new BreakHistoryRecord
         {
             RuleId = rule.Id,
             BreakKind = rule.Kind,
             Title = rule.Title,
-            LocalDate = DateOnly.FromDateTime(DateTime.Now).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            TriggeredUtc = DateTimeOffset.UtcNow,
+            LocalDate = DateOnly.FromDateTime(nowUtc.ToLocalTime().DateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TriggeredUtc = nowUtc,
             ActionTaken = BreakActionTaken.Dismissed,
             DurationSeconds = 0
         }, ct).ConfigureAwait(false);
@@ -232,7 +252,7 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async Task GrantExtraTimeAsync(long limitId, int extraMinutes = 15, CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = DateOnly.FromDateTime(_utcNowProvider().ToLocalTime().DateTime);
         var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var activeByApp = await _usageTracker.GetTodayActiveSecondsByAppAsync(today, ct).ConfigureAwait(false);
         var activeByDomain = await _websiteRepository.GetTodayActiveSecondsByDomainAsync(today, ct).ConfigureAwait(false);
@@ -295,12 +315,14 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     internal async Task EvaluateTickAsync(CancellationToken ct = default)
     {
-        var nowUtc = DateTimeOffset.UtcNow;
-        var deltaSec = (int)Math.Clamp((nowUtc - _lastTickUtc).TotalSeconds, 0, 15);
+        var nowUtc = _utcNowProvider();
+        var rawGapSec = (nowUtc - _lastTickUtc).TotalSeconds;
+        var deltaSec = (int)Math.Clamp(rawGapSec, 0, 15);
         _lastTickUtc = nowUtc;
 
-        var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
+        var localNowOffset = nowUtc.ToLocalTime();
+        var today = DateOnly.FromDateTime(localNowOffset.DateTime);
         var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         if (!string.Equals(_lastCheckedLocalDate, todayStr, StringComparison.Ordinal))
@@ -308,31 +330,67 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
             await ReloadRulesAsync(ct).ConfigureAwait(false);
         }
 
-        // 0. Gentle Bedtime Routine Reminder (never shuts down computer)
-        if (settings.BedtimeRemindersEnabled &&
-            _usageTracker.CurrentState == TrackingState.Active &&
-            !string.Equals(_bedtimeNotifiedLocalDate, todayStr, StringComparison.Ordinal))
+        // Reset break timers after any real absence (idle/lock/sleep/long suspend) exceeding the break duration.
+        var resetRuleIdsOnReturn = new HashSet<long>();
+        if (_usageTracker.CurrentState != TrackingState.Active)
         {
-            var nowLocal = TimeOnly.FromDateTime(DateTime.Now);
+            _awayStartedUtc ??= nowUtc;
+        }
+        else
+        {
+            if (_awayStartedUtc is DateTimeOffset awayStart)
+            {
+                var awaySeconds = (nowUtc - awayStart).TotalSeconds;
+                _awayStartedUtc = null;
+                foreach (var rule in _breakRules)
+                {
+                    if (awaySeconds >= Math.Max(20, rule.BreakDurationSeconds))
+                    {
+                        _breakActiveSeconds[rule.Id] = 0;
+                        resetRuleIdsOnReturn.Add(rule.Id);
+                    }
+                }
+            }
+            else if (rawGapSec >= 60)
+            {
+                foreach (var rule in _breakRules)
+                {
+                    if (rawGapSec >= Math.Max(20, rule.BreakDurationSeconds))
+                    {
+                        _breakActiveSeconds[rule.Id] = 0;
+                        resetRuleIdsOnReturn.Add(rule.Id);
+                    }
+                }
+            }
+        }
+
+        // 0. Gentle Bedtime Routine Reminder (fires across midnight when active; never shuts down computer)
+        if (settings.BedtimeRemindersEnabled &&
+            _usageTracker.CurrentState == TrackingState.Active)
+        {
+            var nowLocal = TimeOnly.FromDateTime(localNowOffset.DateTime);
             var bedtime = new TimeOnly(Math.Clamp(settings.BedtimeHour, 0, 23), Math.Clamp(settings.BedtimeMinute, 0, 59));
             var wakeUp = new TimeOnly(Math.Clamp(settings.WakeUpHour, 0, 23), Math.Clamp(settings.WakeUpMinute, 0, 59));
             var isLateNight = bedtime > wakeUp ? (nowLocal >= bedtime || nowLocal < wakeUp) : (nowLocal >= bedtime && nowLocal < wakeUp);
-            if (isLateNight && nowLocal >= bedtime)
+            var sleepNightDate = bedtime > wakeUp && nowLocal < wakeUp ? today.AddDays(-1) : today;
+            var sleepNightKey = sleepNightDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            if (isLateNight && !string.Equals(_bedtimeNotifiedNightKey, sleepNightKey, StringComparison.Ordinal))
             {
-                _bedtimeNotifiedLocalDate = todayStr;
+                _bedtimeNotifiedNightKey = sleepNightKey;
                 _notificationService.ShowNotification(
                     "Bedtime Routine Reminder",
                     $"It is past your {bedtime:HH:mm} bedtime. Consider winding down for better rest.");
             }
         }
 
-        // 1. Evaluate Break Reminders (only count active screen time)
+        // 1. Evaluate Break Reminders (only count active screen time, and only surface alerts when enabled)
         if (_usageTracker.CurrentState == TrackingState.Active && deltaSec > 0)
         {
             var duePrompts = new List<ActiveBreakPrompt>();
             foreach (var rule in _breakRules.ToList())
             {
-                if (!rule.IsEnabled)
+                if (!rule.IsEnabled || resetRuleIdsOnReturn.Contains(rule.Id))
                     continue;
 
                 if (_snoozedUntilUtc.TryGetValue(rule.Id, out var snoozeEnd) && nowUtc < snoozeEnd)
@@ -348,19 +406,27 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
                 }
             }
 
-            foreach (var prompt in duePrompts)
+            if (settings.ShowBreakReminders)
             {
-                if (settings.ShowBreakReminders)
+                foreach (var prompt in duePrompts)
                 {
                     _notificationService.ShowNotification(prompt.Rule.Title, prompt.Rule.Message);
+                    BreakDue?.Invoke(this, prompt);
                 }
-                BreakDue?.Invoke(this, prompt);
             }
         }
 
-        // 2. Evaluate Application & Website Usage Limits (75%, 90%, 100%)
-        var activeByApp = await _usageTracker.GetTodayActiveSecondsByAppAsync(today, ct).ConfigureAwait(false);
-        var activeByDomain = await _websiteRepository.GetTodayActiveSecondsByDomainAsync(today, ct).ConfigureAwait(false);
+        // 2. Evaluate Application & Website Usage Limits (skip DB queries when no enabled rules exist)
+        var currentRules = _limitRules;
+        if (!currentRules.Any(r => r.IsEnabled))
+            return;
+
+        var activeByApp = currentRules.Any(r => r.IsEnabled && r.TargetType == LimitTargetType.Application)
+            ? await _usageTracker.GetTodayActiveSecondsByAppAsync(today, ct).ConfigureAwait(false)
+            : (IReadOnlyDictionary<string, long>)new Dictionary<string, long>();
+        var activeByDomain = currentRules.Any(r => r.IsEnabled && r.TargetType == LimitTargetType.Website)
+            ? await _websiteRepository.GetTodayActiveSecondsByDomainAsync(today, ct).ConfigureAwait(false)
+            : (IReadOnlyDictionary<string, long>)new Dictionary<string, long>();
         var triggeredAlerts = new List<(UsageLimitStatus Status, string Title, string Body, bool IsWarning)>();
 
         await _sync.WaitAsync(ct).ConfigureAwait(false);
@@ -371,9 +437,12 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
                 if (!rule.IsEnabled)
                     continue;
 
+                var lookupKey = rule.TargetType == LimitTargetType.Website
+                    ? (WebsiteCategorizer.NormalizeDomain(rule.TargetKey) is { Length: > 0 } norm ? norm : rule.TargetKey)
+                    : rule.TargetKey;
                 var usedSec = rule.TargetType == LimitTargetType.Application
-                    ? activeByApp.GetValueOrDefault(rule.TargetKey, 0)
-                    : activeByDomain.GetValueOrDefault(rule.TargetKey, 0);
+                    ? activeByApp.GetValueOrDefault(lookupKey, 0)
+                    : activeByDomain.GetValueOrDefault(lookupKey, 0);
                 var effectiveLimitSec = rule.EffectiveLimitMinutes * 60.0;
                 var ratio = effectiveLimitSec > 0 ? usedSec / effectiveLimitSec : 0.0;
                 var newState = ComputeWarningState(ratio);
@@ -447,6 +516,8 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
         await StopAsync().ConfigureAwait(false);
         _disposed = true;
+        if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
+            disposableSettings.Dispose();
         _sync.Dispose();
     }
 }

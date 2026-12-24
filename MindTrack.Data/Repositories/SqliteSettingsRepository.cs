@@ -113,6 +113,28 @@ public sealed class SqliteSettingsRepository : ISettingsRepository
             bool.TryParse(gamEn, out var gamification))
             settings.GamificationEnabled = gamification;
 
+        if (map.TryGetValue(nameof(UserSettings.KeepActiveDuringMedia), out var mediaEn) &&
+            bool.TryParse(mediaEn, out var keepMedia))
+            settings.KeepActiveDuringMedia = keepMedia;
+
+        if (map.TryGetValue(nameof(UserSettings.HasCompletedOnboarding), out var obStr) &&
+            bool.TryParse(obStr, out var onboarding))
+        {
+            settings.HasCompletedOnboarding = onboarding;
+        }
+        else if (map.Count > 0)
+        {
+            // Upgrade path for installations that already saved settings before onboarding existed.
+            settings.HasCompletedOnboarding = true;
+        }
+        else
+        {
+            await using var appCheck = conn.CreateCommand();
+            appCheck.CommandText = "SELECT EXISTS(SELECT 1 FROM Applications);";
+            var hasApps = Convert.ToInt32(await appCheck.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) == 1;
+            settings.HasCompletedOnboarding = hasApps;
+        }
+
         return settings;
     }
 
@@ -140,7 +162,9 @@ public sealed class SqliteSettingsRepository : ISettingsRepository
             [nameof(UserSettings.WakeUpHour)] = settings.WakeUpHour.ToString(CultureInfo.InvariantCulture),
             [nameof(UserSettings.WakeUpMinute)] = settings.WakeUpMinute.ToString(CultureInfo.InvariantCulture),
             [nameof(UserSettings.BedtimeRemindersEnabled)] = settings.BedtimeRemindersEnabled.ToString(),
-            [nameof(UserSettings.GamificationEnabled)] = settings.GamificationEnabled.ToString()
+            [nameof(UserSettings.GamificationEnabled)] = settings.GamificationEnabled.ToString(),
+            [nameof(UserSettings.KeepActiveDuringMedia)] = settings.KeepActiveDuringMedia.ToString(),
+            [nameof(UserSettings.HasCompletedOnboarding)] = settings.HasCompletedOnboarding.ToString()
         };
 
         var nowIso = DateTimeOffset.UtcNow.ToString("O");

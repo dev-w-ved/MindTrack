@@ -40,9 +40,11 @@ public sealed class GamificationService
         var breakHistory = await _wellbeingData.GetBreakHistoryRangeAsync(monthStart, today, ct).ConfigureAwait(false);
         var completedBreaks = breakHistory.Count(b => b.ActionTaken == BreakActionTaken.Completed);
 
-        var usageRows = await _usageRepository.GetUsageRangeAsync(today.AddDays(-29), today, ct).ConfigureAwait(false);
+        var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var usageRows = await _usageRepository.GetUsageRangeAsync(today.AddDays(-30), today.AddDays(-1), ct).ConfigureAwait(false);
         var dailyGoalSec = Math.Max(60, settings.DailyGoalMinutes * 60L);
         var daysWithinGoal = usageRows
+            .Where(r => string.CompareOrdinal(r.LocalDate, todayStr) < 0)
             .GroupBy(r => r.LocalDate)
             .Select(g => g.Sum(x => x.TotalActiveSeconds))
             .Count(totalSec => totalSec >= 300 && totalSec <= dailyGoalSec);

@@ -98,7 +98,10 @@ public sealed class FocusLimitsBreaksTests : IDisposable
             IsEnabled = true
         });
 
-        await using var monitor = new WellbeingMonitorService(tracker, _websiteRepo, _wellbeingRepo, _wellbeingRepo, _settingsRepo, notify);
+        var fixedDaytime = new DateTimeOffset(2026, 12, 21, 14, 0, 0, DateTimeOffset.Now.Offset).ToUniversalTime();
+        await using var monitor = new WellbeingMonitorService(
+            tracker, _websiteRepo, _wellbeingRepo, _wellbeingRepo, _settingsRepo, notify,
+            utcNowProvider: () => fixedDaytime);
         await monitor.ReloadRulesAsync();
 
         // 46 minutes = 76.6% -> Warn75

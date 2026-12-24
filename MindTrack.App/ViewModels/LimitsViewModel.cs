@@ -11,20 +11,26 @@ namespace MindTrack.App.ViewModels;
 public sealed class LimitRowViewModel : ObservableObject
 {
     private readonly Func<UsageLimitRule, Task> _onToggled;
+    private readonly Func<UsageLimitRule, int, Task> _onEdited;
     private readonly Func<long, Task> _onExtraTime;
     private readonly Func<long, Task> _onDelete;
     private bool _isEnabled;
+    private bool _isEditing;
+    private int _editMinutes;
 
     public LimitRowViewModel(
         UsageLimitStatus status,
         ImageSource? icon,
         Func<UsageLimitRule, Task> onToggled,
+        Func<UsageLimitRule, int, Task> onEdited,
         Func<long, Task> onExtraTime,
         Func<long, Task> onDelete)
     {
         Rule = status.Rule;
         _isEnabled = status.Rule.IsEnabled;
+        _editMinutes = status.Rule.DailyLimitMinutes;
         _onToggled = onToggled;
+        _onEdited = onEdited;
         _onExtraTime = onExtraTime;
         _onDelete = onDelete;
         Icon = icon;
@@ -44,6 +50,17 @@ public sealed class LimitRowViewModel : ObservableObject
         };
         ProgressBrush = Application.Current?.TryFindResource(brushKey) as Brush ?? Brushes.MediumAquamarine;
 
+        BeginEditCommand = new RelayCommand(() =>
+        {
+            EditMinutes = Rule.DailyLimitMinutes;
+            IsEditing = true;
+        });
+        CancelEditCommand = new RelayCommand(() => IsEditing = false);
+        SaveEditCommand = new AsyncRelayCommand(async () =>
+        {
+            IsEditing = false;
+            await _onEdited(Rule, EditMinutes);
+        });
         GrantExtraTimeCommand = new AsyncRelayCommand(() => _onExtraTime(Rule.Id));
         DeleteCommand = new AsyncRelayCommand(() => _onDelete(Rule.Id));
     }
@@ -64,8 +81,14 @@ public sealed class LimitRowViewModel : ObservableObject
     public LimitWarningState WarningState { get; }
     public Brush ProgressBrush { get; }
 
+    public RelayCommand BeginEditCommand { get; }
+    public RelayCommand CancelEditCommand { get; }
+    public AsyncRelayCommand SaveEditCommand { get; }
     public AsyncRelayCommand GrantExtraTimeCommand { get; }
     public AsyncRelayCommand DeleteCommand { get; }
+
+    public bool IsEditing { get => _isEditing; private set => SetProperty(ref _isEditing, value); }
+    public int EditMinutes { get => _editMinutes; set => SetProperty(ref _editMinutes, Math.Clamp(value, 5, 1440)); }
 
     public bool IsEnabled
     {
@@ -81,18 +104,23 @@ public sealed class LimitRowViewModel : ObservableObject
     }
 }
 
-public sealed class LimitsViewModel : ObservableObject
+public sealed class LimitsViewModel : ObservableObject, IDisposable
 {
     private readonly ILimitsRepository _limitsRepository;
     private readonly IUsageRepository _usageRepository;
     private readonly IWellbeingMonitor _wellbeingMonitor;
     private readonly AppIconService _iconService;
+    private readonly EventHandler<UsageLimitStatus> _limitAlertHandler;
 
     private AppRecord? _selectedAppOption;
     private string _websiteDomainInput = string.Empty;
     private int _limitMinutesInput = 60;
     private bool _isWebsiteMode;
     private bool _hasLimits;
+    private bool _isLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
     private string _statusMessage = string.Empty;
 
     public LimitsViewModel(
@@ -108,6 +136,10 @@ public sealed class LimitsViewModel : ObservableObject
 
         AddLimitCommand = new AsyncRelayCommand(AddLimitAsync);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+
+        _limitAlertHandler = (_, _) =>
+            Application.Current?.Dispatcher.BeginInvoke(() => _ = RefreshAsync());
+        _wellbeingMonitor.LimitAlertTriggered += _limitAlertHandler;
     }
 
     public ObservableCollection<AppRecord> AvailableApps { get; } = [];
@@ -130,38 +162,62 @@ public sealed class LimitsViewModel : ObservableObject
     }
     public bool IsAppMode => !IsWebsiteMode;
     public bool HasLimits { get => _hasLimits; private set => SetProperty(ref _hasLimits, value); }
+    public bool IsLoading { get => _isLoading; private set => SetProperty(ref _isLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
     public string StatusMessage { get => _statusMessage; private set => SetProperty(ref _statusMessage, value); }
 
     public async Task RefreshAsync()
     {
-        var apps = await _usageRepository.GetAllApplicationsAsync();
-        var prevAppId = SelectedAppOption?.Id;
-        AvailableApps.Clear();
-        foreach (var app in apps.OrderBy(a => a.DisplayName))
+        if (!_hasLoadedOnce)
+            IsLoading = true;
+
+        try
         {
-            AvailableApps.Add(app);
+            HasError = false;
+            ErrorMessage = string.Empty;
+
+            var apps = await _usageRepository.GetAllApplicationsAsync();
+            var prevAppId = SelectedAppOption?.Id;
+            AvailableApps.Clear();
+            foreach (var app in apps.OrderBy(a => a.DisplayName))
+            {
+                AvailableApps.Add(app);
+            }
+            SelectedAppOption = AvailableApps.FirstOrDefault(a => a.Id == prevAppId) ?? AvailableApps.FirstOrDefault();
+
+            var appPathMap = apps.ToDictionary(a => a.ExecutableName, a => a.ExecutablePath, StringComparer.OrdinalIgnoreCase);
+            var statuses = await _wellbeingMonitor.GetCurrentLimitStatusesAsync();
+
+            Limits.Clear();
+            foreach (var status in statuses)
+            {
+                string? path = null;
+                if (status.Rule.TargetType == LimitTargetType.Application)
+                    appPathMap.TryGetValue(status.Rule.TargetKey, out path);
+
+                Limits.Add(new LimitRowViewModel(
+                    status,
+                    _iconService.GetIcon(path),
+                    ToggleLimitAsync,
+                    EditLimitAsync,
+                    GrantExtraTimeAsync,
+                    DeleteLimitAsync));
+            }
+
+            HasLimits = Limits.Count > 0;
+            _hasLoadedOnce = true;
         }
-        SelectedAppOption = AvailableApps.FirstOrDefault(a => a.Id == prevAppId) ?? AvailableApps.FirstOrDefault();
-
-        var appPathMap = apps.ToDictionary(a => a.ExecutableName, a => a.ExecutablePath, StringComparer.OrdinalIgnoreCase);
-        var statuses = await _wellbeingMonitor.GetCurrentLimitStatusesAsync();
-
-        Limits.Clear();
-        foreach (var status in statuses)
+        catch (Exception ex)
         {
-            string? path = null;
-            if (status.Rule.TargetType == LimitTargetType.Application)
-                appPathMap.TryGetValue(status.Rule.TargetKey, out path);
-
-            Limits.Add(new LimitRowViewModel(
-                status,
-                _iconService.GetIcon(path),
-                ToggleLimitAsync,
-                GrantExtraTimeAsync,
-                DeleteLimitAsync));
+            MindTrackLogger.Warning("Limits", "Refresh", "Failed loading usage limits.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load usage limits. Please try again.";
         }
-
-        HasLimits = Limits.Count > 0;
+        finally
+        {
+            IsLoading = false;
+        }
     }
 
     private async Task AddLimitAsync()
@@ -169,14 +225,11 @@ public sealed class LimitsViewModel : ObservableObject
         UsageLimitRule rule;
         if (IsWebsiteMode)
         {
-            var domain = WebsiteDomainInput.Trim().ToLowerInvariant()
-                .Replace("https://", string.Empty)
-                .Replace("http://", string.Empty)
-                .Split('/')[0];
+            var domain = WebsiteCategorizer.NormalizeDomain(WebsiteDomainInput);
 
             if (string.IsNullOrWhiteSpace(domain))
             {
-                StatusMessage = "Enter a website domain (e.g. youtube.com).";
+                StatusMessage = "Enter a valid website domain (e.g. youtube.com).";
                 return;
             }
 
@@ -220,6 +273,15 @@ public sealed class LimitsViewModel : ObservableObject
         await _wellbeingMonitor.ReloadRulesAsync();
     }
 
+    private async Task EditLimitAsync(UsageLimitRule rule, int newMinutes)
+    {
+        rule.DailyLimitMinutes = Math.Clamp(newMinutes, 5, 1440);
+        await _limitsRepository.UpsertLimitAsync(rule);
+        await _wellbeingMonitor.ReloadRulesAsync();
+        StatusMessage = $"Updated daily limit for {rule.DisplayName} to {rule.DailyLimitMinutes}m.";
+        await RefreshAsync();
+    }
+
     private async Task GrantExtraTimeAsync(long limitId)
     {
         await _wellbeingMonitor.GrantExtraTimeAsync(limitId, 15);
@@ -232,5 +294,10 @@ public sealed class LimitsViewModel : ObservableObject
         await _limitsRepository.DeleteLimitAsync(limitId);
         await _wellbeingMonitor.ReloadRulesAsync();
         await RefreshAsync();
+    }
+
+    public void Dispose()
+    {
+        _wellbeingMonitor.LimitAlertTriggered -= _limitAlertHandler;
     }
 }

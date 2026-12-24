@@ -5,55 +5,131 @@
     <UserControl.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
+
+        <Style x:Key="BreakBarStyle" TargetType="ProgressBar">
+            <Setter Property="Height" Value="6"/>
+            <Setter Property="Minimum" Value="0"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="Background" Value="{DynamicResource TrackTrackBgBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryAccentBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Grid>
+                            <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3"/>
+                            <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="28,20,28,28">
-            <Grid Margin="0,0,0,18">
-                <StackPanel>
-                    <TextBlock Text="Break Reminders"
-                               FontFamily="{StaticResource DisplayFontFamily}"
-                               FontSize="24"
-                               FontWeight="SemiBold"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,16,24,24">
+            <!-- Header -->
+            <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <TextBlock Text="Break Reminders" Style="{StaticResource PageTitleStyle}"/>
                     <TextBlock Text="Gentle active-time reminders for eye care, movement, hydration, and long sessions."
-                               FontSize="13"
+                               FontSize="{StaticResource FontSizeCaption}"
                                Foreground="{DynamicResource SecondaryTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
                                Margin="0,4,0,0"/>
                 </StackPanel>
 
-                <Button Style="{StaticResource SecondaryButtonStyle}" Content="Refresh"
-                        HorizontalAlignment="Right" VerticalAlignment="Center"
-                        Command="{Binding RefreshCommand}"/>
+                <Button Grid.Column="1"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Content="Refresh"
+                        VerticalAlignment="Center"
+                        Command="{Binding RefreshCommand}"
+                        AutomationProperties.Name="Refresh Break Reminders"/>
             </Grid>
 
-            <!-- Active Reminder Rules -->
+            <!-- Loading State -->
+            <ProgressBar Style="{StaticResource LoadingBarStyle}"
+                         Margin="0,0,0,12"
+                         AutomationProperties.Name="Loading Break Reminders"
+                         Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
+
+            <!-- Error State -->
+            <Border Style="{StaticResource ErrorBannerStyle}"
+                    Margin="0,0,0,16"
+                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding ErrorMessage}"
+                               FontSize="{StaticResource FontSizeBody}"
+                               Foreground="{DynamicResource DangerTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
+                               VerticalAlignment="Center"
+                               Margin="0,0,12,0"/>
+                    <Button Grid.Column="1"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Content="Retry"
+                            Command="{Binding RefreshCommand}"
+                            AutomationProperties.Name="Retry Loading Break Reminders"/>
+                </Grid>
+            </Border>
+
+            <!-- Active Reminder Rules (Simple Rows: Toggle, Progress, Edit Interval) -->
             <Border Style="{StaticResource SurfaceCardStyle}" Padding="0" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="REMINDER SCHEDULE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="20,14,20,10"/>
+                    <TextBlock Text="REMINDER SCHEDULE" Style="{StaticResource SectionHeadingStyle}" Margin="16,16,16,8"/>
 
-                    <ItemsControl ItemsSource="{Binding Rules}">
-                        <ItemsControl.ItemTemplate>
+                    <ListView ItemsSource="{Binding Rules}"
+                              Background="Transparent"
+                              BorderThickness="0"
+                              Padding="8,0,8,8"
+                              ItemContainerStyle="{StaticResource ModernListViewItemStyle}"
+                              VirtualizingStackPanel.IsVirtualizing="True"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                              AutomationProperties.Name="Break Reminder Schedule">
+                        <ListView.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="20,14">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.6*"/>
-                                            <ColumnDefinition Width="140"/>
-                                            <ColumnDefinition Width="110"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.5*"/>
+                                        <ColumnDefinition Width="1.1*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
 
-                                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                            <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"/>
-                                            <TextBlock Text="{Binding Message}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,2,0,0"/>
-                                        </StackPanel>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <TextBlock Text="{Binding Title}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding Message}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,4,0,0"/>
+                                    </StackPanel>
 
-                                        <ComboBox Grid.Column="1"
+                                    <!-- Progress + Next Due -->
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <TextBlock Text="{Binding NextDueText}"
+                                                   FontSize="{StaticResource FontSizeCaption}"
+                                                   Foreground="{DynamicResource SecondaryAccentTextBrush}"
+                                                   FontWeight="SemiBold"
+                                                   Margin="0,0,0,4"/>
+                                        <ProgressBar Style="{StaticResource BreakBarStyle}"
+                                                     Value="{Binding ProgressValue, Mode=OneWay}"
+                                                     AutomationProperties.Name="{Binding Title, StringFormat='Timer progress for {0}'}"/>
+                                    </StackPanel>
+
+                                    <!-- Edit Interval, Remind Now, Toggle, Delete -->
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ComboBox Width="120"
                                                   Style="{StaticResource ModernComboBoxStyle}"
                                                   ItemsSource="{Binding IntervalChoices}"
                                                   SelectedItem="{Binding IntervalMinutes, Mode=TwoWay}"
-                                                  VerticalAlignment="Center"
-                                                  Margin="0,0,12,0">
+                                                  AutomationProperties.Name="{Binding Title, StringFormat='Interval for {0}'}"
+                                                  Margin="0,0,8,0">
                                             <ComboBox.ItemTemplate>
                                                 <DataTemplate>
                                                     <TextBlock Text="{Binding StringFormat='Every {0}m'}"/>
@@ -61,82 +137,110 @@
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
 
-                                        <TextBlock Grid.Column="2" Text="{Binding NextDueText}" FontSize="12" Foreground="{DynamicResource SecondaryAccentBrush}" VerticalAlignment="Center"/>
+                                        <Button Style="{StaticResource SecondaryButtonStyle}"
+                                                Content="Remind Now"
+                                                Command="{Binding TriggerNowCommand}"
+                                                AutomationProperties.Name="{Binding Title, StringFormat='Trigger {0} now'}"
+                                                Margin="0,0,8,0"/>
 
-                                        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="Remind Now"
-                                                    Command="{Binding TriggerNowCommand}" Padding="10,5" Margin="0,0,10,0"/>
-                                            <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding IsEnabled, Mode=TwoWay}" Margin="0,0,8,0"/>
-                                            <Button Style="{StaticResource SecondaryButtonStyle}" Content="✕"
-                                                    Command="{Binding DeleteCommand}"
-                                                    Foreground="{DynamicResource DangerBrush}"
-                                                    Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"
-                                                    Padding="8,5"/>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
+                                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}"
+                                                  IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{Binding Title, StringFormat='Enable {0}'}"
+                                                  Margin="0,0,8,0"/>
+
+                                        <Button Style="{StaticResource IconButtonStyle}"
+                                                Content="✕"
+                                                Command="{Binding DeleteCommand}"
+                                                Foreground="{DynamicResource DangerTextBrush}"
+                                                ToolTip="Delete custom reminder"
+                                                AutomationProperties.Name="{Binding Title, StringFormat='Delete {0}'}"
+                                                Visibility="{Binding IsCustom, Converter={StaticResource BoolToVis}}"/>
+                                    </StackPanel>
+                                </Grid>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </StackPanel>
             </Border>
 
             <!-- Add Custom Reminder -->
             <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="ADD CUSTOM REMINDER" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,12"/>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="1.1*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="1.6*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="100"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-
-                        <TextBox Grid.Column="0" Style="{StaticResource ModernTextBoxStyle}" Text="{Binding CustomTitle, UpdateSourceTrigger=PropertyChanged}" Tag="Title (e.g. Posture Check)"/>
-                        <TextBox Grid.Column="2" Style="{StaticResource ModernTextBoxStyle}" Text="{Binding CustomMessage, UpdateSourceTrigger=PropertyChanged}" Tag="Message"/>
-                        <Grid Grid.Column="4">
-                            <TextBox Style="{StaticResource ModernTextBoxStyle}" Text="{Binding CustomIntervalMinutes, UpdateSourceTrigger=PropertyChanged}"/>
-                            <TextBlock Text="min" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" IsHitTestVisible="False"/>
+                    <TextBlock Text="ADD CUSTOM REMINDER" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
+                    <WrapPanel>
+                        <TextBox Width="220"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Text="{Binding CustomTitle, UpdateSourceTrigger=PropertyChanged}"
+                                 Tag="Title (e.g. Posture Check)"
+                                 AutomationProperties.Name="Custom Break Reminder Title"
+                                 Margin="0,0,12,8"/>
+                        <TextBox Width="300"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Text="{Binding CustomMessage, UpdateSourceTrigger=PropertyChanged}"
+                                 Tag="Message"
+                                 AutomationProperties.Name="Custom Break Reminder Message"
+                                 Margin="0,0,12,8"/>
+                        <Grid Width="110" Margin="0,0,12,8">
+                            <TextBox Style="{StaticResource ModernTextBoxStyle}"
+                                     Text="{Binding CustomIntervalMinutes, UpdateSourceTrigger=PropertyChanged}"
+                                     AutomationProperties.Name="Custom Break Interval Minutes"/>
+                            <TextBlock Text="min"
+                                       FontSize="{StaticResource FontSizeCaption}"
+                                       Foreground="{DynamicResource MutedTextBrush}"
+                                       HorizontalAlignment="Right"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,12,0"
+                                       IsHitTestVisible="False"/>
                         </Grid>
-                        <Button Grid.Column="6" Style="{StaticResource PrimaryButtonStyle}" Command="{Binding AddCustomRuleCommand}">
-                            <TextBlock Text="Add" Foreground="#FFFFFF" FontWeight="SemiBold"/>
-                        </Button>
-                    </Grid>
+                        <Button Style="{StaticResource PrimaryButtonStyle}"
+                                Content="Add"
+                                Command="{Binding AddCustomRuleCommand}"
+                                AutomationProperties.Name="Add Custom Break Reminder"
+                                Margin="0,0,0,8"/>
+                    </WrapPanel>
                 </StackPanel>
             </Border>
 
-            <!-- Break History -->
+            <!-- Break History (Virtualized) -->
             <Border Style="{StaticResource SurfaceCardStyle}" Padding="0">
                 <StackPanel>
-                    <TextBlock Text="BREAK HISTORY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="20,14,20,10"/>
+                    <TextBlock Text="BREAK HISTORY" Style="{StaticResource SectionHeadingStyle}" Margin="16,16,16,8"/>
 
                     <TextBlock Text="No completed, snoozed, or dismissed breaks logged yet."
-                               HorizontalAlignment="Center" Margin="0,16,0,22" FontSize="12.5"
+                               HorizontalAlignment="Center"
+                               Margin="16,16,16,24"
+                               FontSize="{StaticResource FontSizeBody}"
                                Foreground="{DynamicResource MutedTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
                                Visibility="{Binding HasHistory, Converter={StaticResource InvBoolToVis}}"/>
 
-                    <ItemsControl ItemsSource="{Binding History}" Visibility="{Binding HasHistory, Converter={StaticResource BoolToVis}}">
-                        <ItemsControl.ItemTemplate>
+                    <ListView ItemsSource="{Binding History}"
+                              MaxHeight="300"
+                              Background="Transparent"
+                              BorderThickness="0"
+                              Padding="8,0,8,8"
+                              ItemContainerStyle="{StaticResource ModernListViewItemStyle}"
+                              VirtualizingStackPanel.IsVirtualizing="True"
+                              VirtualizingStackPanel.VirtualizationMode="Recycling"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                              AutomationProperties.Name="Break History"
+                              Visibility="{Binding HasHistory, Converter={StaticResource BoolToVis}}">
+                        <ListView.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="20,10">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.6*"/>
-                                            <ColumnDefinition Width="1*"/>
-                                            <ColumnDefinition Width="1*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="13" FontWeight="Medium"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding TimeText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                        <TextBlock Grid.Column="2" Text="{Binding ActionText}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentBrush}"/>
-                                    </Grid>
-                                </Border>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.6*"/>
+                                        <ColumnDefinition Width="1*"/>
+                                        <ColumnDefinition Width="1*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding TimeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding ActionText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentTextBrush}"/>
+                                </Grid>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </StackPanel>
             </Border>
         </StackPanel>

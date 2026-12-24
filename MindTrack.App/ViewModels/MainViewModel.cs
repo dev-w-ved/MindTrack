@@ -1,24 +1,28 @@
 using System.Collections.ObjectModel;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Threading;
 using MindTrack.App.Services;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
 using MindTrack.Core.Services;
+using MindTrack.Data.Database;
 
 namespace MindTrack.App.ViewModels;
 
 public sealed class MainViewModel : ObservableObject, IDisposable
 {
     private readonly IUsageTracker _tracker;
-    private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
     private readonly IWellbeingMonitor _wellbeingMonitor;
     private readonly ThemeService _themeService;
     private readonly TrayIconService _trayIconService;
+    private readonly DatabaseOptions _databaseOptions;
     private readonly DispatcherTimer _uiRefreshTimer;
     private readonly EventHandler<TrackingState> _trackingStateHandler;
     private readonly EventHandler _usageFlushedHandler;
     private readonly EventHandler<ActiveBreakPrompt> _breakDueHandler;
+    private readonly EventHandler<UserSettings> _settingsChangedHandler;
 
     private NavPage _activePage = NavPage.Overview;
     private object? _currentViewModel;
@@ -37,17 +41,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private int _breakSecondsRemaining;
     private string _breakCountdownText = "05:00";
     private DispatcherTimer? _breakTimer;
-    private bool _wasPausedBeforeBreak;
 
     private ActiveBreakPrompt? _activeBreakPrompt;
     private bool _isBreakToastOpen;
 
+    private bool _isOnboardingOpen;
+    private bool _onboardingEnableAppTracking = true;
+    private bool _onboardingEnableWebsiteTracking;
+    private int _onboardingDailyGoalMinutes = 360;
+
     public MainViewModel(
         IUsageTracker tracker,
-        ISettingsRepository settingsRepository,
+        ISettingsService settingsService,
         IWellbeingMonitor wellbeingMonitor,
         ThemeService themeService,
         TrayIconService trayIconService,
+        DatabaseOptions databaseOptions,
         OverviewViewModel overviewVm,
         ScreenTimeViewModel screenTimeVm,
         ApplicationsViewModel applicationsVm,
@@ -60,10 +69,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AppIconService iconService)
     {
         _tracker = tracker;
-        _settingsRepository = settingsRepository;
+        _settingsService = settingsService;
         _wellbeingMonitor = wellbeingMonitor;
         _themeService = themeService;
         _trayIconService = trayIconService;
+        _databaseOptions = databaseOptions;
 
         Overview = overviewVm;
         ScreenTime = screenTimeVm;
@@ -110,6 +120,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         CompleteToastBreakCommand = new AsyncRelayCommand(CompleteToastBreakAsync);
         SnoozeToastBreakCommand = new AsyncRelayCommand(SnoozeToastBreakAsync);
         DismissToastBreakCommand = new AsyncRelayCommand(DismissToastBreakAsync);
+        AcceptOnboardingCommand = new AsyncRelayCommand(AcceptOnboardingAsync);
+        DeclineOnboardingCommand = new AsyncRelayCommand(DeclineOnboardingAsync);
 
         _uiRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -127,10 +139,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 ActiveBreakPrompt = prompt;
                 IsBreakToastOpen = true;
             });
+        _settingsChangedHandler = (_, updated) =>
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                _minimizeToTray = updated.MinimizeToTray;
+                _themeService.ApplyTheme(updated.ThemeMode);
+                IsDarkTheme = updated.ThemeMode == AppThemeMode.Dark;
+                GoalEditorMinutes = updated.DailyGoalMinutes;
+            });
 
         _tracker.TrackingStateChanged += _trackingStateHandler;
         _tracker.UsageDataFlushed += _usageFlushedHandler;
         _wellbeingMonitor.BreakDue += _breakDueHandler;
+        _settingsService.SettingsChanged += _settingsChangedHandler;
 
         NavigateTo(NavPage.Overview);
     }
@@ -157,6 +178,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand CompleteToastBreakCommand { get; }
     public AsyncRelayCommand SnoozeToastBreakCommand { get; }
     public AsyncRelayCommand DismissToastBreakCommand { get; }
+    public AsyncRelayCommand AcceptOnboardingCommand { get; }
+    public AsyncRelayCommand DeclineOnboardingCommand { get; }
+
+    public Func<Task>? OnOnboardingAcceptedAsync { get; set; }
+    public Func<Task>? OnOnboardingDeclinedAsync { get; set; }
+
+    public bool IsOnboardingOpen { get => _isOnboardingOpen; private set => SetProperty(ref _isOnboardingOpen, value); }
+    public bool OnboardingEnableAppTracking { get => _onboardingEnableAppTracking; set => SetProperty(ref _onboardingEnableAppTracking, value); }
+    public bool OnboardingEnableWebsiteTracking { get => _onboardingEnableWebsiteTracking; set => SetProperty(ref _onboardingEnableWebsiteTracking, value); }
+    public int OnboardingDailyGoalMinutes
+    {
+        get => _onboardingDailyGoalMinutes;
+        set
+        {
+            var clamped = Math.Clamp(value, 60, 720);
+            if (SetProperty(ref _onboardingDailyGoalMinutes, clamped))
+                OnPropertyChanged(nameof(OnboardingDailyGoalFormatted));
+        }
+    }
+    public string OnboardingDailyGoalFormatted => DurationFormatter.FormatCompact(OnboardingDailyGoalMinutes * 60L);
+    public string OnboardingDatabasePath => _databaseOptions.DatabasePath;
 
     public ActiveBreakPrompt? ActiveBreakPrompt
     {
@@ -175,7 +217,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public string BreakToastTitle => ActiveBreakPrompt?.Rule.Title ?? string.Empty;
     public string BreakToastMessage => ActiveBreakPrompt?.Rule.Message ?? string.Empty;
 
-    public string AppVersion => "v0.1.0";
+    public string AppVersion { get; } = ResolveAppVersionLabel();
+
+    private static string ResolveAppVersionLabel()
+    {
+        var raw = typeof(MainViewModel).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(MainViewModel).Assembly.GetName().Version?.ToString(3)
+            ?? "0.1.0";
+        var clean = raw.Split('+')[0];
+        return clean.StartsWith('v') ? clean : $"v{clean}";
+    }
 
     public object? CurrentViewModel
     {
@@ -252,24 +304,55 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public async Task InitializeAsync()
     {
-        var settings = await _settingsRepository.GetSettingsAsync();
+        var settings = await _settingsService.GetCurrentAsync();
         _themeService.ApplyTheme(settings.ThemeMode);
         IsDarkTheme = settings.ThemeMode == AppThemeMode.Dark;
         _minimizeToTray = settings.MinimizeToTray;
         GoalEditorMinutes = settings.DailyGoalMinutes;
 
-        Settings.PropertyChanged += (_, args) =>
+        OnboardingEnableAppTracking = true;
+        OnboardingEnableWebsiteTracking = false;
+        OnboardingDailyGoalMinutes = settings.DailyGoalMinutes;
+        IsOnboardingOpen = !settings.HasCompletedOnboarding;
+
+        if (_tracker.IsOnBreak && _tracker.BreakEndsAtUtc is DateTimeOffset endUtc && endUtc > DateTimeOffset.UtcNow)
         {
-            if (args.PropertyName == nameof(SettingsViewModel.MinimizeToTray))
-                _minimizeToTray = Settings.MinimizeToTray;
-            else if (args.PropertyName == nameof(SettingsViewModel.IsDarkTheme))
-                IsDarkTheme = Settings.IsDarkTheme;
-        };
+            StartBreakCountdownOverlay((int)Math.Ceiling((endUtc - DateTimeOffset.UtcNow).TotalSeconds));
+        }
 
         UpdateTrackingStatus(_tracker.CurrentState);
         await RefreshVisibleViewAsync();
         await UpdateTrayStatusAsync();
         _uiRefreshTimer.Start();
+    }
+
+    private async Task AcceptOnboardingAsync()
+    {
+        await _settingsService.UpdateAsync(s =>
+        {
+            s.HasCompletedOnboarding = true;
+            s.TrackingEnabled = OnboardingEnableAppTracking;
+            s.WebsiteTrackingEnabled = OnboardingEnableWebsiteTracking;
+            s.DailyGoalMinutes = OnboardingDailyGoalMinutes;
+        });
+
+        IsOnboardingOpen = false;
+        if (OnOnboardingAcceptedAsync is not null)
+        {
+            await OnOnboardingAcceptedAsync();
+        }
+
+        UpdateTrackingStatus(_tracker.CurrentState);
+        await RefreshVisibleViewAsync();
+        await UpdateTrayStatusAsync();
+    }
+
+    private async Task DeclineOnboardingAsync()
+    {
+        if (OnOnboardingDeclinedAsync is not null)
+        {
+            await OnOnboardingDeclinedAsync();
+        }
     }
 
     public void SetWindowActive(bool isVisible)
@@ -357,30 +440,28 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task LoadGoalAndOpenAsync()
     {
-        var s = await _settingsRepository.GetSettingsAsync();
+        var s = await _settingsService.GetCurrentAsync();
         GoalEditorMinutes = s.DailyGoalMinutes;
         IsGoalModalOpen = true;
     }
 
     private async Task SaveGoalAsync()
     {
-        var s = await _settingsRepository.GetSettingsAsync();
-        s.DailyGoalMinutes = GoalEditorMinutes;
-        await _settingsRepository.SaveSettingsAsync(s);
-        _tracker.ReloadSettings(s);
+        await _settingsService.UpdateAsync(s => s.DailyGoalMinutes = GoalEditorMinutes);
         IsGoalModalOpen = false;
         await Overview.RefreshAsync();
     }
 
     private void StartBreak(int minutes)
     {
-        _wasPausedBeforeBreak = _tracker.IsPaused;
-        if (!_wasPausedBeforeBreak)
-        {
-            _ = _tracker.PauseAsync();
-        }
+        var safeMinutes = Math.Clamp(minutes, 1, 120);
+        _ = _tracker.StartBreakAsync(TimeSpan.FromMinutes(safeMinutes));
+        StartBreakCountdownOverlay(safeMinutes * 60);
+    }
 
-        _breakSecondsRemaining = Math.Max(60, minutes * 60);
+    private void StartBreakCountdownOverlay(int seconds)
+    {
+        _breakSecondsRemaining = Math.Max(1, seconds);
         UpdateBreakCountdownText();
         IsBreakModalOpen = true;
 
@@ -388,7 +469,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _breakTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _breakTimer.Tick += async (_, _) =>
         {
-            _breakSecondsRemaining--;
+            if (_tracker.BreakEndsAtUtc is DateTimeOffset endUtc)
+            {
+                _breakSecondsRemaining = Math.Max(0, (int)Math.Ceiling((endUtc - DateTimeOffset.UtcNow).TotalSeconds));
+            }
+            else if (_tracker.IsOnBreak)
+            {
+                _breakSecondsRemaining--;
+            }
+            else
+            {
+                _breakSecondsRemaining = 0;
+            }
+
             if (_breakSecondsRemaining <= 0)
             {
                 await EndBreakAsync();
@@ -407,10 +500,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _breakTimer = null;
         IsBreakModalOpen = false;
 
-        if (!_wasPausedBeforeBreak)
-        {
-            await _tracker.ResumeAsync();
-        }
+        await _tracker.EndBreakAsync();
         await RefreshVisibleViewAsync();
     }
 
@@ -424,33 +514,38 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task ToggleThemeAsync()
     {
-        var s = await _settingsRepository.GetSettingsAsync();
-        s.ThemeMode = s.ThemeMode == AppThemeMode.Dark ? AppThemeMode.Light : AppThemeMode.Dark;
-        await _settingsRepository.SaveSettingsAsync(s);
-        _themeService.ApplyTheme(s.ThemeMode);
-        IsDarkTheme = s.ThemeMode == AppThemeMode.Dark;
-        if (_activePage == NavPage.Settings)
-        {
-            await Settings.LoadAsync();
-        }
+        var updated = await _settingsService.UpdateAsync(s =>
+            s.ThemeMode = s.ThemeMode == AppThemeMode.Dark ? AppThemeMode.Light : AppThemeMode.Dark);
+        _themeService.ApplyTheme(updated.ThemeMode);
+        IsDarkTheme = updated.ThemeMode == AppThemeMode.Dark;
     }
 
     private async Task RefreshVisibleViewAsync()
     {
+        if (IsBreakModalOpen && !_tracker.IsOnBreak)
+        {
+            _breakTimer?.Stop();
+            _breakTimer = null;
+            IsBreakModalOpen = false;
+        }
+
+        var isTrackingActive = _tracker.CurrentState == TrackingState.Active;
         switch (_activePage)
         {
             case NavPage.Overview:
                 await Overview.RefreshAsync();
                 break;
             case NavPage.ScreenTime:
-                if (!ScreenTime.IsCustomRange && ScreenTime.ToDateTime.Date == DateTime.Today)
-                    await ScreenTime.RefreshAsync();
+                if (isTrackingActive && !ScreenTime.IsCustomRange && ScreenTime.ToDateTime.Date == DateTime.Today)
+                    await ScreenTime.RefreshWithoutFlushAsync();
                 break;
             case NavPage.Breaks:
-                await Breaks.RefreshAsync();
+                if (isTrackingActive)
+                    await Breaks.RefreshAsync();
                 break;
             case NavPage.Websites:
-                await Websites.RefreshAsync();
+                if (isTrackingActive)
+                    await Websites.RefreshAsync();
                 break;
             case NavPage.Insights:
                 break;
@@ -467,7 +562,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             TrackingState.Active => "Tracking Active",
             TrackingState.Idle => "User Idle",
-            TrackingState.Paused => "Tracking Paused",
+            TrackingState.Paused => _tracker.IsOnBreak ? "Mindful Break" : "Tracking Paused",
             TrackingState.Locked => "Session Locked",
             TrackingState.Suspended => "Suspended",
             TrackingState.Recovering => "Recovering Tracking",
@@ -478,13 +573,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task UpdateTrayStatusAsync()
     {
-        var snapshot = await _tracker.GetDashboardSnapshotAsync(DateOnly.FromDateTime(DateTime.Now));
-        var activeStr = DurationFormatter.FormatCompact(snapshot.TotalActiveSeconds);
+        var activeSeconds = await _tracker.GetTodayTotalActiveSecondsAsync(DateOnly.FromDateTime(DateTime.Now));
+        var activeStr = DurationFormatter.FormatCompact(activeSeconds);
         var stateTag = _tracker.CurrentState switch
         {
             TrackingState.Active => "Active",
             TrackingState.Idle => "Idle",
-            TrackingState.Paused => "Paused",
+            TrackingState.Paused => _tracker.IsOnBreak ? "Break" : "Paused",
             TrackingState.Locked => "Locked",
             TrackingState.Recovering => "Recovering",
             TrackingState.Error => "Error",
@@ -536,11 +631,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _tracker.TrackingStateChanged -= _trackingStateHandler;
         _tracker.UsageDataFlushed -= _usageFlushedHandler;
         _wellbeingMonitor.BreakDue -= _breakDueHandler;
+        _settingsService.SettingsChanged -= _settingsChangedHandler;
         Overview.Dispose();
         ScreenTime.Dispose();
         Applications.Dispose();
         Websites.Dispose();
         Focus.Dispose();
+        Limits.Dispose();
         Insights.Dispose();
+        Settings.Dispose();
     }
 }

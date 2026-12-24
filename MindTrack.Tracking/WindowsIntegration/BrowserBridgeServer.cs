@@ -25,6 +25,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
     private readonly IWebsiteRepository _websiteRepository;
     private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
+    private readonly bool _ownsSettingsService;
     private readonly ILimitsRepository _limitsRepository;
     private readonly IUsageTracker _usageTracker;
     private readonly IFocusManager _focusManager;
@@ -49,13 +51,23 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         ILimitsRepository limitsRepository,
         IUsageTracker usageTracker,
         IFocusManager focusManager,
-        string? pipeNameOverride = null)
+        string? pipeNameOverride = null,
+        ISettingsService? settingsService = null)
     {
         _websiteRepository = websiteRepository;
         _settingsRepository = settingsRepository;
         _limitsRepository = limitsRepository;
         _usageTracker = usageTracker;
         _focusManager = focusManager;
+        if (settingsService is not null)
+        {
+            _settingsService = settingsService;
+        }
+        else
+        {
+            _settingsService = new SettingsService(settingsRepository);
+            _ownsSettingsService = true;
+        }
 
         var sanitizedUser = new string(Environment.UserName.Where(char.IsLetterOrDigit).ToArray());
         _pipeName = string.IsNullOrWhiteSpace(pipeNameOverride)
@@ -88,7 +100,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             if (_started || _disposed)
                 return;
 
-            var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
+            var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
             lock (_statusSync)
             {
                 _status = _status with
@@ -207,6 +219,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         string? type = null;
         string? rawDomain = null;
         string? browserName = null;
+        string? observedAtUtcRaw = null;
         int activeSeconds = 0;
         int visitDelta = 0;
         bool? setEnabledValue = null;
@@ -224,6 +237,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                 rawDomain = dProp.GetString();
             if (root.TryGetProperty("browser", out var bProp) && bProp.ValueKind == JsonValueKind.String)
                 browserName = bProp.GetString();
+            if (root.TryGetProperty("observedAtUtc", out var obsProp) && obsProp.ValueKind == JsonValueKind.String)
+                observedAtUtcRaw = obsProp.GetString();
             if (root.TryGetProperty("activeSeconds", out var sProp) && sProp.TryGetInt32(out var sVal))
                 activeSeconds = sVal;
             if (root.TryGetProperty("visitDelta", out var vProp) && vProp.TryGetInt32(out var vVal))
@@ -240,17 +255,32 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         if (string.IsNullOrWhiteSpace(type))
             return JsonSerializer.Serialize(new { ok = false, reason = "missing_type" });
 
-        var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
         var nowUtc = DateTimeOffset.UtcNow;
+        var attributedUtc = nowUtc;
+        if (!string.IsNullOrWhiteSpace(observedAtUtcRaw) &&
+            DateTimeOffset.TryParse(observedAtUtcRaw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedObs) &&
+            parsedObs <= nowUtc.AddMinutes(1) &&
+            parsedObs >= nowUtc.AddDays(-14))
+        {
+            attributedUtc = parsedObs <= nowUtc ? parsedObs : nowUtc;
+        }
 
+        UserSettings settings;
         if (string.Equals(type, "set_enabled", StringComparison.OrdinalIgnoreCase) && setEnabledValue.HasValue)
         {
-            settings.WebsiteTrackingEnabled = setEnabledValue.Value;
-            await _settingsRepository.SaveSettingsAsync(settings, ct).ConfigureAwait(false);
+            settings = await _settingsService.UpdateAsync(s => s.WebsiteTrackingEnabled = setEnabledValue.Value, ct).ConfigureAwait(false);
+        }
+        else if (_ownsSettingsService)
+        {
+            settings = await _settingsService.ReloadAsync(ct).ConfigureAwait(false);
+        }
+        else
+        {
+            settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
         }
 
         var normalizedDomain = WebsiteCategorizer.NormalizeDomain(rawDomain ?? string.Empty);
-        var trackingAllowed = settings.WebsiteTrackingEnabled && !_usageTracker.IsPaused;
+        var trackingAllowed = settings.WebsiteTrackingEnabled && !_usageTracker.IsPaused && !_usageTracker.IsOnBreak;
 
         if (string.Equals(type, "heartbeat", StringComparison.OrdinalIgnoreCase) &&
             trackingAllowed &&
@@ -260,17 +290,17 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             var clampedVisits = Math.Clamp(visitDelta, 0, 10);
 
             var defaultCat = WebsiteCategorizer.GetDefaultCategory(normalizedDomain);
-            var site = await _websiteRepository.UpsertWebsiteAsync(normalizedDomain, defaultCat, nowUtc, ct).ConfigureAwait(false);
+            var site = await _websiteRepository.UpsertWebsiteAsync(normalizedDomain, defaultCat, attributedUtc, ct).ConfigureAwait(false);
             if (!site.IsExcluded && (clampedSec > 0 || clampedVisits > 0))
             {
-                var localNow = nowUtc.ToLocalTime();
+                var localAttributed = attributedUtc.ToLocalTime();
                 await _websiteRepository.RecordWebsiteActivityAsync(
                     site.Id,
-                    localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    localNow.Hour,
+                    localAttributed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    localAttributed.Hour,
                     clampedSec,
                     clampedVisits,
-                    nowUtc,
+                    attributedUtc,
                     ct).ConfigureAwait(false);
             }
         }
@@ -320,9 +350,11 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             if (!limit.IsEnabled || limit.TargetType != LimitTargetType.Website)
                 continue;
 
-            var used = todayByDomain.GetValueOrDefault(limit.TargetKey, 0);
+            var normalizedKey = WebsiteCategorizer.NormalizeDomain(limit.TargetKey);
+            var lookupKey = string.IsNullOrEmpty(normalizedKey) ? limit.TargetKey : normalizedKey;
+            var used = todayByDomain.GetValueOrDefault(lookupKey, 0);
             if (used >= limit.EffectiveLimitMinutes * 60L)
-                limitReached.Add(limit.TargetKey);
+                limitReached.Add(lookupKey);
         }
 
         var response = new
@@ -639,6 +671,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
         await StopAsync().ConfigureAwait(false);
         _disposed = true;
+        if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
+            disposableSettings.Dispose();
         _clientGate.Dispose();
         _lifecycleLock.Dispose();
     }

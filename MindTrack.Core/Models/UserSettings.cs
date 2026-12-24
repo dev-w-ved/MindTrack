@@ -23,4 +23,8 @@ public sealed class UserSettings
     public int WakeUpMinute { get; set; } = 0;
     public bool BedtimeRemindersEnabled { get; set; } = true;
     public bool GamificationEnabled { get; set; } = true;
+    public bool KeepActiveDuringMedia { get; set; } = true;
+    public bool HasCompletedOnboarding { get; set; } = false;
+
+    public UserSettings Clone() => (UserSettings)MemberwiseClone();
 }

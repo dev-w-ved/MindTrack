@@ -67,6 +67,18 @@ public static class AppCategorizer
             ["battle.net.exe"] = (AppCategory.Gaming, "Battle.net"),
             ["riotclientservices.exe"] = (AppCategory.Gaming, "Riot Client"),
             ["minecraft.exe"] = (AppCategory.Gaming, "Minecraft"),
+            ["valorant.exe"] = (AppCategory.Gaming, "VALORANT"),
+            ["valorant-win64-shipping.exe"] = (AppCategory.Gaming, "VALORANT"),
+            ["cs2.exe"] = (AppCategory.Gaming, "Counter-Strike 2"),
+            ["dota2.exe"] = (AppCategory.Gaming, "Dota 2"),
+            ["league of legends.exe"] = (AppCategory.Gaming, "League of Legends"),
+            ["fortniteclient-win64-shipping.exe"] = (AppCategory.Gaming, "Fortnite"),
+            ["eldenring.exe"] = (AppCategory.Gaming, "Elden Ring"),
+            ["cyberpunk2077.exe"] = (AppCategory.Gaming, "Cyberpunk 2077"),
+            ["gta5.exe"] = (AppCategory.Gaming, "Grand Theft Auto V"),
+            ["robloxplayerbeta.exe"] = (AppCategory.Gaming, "Roblox"),
+            ["genshinimpact.exe"] = (AppCategory.Gaming, "Genshin Impact"),
+            ["obs64.exe"] = (AppCategory.Productive, "OBS Studio"),
 
             // Education
             ["anki.exe"] = (AppCategory.Education, "Anki"),

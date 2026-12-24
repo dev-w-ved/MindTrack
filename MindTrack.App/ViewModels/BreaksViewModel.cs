@@ -31,6 +31,10 @@ public sealed class BreakRuleRowViewModel : ObservableObject
             ? $"Next in {DurationFormatter.FormatCompact(secondsRemaining)}"
             : "Disabled";
 
+        var totalSeconds = Math.Max(1, rule.IntervalMinutes * 60);
+        var elapsedSeconds = Math.Clamp(totalSeconds - secondsRemaining, 0, totalSeconds);
+        ProgressValue = rule.IsEnabled ? Math.Round(elapsedSeconds * 100.0 / totalSeconds, 1) : 0;
+
         TriggerNowCommand = new AsyncRelayCommand(() => _onTrigger(Rule.Id));
         DeleteCommand = new AsyncRelayCommand(() => _onDelete(Rule.Id));
     }
@@ -41,6 +45,7 @@ public sealed class BreakRuleRowViewModel : ObservableObject
     public string KindLabel => Rule.Kind.ToString();
     public bool IsCustom => Rule.Kind == BreakKind.Custom;
     public string NextDueText { get; }
+    public double ProgressValue { get; }
     public AsyncRelayCommand TriggerNowCommand { get; }
     public AsyncRelayCommand DeleteCommand { get; }
 
@@ -90,6 +95,10 @@ public sealed class BreaksViewModel : ObservableObject
     private string _customMessage = "Step away briefly and reset your posture.";
     private int _customIntervalMinutes = 40;
     private bool _hasHistory;
+    private bool _isLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
 
     public BreaksViewModel(
         IBreaksRepository breaksRepository,
@@ -112,36 +121,59 @@ public sealed class BreaksViewModel : ObservableObject
     public string CustomMessage { get => _customMessage; set => SetProperty(ref _customMessage, value); }
     public int CustomIntervalMinutes { get => _customIntervalMinutes; set => SetProperty(ref _customIntervalMinutes, Math.Clamp(value, 5, 480)); }
     public bool HasHistory { get => _hasHistory; private set => SetProperty(ref _hasHistory, value); }
+    public bool IsLoading { get => _isLoading; private set => SetProperty(ref _isLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
 
     public async Task RefreshAsync()
     {
-        var rules = await _breaksRepository.GetAllBreakRulesAsync();
-        var remaining = _wellbeingMonitor.GetBreakSecondsRemainingSnapshot();
+        if (!_hasLoadedOnce)
+            IsLoading = true;
 
-        Rules.Clear();
-        foreach (var rule in rules)
+        try
         {
-            var remSec = remaining.GetValueOrDefault(rule.Id, rule.IntervalMinutes * 60);
-            Rules.Add(new BreakRuleRowViewModel(
-                rule,
-                remSec,
-                UpdateRuleAsync,
-                TriggerBreakAsync,
-                DeleteRuleAsync));
-        }
+            HasError = false;
+            ErrorMessage = string.Empty;
 
-        var history = await _breaksRepository.GetRecentBreakHistoryAsync(25);
-        History.Clear();
-        foreach (var h in history)
-        {
-            History.Add(new BreakHistoryRowViewModel
+            var rules = await _breaksRepository.GetAllBreakRulesAsync();
+            var remaining = _wellbeingMonitor.GetBreakSecondsRemainingSnapshot();
+
+            Rules.Clear();
+            foreach (var rule in rules)
             {
-                TimeText = h.TriggeredUtc.ToLocalTime().ToString("MMM d, HH:mm"),
-                Title = h.Title,
-                ActionText = h.ActionTaken.ToString()
-            });
+                var remSec = remaining.GetValueOrDefault(rule.Id, rule.IntervalMinutes * 60);
+                Rules.Add(new BreakRuleRowViewModel(
+                    rule,
+                    remSec,
+                    UpdateRuleAsync,
+                    TriggerBreakAsync,
+                    DeleteRuleAsync));
+            }
+
+            var history = await _breaksRepository.GetRecentBreakHistoryAsync(25);
+            History.Clear();
+            foreach (var h in history)
+            {
+                History.Add(new BreakHistoryRowViewModel
+                {
+                    TimeText = h.TriggeredUtc.ToLocalTime().ToString("MMM d, HH:mm"),
+                    Title = h.Title,
+                    ActionText = h.ActionTaken.ToString()
+                });
+            }
+            HasHistory = History.Count > 0;
+            _hasLoadedOnce = true;
         }
-        HasHistory = History.Count > 0;
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Breaks", "Refresh", "Failed loading break reminders.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load break reminders. Please try again.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
     }
 
     private async Task AddCustomRuleAsync()

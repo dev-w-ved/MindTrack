@@ -3,210 +3,365 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:conv="clr-namespace:MindTrack.App.Converters">
     <UserControl.Resources>
+        <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="28,20,28,28" MaxWidth="820" HorizontalAlignment="Left">
-            <TextBlock Text="Settings"
-                       FontFamily="{StaticResource DisplayFontFamily}"
-                       FontSize="24"
-                       FontWeight="SemiBold"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,16,24,24" MaxWidth="840" HorizontalAlignment="Stretch">
+            <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}"/>
             <TextBlock Text="Configure tracking preferences, local storage, and appearance."
-                       FontSize="13"
+                       FontSize="{StaticResource FontSizeCaption}"
                        Foreground="{DynamicResource SecondaryTextBrush}"
-                       Margin="0,4,0,18"/>
+                       TextWrapping="Wrap"
+                       TextTrimming="None"
+                       Margin="0,4,0,16"/>
+
+            <!-- Loading State -->
+            <ProgressBar Style="{StaticResource LoadingBarStyle}"
+                         Margin="0,0,0,12"
+                         AutomationProperties.Name="Loading Settings"
+                         Visibility="{Binding IsPageLoading, Converter={StaticResource BoolToVis}}"/>
+
+            <!-- Error State -->
+            <Border Style="{StaticResource ErrorBannerStyle}"
+                    Margin="0,0,0,16"
+                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="{Binding ErrorMessage}"
+                           FontSize="{StaticResource FontSizeBody}"
+                           Foreground="{DynamicResource DangerTextBrush}"
+                           TextWrapping="Wrap"
+                           TextTrimming="None"/>
+            </Border>
 
             <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
-                    CornerRadius="8"
-                    Padding="12,9"
+                    BorderBrush="{DynamicResource PrimaryAccentBrush}"
+                    BorderThickness="1"
+                    CornerRadius="{StaticResource StandardCornerRadius}"
+                    Padding="12,8"
                     Margin="0,0,0,16"
                     Visibility="{Binding StatusMessage, Converter={StaticResource NotNullToVis}}">
                 <TextBlock Text="{Binding StatusMessage}"
-                           FontSize="12.5"
+                           FontSize="{StaticResource FontSizeCaption}"
+                           TextWrapping="Wrap"
+                           TextTrimming="None"
                            Foreground="{DynamicResource PrimaryTextBrush}"/>
             </Border>
 
-            <!-- General -->
+            <!-- 1. General -->
             <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="GENERAL" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,14"/>
+                    <TextBlock Text="GENERAL" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,16"/>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Dark appearance" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Switch between MindTrack Dark (default) and Light mode" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Dark appearance" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Switch between MindTrack Dark (default) and Light mode" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding IsDarkTheme, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding IsDarkTheme, Mode=TwoWay}" AutomationProperties.Name="Dark Appearance"/>
                     </Grid>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Start with Windows" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Launch MindTrack minimized to the system tray when you sign in" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Start with Windows" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Launch MindTrack minimized to the system tray when you sign in" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding StartWithWindows, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" AutomationProperties.Name="Start with Windows"/>
                     </Grid>
 
                     <Grid>
-                        <StackPanel>
-                            <TextBlock Text="Minimize to system tray on close" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Keep background tracking running when the window is closed" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Minimize to system tray on close" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Keep background tracking running when the window is closed" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding MinimizeToTray, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding MinimizeToTray, Mode=TwoWay}" AutomationProperties.Name="Minimize to System Tray on Close"/>
                     </Grid>
                 </StackPanel>
             </Border>
 
-            <!-- Tracking -->
+            <!-- 2. Tracking -->
             <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="TRACKING &amp; GOALS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,14"/>
+                    <TextBlock Text="TRACKING" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,16"/>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Enable application tracking" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Monitor foreground window changes and active usage locally" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Enable application tracking" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Monitor foreground window changes and active usage locally" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding TrackingEnabled, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding TrackingEnabled, Mode=TwoWay}" AutomationProperties.Name="Enable Application Tracking"/>
                     </Grid>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Enable website domain tracking" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Receive active website domain duration from the Chrome/Edge extension" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Enable website domain tracking" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Receive active website domain duration from the Chrome/Edge extension" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding WebsiteTrackingEnabled, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding WebsiteTrackingEnabled, Mode=TwoWay}" AutomationProperties.Name="Enable Website Domain Tracking"/>
                     </Grid>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Inactivity idle threshold" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Pause active counting after no keyboard or mouse input" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Keep active during video &amp; gamepad play" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Stay active when the foreground app is playing audio, full-screen, or receiving controller input" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <ComboBox Style="{StaticResource ModernComboBoxStyle}"
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding KeepActiveDuringMedia, Mode=TwoWay}" AutomationProperties.Name="Keep Active During Video and Gamepad Play"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Inactivity idle threshold" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Pause active counting after no keyboard or mouse input" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
+                        </StackPanel>
+                        <ComboBox Grid.Column="1"
+                                  Style="{StaticResource ModernComboBoxStyle}"
                                   Width="210"
-                                  HorizontalAlignment="Right"
+                                  VerticalAlignment="Center"
                                   ItemsSource="{Binding IdleOptions}"
                                   DisplayMemberPath="Label"
-                                  SelectedItem="{Binding SelectedIdleOption, Mode=TwoWay}"/>
+                                  SelectedItem="{Binding SelectedIdleOption, Mode=TwoWay}"
+                                  AutomationProperties.Name="Inactivity Idle Threshold"/>
                     </Grid>
 
                     <Grid>
-                        <StackPanel>
-                            <TextBlock Text="Daily screen-time goal" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="{Binding DailyGoalFormatted, StringFormat='Target active screen time: {0}'}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Daily screen-time goal" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="{Binding DailyGoalFormatted, StringFormat='Target active screen time: {0}'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
                         </StackPanel>
-                        <Slider Width="210"
-                                HorizontalAlignment="Right"
+                        <Slider Grid.Column="1"
+                                Width="200"
                                 VerticalAlignment="Center"
                                 Minimum="60"
                                 Maximum="720"
                                 TickFrequency="30"
                                 IsSnapToTickEnabled="True"
-                                Value="{Binding DailyGoalMinutes, Mode=TwoWay}"/>
+                                Value="{Binding DailyGoalMinutes, Mode=TwoWay}"
+                                AutomationProperties.Name="Daily Screen-Time Goal Minutes"/>
                     </Grid>
                 </StackPanel>
             </Border>
 
-            <!-- Notifications -->
+            <!-- 3. Notifications -->
             <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="NOTIFICATIONS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,14"/>
+                    <TextBlock Text="NOTIFICATIONS" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,16"/>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Break reminders" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Notify when eye-care, movement, or long-session intervals are reached" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Break reminders" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Notify when eye-care, movement, or long-session intervals are reached" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding ShowBreakReminders, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding ShowBreakReminders, Mode=TwoWay}" AutomationProperties.Name="Break Reminders"/>
                     </Grid>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Usage limit alerts" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Show warnings at 75%, 90%, and 100% of daily app limits" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Usage limit alerts" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Show warnings at 75%, 90%, and 100% of daily app limits" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding ShowLimitAlerts, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding ShowLimitAlerts, Mode=TwoWay}" AutomationProperties.Name="Usage Limit Alerts"/>
                     </Grid>
 
                     <Grid>
-                        <StackPanel>
-                            <TextBlock Text="Focus mode notifications" FontSize="13.5" FontWeight="Medium"/>
-                            <TextBlock Text="Notify when focus sessions finish or distractions are blocked" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Focus mode notifications" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Notify when focus sessions finish or distractions are blocked" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" HorizontalAlignment="Right" IsChecked="{Binding ShowFocusNotifications, Mode=TwoWay}"/>
+                        <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding ShowFocusNotifications, Mode=TwoWay}" AutomationProperties.Name="Focus Mode Notifications"/>
                     </Grid>
                 </StackPanel>
             </Border>
 
-            <!-- Privacy & Data -->
+            <!-- 4. Privacy & Data -->
             <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="PRIVACY &amp; LOCAL DATA" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,12"/>
+                    <TextBlock Text="PRIVACY AND DATA" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
 
-                    <TextBlock Text="All data stays on your device in SQLite. MindTrack never captures keystrokes, screenshots, passwords, or telemetry."
-                               FontSize="12.5"
+                    <TextBlock Text="All data stays on your device in an unencrypted local SQLite database under your Windows account. MindTrack never captures keystrokes, screenshots, passwords, or telemetry."
+                               FontSize="{StaticResource FontSizeBody}"
                                Foreground="{DynamicResource SecondaryTextBrush}"
                                TextWrapping="Wrap"
                                TextTrimming="None"
-                               Margin="0,0,0,14"/>
+                               Margin="0,0,0,16"/>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Local SQLite Database" FontSize="13" FontWeight="Medium"/>
-                            <TextBlock Text="{Binding DatabasePath}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Local SQLite Database" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="{Binding DatabasePath}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <TextBlock Text="{Binding DatabaseSizeText}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding DatabaseSizeText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </Grid>
 
-                    <Grid Margin="0,0,0,14">
-                        <StackPanel>
-                            <TextBlock Text="Data retention period" FontSize="13" FontWeight="Medium"/>
-                            <TextBlock Text="Automatically prune usage sessions older than the selected period" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Data retention period" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                            <TextBlock Text="Automatically prune usage sessions older than the selected period" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
-                        <ComboBox Style="{StaticResource ModernComboBoxStyle}"
+                        <ComboBox Grid.Column="1"
+                                  Style="{StaticResource ModernComboBoxStyle}"
                                   Width="210"
-                                  HorizontalAlignment="Right"
+                                  VerticalAlignment="Center"
                                   ItemsSource="{Binding RetentionOptions}"
                                   DisplayMemberPath="Label"
-                                  SelectedItem="{Binding SelectedRetentionOption, Mode=TwoWay}"/>
+                                  SelectedItem="{Binding SelectedRetentionOption, Mode=TwoWay}"
+                                  AutomationProperties.Name="Data Retention Period"/>
                     </Grid>
 
-                    <WrapPanel>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Back Up Database" Command="{Binding BackupNowCommand}" Margin="0,0,8,8"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Export Today (CSV)" Command="{Binding ExportCsvCommand}" Margin="0,0,8,8"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Open Data Folder" Command="{Binding OpenDataFolderCommand}" Margin="0,0,8,8"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Reset Settings" Command="{Binding ResetSettingsCommand}" Margin="0,0,8,8"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}"
-                                Content="{Binding ClearWebsiteHistoryLabel}"
-                                Foreground="{DynamicResource WarningBrush}"
-                                Command="{Binding ClearWebsiteHistoryCommand}"
-                                Margin="0,0,8,8"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}"
-                                Content="{Binding DeleteHistoryLabel}"
-                                Foreground="{DynamicResource DangerBrush}"
-                                Command="{Binding DeleteHistoryCommand}"
-                                Margin="0,0,0,8"/>
+                    <StackPanel Margin="0,0,0,16">
+                        <TextBlock Text="Restore from local backup" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                        <TextBlock Text="Replace the current database with a verified backup snapshot" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,8"/>
+                        <WrapPanel>
+                            <ComboBox Style="{StaticResource ModernComboBoxStyle}"
+                                      Width="240"
+                                      Margin="0,0,8,8"
+                                      ItemsSource="{Binding AvailableBackups}"
+                                      DisplayMemberPath="DisplayLabel"
+                                      SelectedItem="{Binding SelectedBackup, Mode=TwoWay}"
+                                      IsEnabled="{Binding HasBackups}"
+                                      AutomationProperties.Name="Select Backup Snapshot"/>
+                            <Button Style="{StaticResource SecondaryButtonStyle}"
+                                    Content="Restore"
+                                    Command="{Binding RestoreBackupCommand}"
+                                    IsEnabled="{Binding HasBackups}"
+                                    AutomationProperties.Name="Restore Selected Backup"
+                                    Margin="0,0,0,8"/>
+                        </WrapPanel>
+                    </StackPanel>
+
+                    <WrapPanel Margin="0,0,0,16">
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Back Up Database" Command="{Binding BackupNowCommand}" AutomationProperties.Name="Back Up Database Now" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Export History (CSV)" Command="{Binding ExportCsvCommand}" AutomationProperties.Name="Export Usage History as CSV" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Open Data Folder" Command="{Binding OpenDataFolderCommand}" AutomationProperties.Name="Open Local Data Folder" Margin="0,0,0,8"/>
                     </WrapPanel>
+
+                    <!-- Separated Destructive Actions -->
+                    <Border Background="{DynamicResource DangerSoftBrush}"
+                            BorderBrush="{DynamicResource DangerBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            Padding="16">
+                        <StackPanel>
+                            <TextBlock Text="DESTRUCTIVE ACTIONS"
+                                       Style="{StaticResource SectionHeadingStyle}"
+                                       Foreground="{DynamicResource DangerTextBrush}"
+                                       Margin="0,0,0,8"/>
+                            <TextBlock Text="These actions permanently remove local data or reset preferences. Click once to arm confirmation, then click again to confirm."
+                                       FontSize="{StaticResource FontSizeCaption}"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                       TextWrapping="Wrap"
+                                       TextTrimming="None"
+                                       Margin="0,0,0,12"/>
+
+                            <WrapPanel Margin="0,0,0,12">
+                                <CheckBox Content="Also delete backup files when clearing history"
+                                          IsChecked="{Binding DeleteBackupsOnClear, Mode=TwoWay}"
+                                          Foreground="{DynamicResource PrimaryTextBrush}"
+                                          FontSize="{StaticResource FontSizeCaption}"
+                                          AutomationProperties.Name="Also Delete Backup Files When Clearing History"
+                                          Margin="0,0,16,8"/>
+                                <CheckBox Content="Also remove custom daily limits"
+                                          IsChecked="{Binding DeleteLimitsOnClear, Mode=TwoWay}"
+                                          Foreground="{DynamicResource PrimaryTextBrush}"
+                                          FontSize="{StaticResource FontSizeCaption}"
+                                          AutomationProperties.Name="Also Remove Custom Daily Limits"
+                                          Margin="0,0,0,8"/>
+                            </WrapPanel>
+
+                            <WrapPanel>
+                                <Button Style="{StaticResource SecondaryButtonStyle}"
+                                        Content="{Binding ResetSettingsLabel}"
+                                        Command="{Binding ResetSettingsCommand}"
+                                        AutomationProperties.Name="Reset All Settings"
+                                        Margin="0,0,8,8"/>
+                                <Button Style="{StaticResource SecondaryButtonStyle}"
+                                        Content="{Binding ClearWebsiteHistoryLabel}"
+                                        Foreground="{DynamicResource WarningTextBrush}"
+                                        Command="{Binding ClearWebsiteHistoryCommand}"
+                                        AutomationProperties.Name="Clear Website History"
+                                        Margin="0,0,8,8"/>
+                                <Button Style="{StaticResource DangerButtonStyle}"
+                                        Content="{Binding DeleteHistoryLabel}"
+                                        Command="{Binding DeleteHistoryCommand}"
+                                        AutomationProperties.Name="Delete Usage History"
+                                        Margin="0,0,0,8"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Border>
 
-            <!-- About -->
+            <!-- 5. About -->
             <Border Style="{StaticResource SurfaceCardStyle}">
                 <StackPanel>
-                    <Grid Margin="0,0,0,12">
-                        <StackPanel>
-                            <TextBlock Text="MindTrack Digital Wellbeing" FontSize="14" FontWeight="SemiBold"/>
-                            <TextBlock Text="Privacy-first screen time &amp; digital habits manager for Windows 10 &amp; 11." FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,2,0,0"/>
+                    <TextBlock Text="ABOUT" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="MindTrack Digital Wellbeing" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"/>
+                            <TextBlock Text="Privacy-first screen time &amp; digital habits manager for Windows 10 &amp; 11." FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,4,0,0"/>
                         </StackPanel>
-                        <TextBlock Text="{Binding AppVersion}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding AppVersion}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
                     </Grid>
                     <WrapPanel>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Privacy Policy" Command="{Binding OpenPrivacyCommand}" Margin="0,0,8,0"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="MIT License" Command="{Binding OpenLicenseCommand}" Margin="0,0,8,0"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Release Notes" Command="{Binding OpenChangelogCommand}" Margin="0,0,8,0"/>
-                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Open Diagnostic Logs" Command="{Binding OpenDiagnosticLogsCommand}"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Privacy Policy" Command="{Binding OpenPrivacyCommand}" AutomationProperties.Name="Open Privacy Policy" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="MIT License" Command="{Binding OpenLicenseCommand}" AutomationProperties.Name="Open MIT License" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Release Notes" Command="{Binding OpenChangelogCommand}" AutomationProperties.Name="Open Release Notes" Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}" Content="Open Diagnostic Logs" Command="{Binding OpenDiagnosticLogsCommand}" AutomationProperties.Name="Open Diagnostic Logs" Margin="0,0,0,8"/>
                     </WrapPanel>
                 </StackPanel>
             </Border>

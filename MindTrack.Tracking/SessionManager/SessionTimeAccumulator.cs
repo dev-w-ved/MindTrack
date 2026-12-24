@@ -24,6 +24,8 @@ public sealed class SessionTimeAccumulator
     private DateTimeOffset? _lastTickUtc;
     private long? _lastMonotonicTicks;
     private TrackingState _state = TrackingState.Stopped;
+    private TimeSpan _residualActiveSpan;
+    private TimeSpan _residualIdleSpan;
 
     public SessionTimeAccumulator(TimeZoneInfo? timeZone = null, TimeSpan? maxStepGap = null)
     {
@@ -125,6 +127,21 @@ public sealed class SessionTimeAccumulator
         {
             _lastTickUtc = wallNowUtc;
             _lastMonotonicTicks = monotonicTicks;
+        }
+    }
+
+    public void ResetAll()
+    {
+        lock (_sync)
+        {
+            _pendingSlices.Clear();
+            _currentSlice = null;
+            _currentApp = null;
+            _currentGroupId = null;
+            _lastTickUtc = null;
+            _lastMonotonicTicks = null;
+            _residualActiveSpan = TimeSpan.Zero;
+            _residualIdleSpan = TimeSpan.Zero;
         }
     }
 
@@ -231,7 +248,9 @@ public sealed class SessionTimeAccumulator
             foreach (var item in committed)
             {
                 item.Slice.MarkCheckpointed(item.Snapshot.ActiveSeconds, item.Snapshot.IdleSeconds);
-                if (item.Slice.IsClosed)
+                if (item.Slice.IsClosed &&
+                    item.Slice.WholeActiveSeconds <= item.Slice.CheckpointedActiveSeconds &&
+                    item.Slice.WholeIdleSeconds <= item.Slice.CheckpointedIdleSeconds)
                 {
                     _pendingSlices.Remove(item.Slice);
                 }
@@ -315,6 +334,18 @@ public sealed class SessionTimeAccumulator
             var segmentSpan = segmentEndUtc - cursorUtc;
 
             EnsureSliceForBucket(localDate, localHour, cursorUtc);
+
+            if (isActive && _residualActiveSpan > TimeSpan.Zero)
+            {
+                segmentSpan += _residualActiveSpan;
+                _residualActiveSpan = TimeSpan.Zero;
+            }
+            else if (!isActive && _residualIdleSpan > TimeSpan.Zero)
+            {
+                segmentSpan += _residualIdleSpan;
+                _residualIdleSpan = TimeSpan.Zero;
+            }
+
             _currentSlice!.AddDuration(segmentSpan, segmentEndUtc, isActive);
 
             cursorUtc = segmentEndUtc;
@@ -360,6 +391,8 @@ public sealed class SessionTimeAccumulator
         if (_currentSlice is null)
             return;
 
+        _residualActiveSpan += _currentSlice.ConsumeSubSecondActiveRemainder();
+        _residualIdleSpan += _currentSlice.ConsumeSubSecondIdleRemainder();
         _currentSlice.Close(reason);
         if (_currentSlice.WholeActiveSeconds > 0 || _currentSlice.WholeIdleSeconds > 0)
         {
@@ -457,6 +490,28 @@ public sealed class SessionTimeAccumulator
                 CheckpointedActiveSeconds = activeSeconds;
             if (idleSeconds > CheckpointedIdleSeconds)
                 CheckpointedIdleSeconds = idleSeconds;
+        }
+
+        public TimeSpan ConsumeSubSecondActiveRemainder()
+        {
+            var whole = WholeActiveSeconds;
+            var rem = _activeSpan - TimeSpan.FromSeconds(whole);
+            if (rem <= TimeSpan.Zero)
+                return TimeSpan.Zero;
+
+            _activeSpan = TimeSpan.FromSeconds(whole);
+            return rem;
+        }
+
+        public TimeSpan ConsumeSubSecondIdleRemainder()
+        {
+            var whole = WholeIdleSeconds;
+            var rem = _idleSpan - TimeSpan.FromSeconds(whole);
+            if (rem <= TimeSpan.Zero)
+                return TimeSpan.Zero;
+
+            _idleSpan = TimeSpan.FromSeconds(whole);
+            return rem;
         }
 
         public UsageSession ToSessionSnapshot() => new()

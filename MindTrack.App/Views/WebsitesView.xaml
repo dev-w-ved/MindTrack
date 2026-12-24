@@ -6,60 +6,151 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
         <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+
+        <Style x:Key="SortHeaderButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="FontFamily" Value="{StaticResource BaseFontFamily}"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Padding" Value="4,4"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="{StaticResource StandardCornerRadius}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource HoverBackgroundBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="28,20,28,28">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,16,24,24">
             <!-- Header -->
             <Grid Margin="0,0,0,16">
-                <StackPanel>
-                    <TextBlock Text="Websites"
-                               FontFamily="{StaticResource DisplayFontFamily}"
-                               FontSize="24"
-                               FontWeight="SemiBold"/>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <TextBlock Text="Websites" Style="{StaticResource PageTitleStyle}"/>
                     <TextBlock Text="Privacy-first domain usage from Chrome and Microsoft Edge without storing URLs or passwords."
-                               FontSize="13"
+                               FontSize="{StaticResource FontSizeCaption}"
                                Foreground="{DynamicResource SecondaryTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
                                Margin="0,4,0,0"/>
                 </StackPanel>
 
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                        <TextBlock Text="Track Websites" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}" IsChecked="{Binding WebsiteTrackingEnabled, Mode=TwoWay}"/>
+                <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,4">
+                        <TextBlock Text="Track Websites" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <CheckBox Style="{StaticResource SwitchCheckBoxStyle}"
+                                  IsChecked="{Binding WebsiteTrackingEnabled, Mode=TwoWay}"
+                                  AutomationProperties.Name="Enable Website Domain Tracking"/>
                     </StackPanel>
-                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="Setup Guide" Command="{Binding ToggleSetupGuideCommand}" Margin="0,0,8,0"/>
-                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="Refresh" Command="{Binding RefreshCommand}"/>
-                </StackPanel>
+                    <Button Style="{StaticResource SecondaryButtonStyle}"
+                            Content="Setup Guide"
+                            Command="{Binding ToggleSetupGuideCommand}"
+                            AutomationProperties.Name="Toggle Browser Extension Setup Guide"
+                            Margin="0,0,8,4"/>
+                    <Button Style="{StaticResource SecondaryButtonStyle}"
+                            Content="Refresh"
+                            Command="{Binding RefreshCommand}"
+                            AutomationProperties.Name="Refresh Websites"
+                            Margin="0,0,0,4"/>
+                </WrapPanel>
             </Grid>
 
+            <!-- Loading State -->
+            <ProgressBar Style="{StaticResource LoadingBarStyle}"
+                         Margin="0,0,0,12"
+                         AutomationProperties.Name="Loading Websites"
+                         Visibility="{Binding IsPageLoading, Converter={StaticResource BoolToVis}}"/>
+
+            <!-- Error State -->
+            <Border Style="{StaticResource ErrorBannerStyle}"
+                    Margin="0,0,0,16"
+                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding ErrorMessage}"
+                               FontSize="{StaticResource FontSizeBody}"
+                               Foreground="{DynamicResource DangerTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
+                               VerticalAlignment="Center"
+                               Margin="0,0,12,0"/>
+                    <Button Grid.Column="1"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Content="Retry"
+                            Command="{Binding RefreshCommand}"
+                            AutomationProperties.Name="Retry Loading Websites"/>
+                </Grid>
+            </Border>
+
             <!-- Summary Strip -->
-            <UniformGrid Columns="4" Margin="0,0,0,16">
-                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16" Margin="0,0,10,0">
+            <Grid x:Name="SummaryGrid" Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition x:Name="SummarySpacerRow" Height="0"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel>
-                        <TextBlock Text="TODAY BROWSING" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Text="{Binding TodayBrowsingText}" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentBrush}" Margin="0,4,0,0"/>
+                        <TextBlock Text="TODAY BROWSING" Style="{StaticResource SectionHeadingStyle}"/>
+                        <TextBlock Text="{Binding TodayBrowsingText}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentTextBrush}" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16" Margin="0,0,10,0">
+                <Border x:Name="StatCard2" Grid.Column="2" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel>
-                        <TextBlock Text="7-DAY BROWSING" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Text="{Binding WeekBrowsingText}" FontSize="22" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                        <TextBlock Text="7-DAY BROWSING" Style="{StaticResource SectionHeadingStyle}"/>
+                        <TextBlock Text="{Binding WeekBrowsingText}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16" Margin="0,0,10,0">
+                <Border x:Name="StatCard3" Grid.Column="4" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel>
-                        <TextBlock Text="VISITS TODAY" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Text="{Binding TodayVisitsText}" FontSize="22" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                        <TextBlock Text="VISITS TODAY" Style="{StaticResource SectionHeadingStyle}"/>
+                        <TextBlock Text="{Binding TodayVisitsText}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource SurfaceCardStyle}" Padding="16">
+                <Border x:Name="StatCard4" Grid.Column="6" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel>
-                        <TextBlock Text="EXTENSION STATUS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Text="{Binding ConnectionBadgeText}" FontSize="13" FontWeight="SemiBold" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                        <TextBlock Text="EXTENSION STATUS" Style="{StaticResource SectionHeadingStyle}"/>
+                        <TextBlock Text="{Binding ConnectionBadgeText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Margin="0,8,0,0" TextWrapping="Wrap" TextTrimming="None"/>
                     </StackPanel>
                 </Border>
-            </UniformGrid>
+            </Grid>
 
             <!-- Browser Extension Setup Guide -->
             <Border Style="{StaticResource SurfaceCardStyle}"
@@ -67,66 +158,75 @@
                     Visibility="{Binding ShowSetupGuide, Converter={StaticResource BoolToVis}}">
                 <StackPanel>
                     <TextBlock Text="CHROME &amp; MICROSOFT EDGE SETUP GUIDE"
-                               FontSize="11"
-                               FontWeight="SemiBold"
+                               Style="{StaticResource SectionHeadingStyle}"
                                Foreground="{DynamicResource PrimaryAccentBrush}"
-                               Margin="0,0,0,10"/>
+                               Margin="0,0,0,12"/>
 
                     <TextBlock Text="1. Click 'Register Browser Bridge' below to register MindTrack's local Native Messaging host (com.mindtrack.bridge) and enable Website Tracking."
-                               FontSize="12.5" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,6"/>
+                               FontSize="{StaticResource FontSizeBody}" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,8"/>
                     <TextBlock Text="2. Open chrome://extensions (Chrome) or edge://extensions (Edge) and enable Developer Mode."
-                               FontSize="12.5" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,6"/>
+                               FontSize="{StaticResource FontSizeBody}" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,8"/>
                     <TextBlock Text="3. Click 'Load unpacked' and select the MindTrack.BrowserExtension folder:"
-                               FontSize="12.5" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,4"/>
+                               FontSize="{StaticResource FontSizeBody}" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,4"/>
                     <TextBlock Text="{Binding ExtensionDirectory}"
-                               FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}" Margin="14,0,0,12"/>
+                               FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="16,0,0,12"/>
 
                     <Border Background="{DynamicResource SecondaryAccentSoftBrush}"
-                            CornerRadius="8" Padding="10,7" Margin="0,0,0,12"
+                            BorderBrush="{DynamicResource SecondaryAccentBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            Padding="12,8"
+                            Margin="0,0,0,12"
                             Visibility="{Binding SetupMessage, Converter={StaticResource NotNullToVis}}">
-                        <TextBlock Text="{Binding SetupMessage}" FontSize="12"/>
+                        <TextBlock Text="{Binding SetupMessage}" FontSize="{StaticResource FontSizeCaption}" TextWrapping="Wrap" TextTrimming="None"/>
                     </Border>
 
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="12"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <Button Grid.Column="0" Style="{StaticResource PrimaryButtonStyle}" Command="{Binding RegisterBridgeCommand}">
-                            <TextBlock Text="Register Browser Bridge" Foreground="#FFFFFF" FontWeight="SemiBold"/>
-                        </Button>
-                        <Button Grid.Column="2" Style="{StaticResource SecondaryButtonStyle}" Content="Open Extension Folder" Command="{Binding OpenExtensionFolderCommand}"/>
-                        <TextBox Grid.Column="4" Style="{StaticResource ModernTextBoxStyle}"
+                    <WrapPanel>
+                        <Button Style="{StaticResource PrimaryButtonStyle}"
+                                Content="Register Browser Bridge"
+                                Command="{Binding RegisterBridgeCommand}"
+                                AutomationProperties.Name="Register Browser Bridge"
+                                Margin="0,0,8,8"/>
+                        <Button Style="{StaticResource SecondaryButtonStyle}"
+                                Content="Open Extension Folder"
+                                Command="{Binding OpenExtensionFolderCommand}"
+                                AutomationProperties.Name="Open Browser Extension Folder"
+                                Margin="0,0,12,8"/>
+                        <TextBox Width="280"
+                                 Style="{StaticResource ModernTextBoxStyle}"
                                  Text="{Binding CustomExtensionId, UpdateSourceTrigger=PropertyChanged}"
-                                 Tag="Optional custom Extension ID (if modified)"/>
-                    </Grid>
+                                 Tag="Optional custom Extension ID"
+                                 AutomationProperties.Name="Optional Custom Browser Extension ID"
+                                 Margin="0,0,0,8"/>
+                    </WrapPanel>
                 </StackPanel>
             </Border>
 
             <!-- Search & Category Filter -->
-            <Grid Margin="0,0,0,14">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="12"/>
-                    <ColumnDefinition Width="180"/>
-                </Grid.ColumnDefinitions>
-
-                <TextBox Grid.Column="0" Style="{StaticResource ModernTextBoxStyle}"
+            <WrapPanel Margin="0,0,0,12">
+                <TextBox Width="280"
+                         Style="{StaticResource ModernTextBoxStyle}"
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                         Tag="Search domains (e.g. github.com)..."/>
-                <ComboBox Grid.Column="2" Style="{StaticResource ModernComboBoxStyle}"
+                         Tag="Search domains (e.g. github.com)..."
+                         AutomationProperties.Name="Search Website Domains"
+                         Margin="0,0,12,8"/>
+                <ComboBox Width="180"
+                          Style="{StaticResource ModernComboBoxStyle}"
                           ItemsSource="{Binding CategoryFilters}"
-                          SelectedItem="{Binding SelectedCategoryFilter}"/>
-            </Grid>
+                          SelectedItem="{Binding SelectedCategoryFilter}"
+                          AutomationProperties.Name="Filter Websites by Category"
+                          Margin="0,0,0,8"/>
+            </WrapPanel>
 
-            <!-- Websites Table -->
+            <!-- Virtualized Sortable Websites Table -->
             <Border Style="{StaticResource SurfaceCardStyle}" Padding="0">
-                <StackPanel>
-                    <Grid Margin="20,14,20,10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="16,12,16,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="1.8*"/>
                             <ColumnDefinition Width="0.85*"/>
@@ -135,60 +235,80 @@
                             <ColumnDefinition Width="1.2*"/>
                             <ColumnDefinition Width="0.65*"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="DOMAIN" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Grid.Column="1" Text="TODAY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Grid.Column="2" Text="7 DAYS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Grid.Column="3" Text="VISITS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Grid.Column="4" Text="CATEGORY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                        <TextBlock Grid.Column="5" Text="EXCLUDE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <Button Grid.Column="0" Style="{StaticResource SortHeaderButtonStyle}" Content="DOMAIN ↕" Command="{Binding SortCommand}" CommandParameter="Domain" AutomationProperties.Name="Sort by Domain"/>
+                        <Button Grid.Column="1" Style="{StaticResource SortHeaderButtonStyle}" Content="TODAY ↕" Command="{Binding SortCommand}" CommandParameter="Today" AutomationProperties.Name="Sort by Today Usage"/>
+                        <Button Grid.Column="2" Style="{StaticResource SortHeaderButtonStyle}" Content="7 DAYS ↕" Command="{Binding SortCommand}" CommandParameter="Week" AutomationProperties.Name="Sort by 7-Day Usage"/>
+                        <Button Grid.Column="3" Style="{StaticResource SortHeaderButtonStyle}" Content="VISITS ↕" Command="{Binding SortCommand}" CommandParameter="Visits" AutomationProperties.Name="Sort by Visits"/>
+                        <TextBlock Grid.Column="4" Text="CATEGORY" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        <TextBlock Grid.Column="5" Text="EXCLUDE" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center" Margin="4,0,0,0"/>
                     </Grid>
 
-                    <TextBlock Text="No website activity recorded yet. Connect the browser extension to begin."
-                               HorizontalAlignment="Center" Margin="0,24,0,28" FontSize="13"
+                    <TextBlock Grid.Row="1"
+                               Text="No website activity recorded yet. Connect the browser extension to begin."
+                               HorizontalAlignment="Center"
+                               Margin="16,24,16,24"
+                               FontSize="{StaticResource FontSizeBody}"
                                Foreground="{DynamicResource MutedTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
                                Visibility="{Binding HasWebsites, Converter={StaticResource InvBoolToVis}}"/>
 
-                    <ItemsControl ItemsSource="{Binding FilteredWebsites}" Visibility="{Binding HasWebsites, Converter={StaticResource BoolToVis}}">
-                        <ItemsControl.ItemTemplate>
+                    <ListView Grid.Row="1"
+                              ItemsSource="{Binding FilteredWebsites}"
+                              MaxHeight="480"
+                              Background="Transparent"
+                              BorderThickness="0"
+                              Padding="8,0,8,8"
+                              ItemContainerStyle="{StaticResource ModernListViewItemStyle}"
+                              VirtualizingStackPanel.IsVirtualizing="True"
+                              VirtualizingStackPanel.VirtualizationMode="Recycling"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                              AutomationProperties.Name="Websites Usage List"
+                              Visibility="{Binding HasWebsites, Converter={StaticResource BoolToVis}}">
+                        <ListView.ItemTemplate>
                             <DataTemplate>
-                                <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="20,10">
-                                    <Grid>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.8*"/>
+                                        <ColumnDefinition Width="0.85*"/>
+                                        <ColumnDefinition Width="0.85*"/>
+                                        <ColumnDefinition Width="0.75*"/>
+                                        <ColumnDefinition Width="1.2*"/>
+                                        <ColumnDefinition Width="0.65*"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <Grid Grid.Column="0" Margin="0,0,8,0">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.8*"/>
-                                            <ColumnDefinition Width="0.85*"/>
-                                            <ColumnDefinition Width="0.85*"/>
-                                            <ColumnDefinition Width="0.75*"/>
-                                            <ColumnDefinition Width="1.2*"/>
-                                            <ColumnDefinition Width="0.65*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Border Width="26" Height="26" CornerRadius="6" Background="{DynamicResource CardElevatedBrush}" Margin="0,0,10,0">
-                                                <TextBlock Text="{Binding Initial}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                            </Border>
-                                            <TextBlock Text="{Binding Domain}" FontSize="13" FontWeight="Medium" VerticalAlignment="Center"/>
-                                        </StackPanel>
-
-                                        <TextBlock Grid.Column="1" Text="{Binding TodayText}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="2" Text="{Binding WeekText}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="3" Text="{Binding TodayVisits}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
-
-                                        <ComboBox Grid.Column="4"
-                                                  Style="{StaticResource ModernComboBoxStyle}"
-                                                  ItemsSource="{Binding DataContext.AvailableCategories, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                  SelectedItem="{Binding Category, Mode=TwoWay}"
-                                                  Margin="0,0,10,0"/>
-
-                                        <CheckBox Grid.Column="5"
-                                                  Style="{StaticResource SwitchCheckBoxStyle}"
-                                                  HorizontalAlignment="Left"
-                                                  IsChecked="{Binding IsExcluded, Mode=TwoWay}"/>
+                                        <Border Grid.Column="0" Width="28" Height="28" CornerRadius="{StaticResource StandardCornerRadius}" Background="{DynamicResource CardElevatedBrush}" Margin="0,0,8,0">
+                                            <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="1" Text="{Binding Domain}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center"/>
                                     </Grid>
-                                </Border>
+
+                                    <TextBlock Grid.Column="1" Text="{Binding TodayText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding WeekText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="3" Text="{Binding TodayVisits}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+
+                                    <ComboBox Grid.Column="4"
+                                              Style="{StaticResource ModernComboBoxStyle}"
+                                              ItemsSource="{Binding DataContext.AvailableCategories, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                              SelectedItem="{Binding Category, Mode=TwoWay}"
+                                              AutomationProperties.Name="{Binding Domain, StringFormat='Category for {0}'}"
+                                              Margin="0,0,12,0"/>
+
+                                    <CheckBox Grid.Column="5"
+                                              Style="{StaticResource SwitchCheckBoxStyle}"
+                                              HorizontalAlignment="Left"
+                                              IsChecked="{Binding IsExcluded, Mode=TwoWay}"
+                                              AutomationProperties.Name="{Binding Domain, StringFormat='Exclude {0}'}"/>
+                                </Grid>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
             </Border>
         </StackPanel>
     </ScrollViewer>

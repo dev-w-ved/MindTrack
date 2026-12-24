@@ -15,10 +15,10 @@
     <Color x:Key="WarningColor">#D98A1C</Color>
     <Color x:Key="DangerColor">#D94854</Color>
 
-    <!-- Typography -->
+    <!-- Typography (all >= 4.5:1 on surfaces) -->
     <Color x:Key="PrimaryTextColor">#14161D</Color>
-    <Color x:Key="SecondaryTextColor">#5C6270</Color>
-    <Color x:Key="MutedTextColor">#8B91A0</Color>
+    <Color x:Key="SecondaryTextColor">#505664</Color>
+    <Color x:Key="MutedTextColor">#5E6473</Color>
 
     <!-- Solid Brushes -->
     <SolidColorBrush x:Key="AppBackgroundBrush" Color="{StaticResource AppBackgroundColor}"/>
@@ -53,4 +53,23 @@
 
     <SolidColorBrush x:Key="TrackTrackBgBrush" Color="#E6E9F2"/>
     <SolidColorBrush x:Key="ShadowColorBrush" Color="#14000000"/>
+
+    <!-- Interactive & Semantic Text Tokens -->
+    <SolidColorBrush x:Key="PrimaryButtonHoverBrush" Color="#5D4BD6"/>
+    <SolidColorBrush x:Key="PrimaryButtonPressedBrush" Color="#4E3DC2"/>
+    <SolidColorBrush x:Key="PrimaryButtonForegroundBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="SecondaryAccentTextBrush" Color="#0D7D60"/>
+    <SolidColorBrush x:Key="WarningTextBrush" Color="#9A5B00"/>
+    <SolidColorBrush x:Key="DangerTextBrush" Color="#B82936"/>
+    <SolidColorBrush x:Key="DangerButtonForegroundBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="WindowCloseHoverForegroundBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="SwitchKnobBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="SwitchKnobCheckedBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="FocusRingBrush" Color="#4A38C4"/>
+    <SolidColorBrush x:Key="ModalScrimBrush" Color="#6614161D"/>
+    <SolidColorBrush x:Key="StrongModalScrimBrush" Color="#8814161D"/>
+    <LinearGradientBrush x:Key="BrandGradientBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#6D5CE8" Offset="0"/>
+        <GradientStop Color="#19A984" Offset="1"/>
+    </LinearGradientBrush>
 </ResourceDictionary>

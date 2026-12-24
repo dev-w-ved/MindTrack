@@ -23,6 +23,7 @@ public interface IIdleDetector
 {
     TimeSpan GetTimeSinceLastInput();
     bool IsIdle(TimeSpan threshold);
+    bool IsIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe) => IsIdle(threshold);
 }
 
 public interface ISystemEventMonitor : IDisposable

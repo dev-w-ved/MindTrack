@@ -7,11 +7,13 @@ using MindTrack.Intelligence.WellbeingScore;
 
 namespace MindTrack.Intelligence.Analytics;
 
-public sealed class InsightsHubOrchestrator
+public sealed class InsightsHubOrchestrator : IDisposable
 {
     private readonly IUsageRepository _usageRepository;
     private readonly IWebsiteRepository _websiteRepository;
     private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
+    private readonly bool _ownsSettingsService;
     private readonly IWellbeingDataRepository _wellbeingData;
     private readonly GamificationService _gamificationService;
     private readonly PredictiveAnalyticsService _predictiveService;
@@ -22,11 +24,14 @@ public sealed class InsightsHubOrchestrator
         ISettingsRepository settingsRepository,
         IWellbeingDataRepository wellbeingData,
         GamificationService gamificationService,
-        PredictiveAnalyticsService predictiveService)
+        PredictiveAnalyticsService predictiveService,
+        ISettingsService? settingsService = null)
     {
         _usageRepository = usageRepository;
         _websiteRepository = websiteRepository;
         _settingsRepository = settingsRepository;
+        _settingsService = settingsService ?? new SettingsService(settingsRepository);
+        _ownsSettingsService = settingsService is null;
         _wellbeingData = wellbeingData;
         _gamificationService = gamificationService;
         _predictiveService = predictiveService;
@@ -37,7 +42,7 @@ public sealed class InsightsHubOrchestrator
         DashboardSnapshot liveTodaySnapshot,
         CancellationToken ct = default)
     {
-        var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
+        var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
         var monthStart = today.AddDays(-29);
         var twoWeeksStart = today.AddDays(-13);
         var weekStart = today.AddDays(-6);
@@ -51,16 +56,18 @@ public sealed class InsightsHubOrchestrator
         // 1. Sleep & Digital Routine analysis
         var routine = AnalyzeRoutine(today, twoWeeksStart, settings, sessions14d);
 
-        // 2. Wellbeing Score (Today + Persistence + 30-day history)
+        // 2. Wellbeing Score (Today + Persistence when activity exists + 30-day history)
         var todayScore = await ComputeAndSaveTodayScoreAsync(today, liveTodaySnapshot, settings, breaksToday, routine.TodayLateNightSeconds, ct).ConfigureAwait(false);
         var scoreHistory = await _wellbeingData.GetWellbeingScoreHistoryAsync(monthStart, today, ct).ConfigureAwait(false);
 
         var yesterdayStr = today.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var yesterdayScore = scoreHistory.FirstOrDefault(s => string.Equals(s.LocalDate, yesterdayStr, StringComparison.Ordinal))?.Score;
-        int? scoreDelta = yesterdayScore.HasValue ? todayScore.Score - yesterdayScore.Value : null;
+        int? scoreDelta = liveTodaySnapshot.TotalActiveSeconds > 0 && yesterdayScore.HasValue
+            ? todayScore.Score - yesterdayScore.Value
+            : null;
 
         var weekStartStr = weekStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var weekScores = scoreHistory.Where(s => string.CompareOrdinal(s.LocalDate, weekStartStr) >= 0).ToList();
+        var weekScores = scoreHistory.Where(s => string.CompareOrdinal(s.LocalDate, weekStartStr) >= 0 && s.Score > 0).ToList();
         var weeklyAvg = weekScores.Count > 0 ? weekScores.Average(s => s.Score) : todayScore.Score;
 
         var wellbeingSummary = new WellbeingScoreSummary
@@ -136,7 +143,10 @@ public sealed class InsightsHubOrchestrator
             todayLateNightSeconds,
             yesterdayRecord);
 
-        await _wellbeingData.SaveDailyWellbeingScoreAsync(score, ct).ConfigureAwait(false);
+        if (snapshot.TotalActiveSeconds > 0)
+        {
+            await _wellbeingData.SaveDailyWellbeingScoreAsync(score, ct).ConfigureAwait(false);
+        }
         return score;
     }
 
@@ -313,5 +323,11 @@ public sealed class InsightsHubOrchestrator
         }
 
         return list.Take(6).ToList();
+    }
+
+    public void Dispose()
+    {
+        if (_ownsSettingsService && _settingsService is IDisposable disposable)
+            disposable.Dispose();
     }
 }

@@ -71,9 +71,10 @@ public sealed class WebsiteRowViewModel : ObservableObject
 public sealed class WebsitesViewModel : ObservableObject, IDisposable
 {
     private readonly IWebsiteRepository _websiteRepository;
-    private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
     private readonly IBrowserBridgeService _browserBridge;
     private readonly EventHandler<BrowserBridgeStatus> _statusHandler;
+    private readonly EventHandler<UserSettings> _settingsChangedHandler;
 
     private readonly List<WebsiteRowViewModel> _allSites = [];
     private string _searchText = string.Empty;
@@ -90,24 +91,49 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     private string _todayVisitsText = "0";
     private bool _hasWebsites;
     private bool _isLoading;
+    private bool _isPageLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
+    private string _sortColumn = "Today";
+    private bool _sortDescending = true;
 
     public WebsitesViewModel(
         IWebsiteRepository websiteRepository,
-        ISettingsRepository settingsRepository,
+        ISettingsService settingsService,
         IBrowserBridgeService browserBridge)
     {
         _websiteRepository = websiteRepository;
-        _settingsRepository = settingsRepository;
+        _settingsService = settingsService;
         _browserBridge = browserBridge;
 
         RegisterBridgeCommand = new AsyncRelayCommand(RegisterBridgeAsync);
         OpenExtensionFolderCommand = new RelayCommand(OpenExtensionFolder);
         ToggleSetupGuideCommand = new RelayCommand(() => ShowSetupGuide = !ShowSetupGuide);
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        SortCommand = new RelayCommand(param => SortBy(param as string ?? "Today"));
 
         _statusHandler = (_, status) =>
             Application.Current?.Dispatcher.BeginInvoke(() => ApplyBridgeStatus(status));
+        _settingsChangedHandler = (_, updated) =>
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                _isLoading = true;
+                try
+                {
+                    if (_websiteTrackingEnabled != updated.WebsiteTrackingEnabled)
+                    {
+                        _websiteTrackingEnabled = updated.WebsiteTrackingEnabled;
+                        OnPropertyChanged(nameof(WebsiteTrackingEnabled));
+                    }
+                }
+                finally
+                {
+                    _isLoading = false;
+                }
+            });
         _browserBridge.StatusChanged += _statusHandler;
+        _settingsService.SettingsChanged += _settingsChangedHandler;
 
         ApplyBridgeStatus(_browserBridge.CurrentStatus);
     }
@@ -130,6 +156,7 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     public RelayCommand OpenExtensionFolderCommand { get; }
     public RelayCommand ToggleSetupGuideCommand { get; }
     public AsyncRelayCommand RefreshCommand { get; }
+    public RelayCommand SortCommand { get; }
 
     public string ExtensionDirectory => _browserBridge.CurrentStatus.ExtensionDirectory;
 
@@ -173,61 +200,93 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     public string WeekBrowsingText { get => _weekBrowsingText; private set => SetProperty(ref _weekBrowsingText, value); }
     public string TodayVisitsText { get => _todayVisitsText; private set => SetProperty(ref _todayVisitsText, value); }
     public bool HasWebsites { get => _hasWebsites; private set => SetProperty(ref _hasWebsites, value); }
+    public bool IsPageLoading { get => _isPageLoading; private set => SetProperty(ref _isPageLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
 
     public async Task RefreshAsync()
     {
+        if (!_hasLoadedOnce)
+            IsPageLoading = true;
+
         _isLoading = true;
         try
         {
-            var settings = await _settingsRepository.GetSettingsAsync();
+            HasError = false;
+            ErrorMessage = string.Empty;
+            var settings = await _settingsService.GetCurrentAsync();
             _websiteTrackingEnabled = settings.WebsiteTrackingEnabled;
             OnPropertyChanged(nameof(WebsiteTrackingEnabled));
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Websites", "RefreshSettings", "Failed reading website settings.", ex);
         }
         finally
         {
             _isLoading = false;
         }
 
-        ApplyBridgeStatus(_browserBridge.CurrentStatus);
-
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var weekStart = today.AddDays(-6);
-
-        var allSites = await _websiteRepository.GetAllWebsitesAsync();
-        var todayRows = await _websiteRepository.GetDailyWebsiteUsageAsync(today);
-        var weekRows = await _websiteRepository.GetWebsiteUsageRangeAsync(weekStart, today);
-
-        var todayMap = todayRows.ToDictionary(r => r.WebsiteId);
-        var weekMap = weekRows.GroupBy(r => r.WebsiteId).ToDictionary(
-            g => g.Key,
-            g => new { Seconds = g.Sum(x => x.TotalActiveSeconds), Visits = g.Sum(x => x.VisitCount) });
-
-        TodayBrowsingText = DurationFormatter.FormatCompact(todayRows.Sum(r => r.TotalActiveSeconds));
-        WeekBrowsingText = DurationFormatter.FormatCompact(weekRows.Sum(r => r.TotalActiveSeconds));
-        TodayVisitsText = todayRows.Sum(r => r.VisitCount).ToString();
-
-        _allSites.Clear();
-        foreach (var site in allSites)
+        try
         {
-            todayMap.TryGetValue(site.Id, out var t);
-            weekMap.TryGetValue(site.Id, out var w);
+            ApplyBridgeStatus(_browserBridge.CurrentStatus);
 
-            _allSites.Add(new WebsiteRowViewModel(
-                site,
-                t?.TotalActiveSeconds ?? 0,
-                w?.Seconds ?? 0,
-                t?.VisitCount ?? 0,
-                w?.Visits ?? 0,
-                UpdateCategoryAsync,
-                UpdateExclusionAsync));
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var weekStart = today.AddDays(-6);
+
+            var allSites = await _websiteRepository.GetAllWebsitesAsync();
+            var todayRows = await _websiteRepository.GetDailyWebsiteUsageAsync(today);
+            var weekRows = await _websiteRepository.GetWebsiteUsageRangeAsync(weekStart, today);
+
+            var todayMap = todayRows.ToDictionary(r => r.WebsiteId);
+            var weekMap = weekRows.GroupBy(r => r.WebsiteId).ToDictionary(
+                g => g.Key,
+                g => new { Seconds = g.Sum(x => x.TotalActiveSeconds), Visits = g.Sum(x => x.VisitCount) });
+
+            TodayBrowsingText = DurationFormatter.FormatCompact(todayRows.Sum(r => r.TotalActiveSeconds));
+            WeekBrowsingText = DurationFormatter.FormatCompact(weekRows.Sum(r => r.TotalActiveSeconds));
+            TodayVisitsText = todayRows.Sum(r => r.VisitCount).ToString();
+
+            _allSites.Clear();
+            foreach (var site in allSites)
+            {
+                todayMap.TryGetValue(site.Id, out var t);
+                weekMap.TryGetValue(site.Id, out var w);
+
+                _allSites.Add(new WebsiteRowViewModel(
+                    site,
+                    t?.TotalActiveSeconds ?? 0,
+                    w?.Seconds ?? 0,
+                    t?.VisitCount ?? 0,
+                    w?.Visits ?? 0,
+                    UpdateCategoryAsync,
+                    UpdateExclusionAsync));
+            }
+
+            ApplyFilters();
+            _hasLoadedOnce = true;
         }
-
-        _allSites.Sort((a, b) =>
+        catch (Exception ex)
         {
-            var cmp = b.TodaySeconds.CompareTo(a.TodaySeconds);
-            return cmp != 0 ? cmp : b.WeekSeconds.CompareTo(a.WeekSeconds);
-        });
+            MindTrackLogger.Warning("Websites", "Refresh", "Failed loading website usage.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load website usage. Please try again.";
+        }
+        finally
+        {
+            IsPageLoading = false;
+        }
+    }
 
+    private void SortBy(string column)
+    {
+        if (string.Equals(_sortColumn, column, StringComparison.OrdinalIgnoreCase))
+            _sortDescending = !_sortDescending;
+        else
+        {
+            _sortColumn = column;
+            _sortDescending = !string.Equals(column, "Domain", StringComparison.OrdinalIgnoreCase);
+        }
         ApplyFilters();
     }
 
@@ -236,19 +295,34 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
         var query = SearchText.Trim();
         var catFilter = SelectedCategoryFilter;
 
-        FilteredWebsites.Clear();
-        foreach (var item in _allSites)
+        var matched = _allSites.Where(item =>
         {
             if (!string.IsNullOrEmpty(query) &&
                 !item.Domain.Contains(query, StringComparison.OrdinalIgnoreCase))
-                continue;
+                return false;
 
             if (!string.Equals(catFilter, "All", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(item.Category.ToString(), catFilter, StringComparison.OrdinalIgnoreCase))
-                continue;
+                return false;
 
+            return true;
+        });
+
+        IEnumerable<WebsiteRowViewModel> ordered = (_sortColumn, _sortDescending) switch
+        {
+            ("Domain", false) => matched.OrderBy(x => x.Domain, StringComparer.OrdinalIgnoreCase),
+            ("Domain", true) => matched.OrderByDescending(x => x.Domain, StringComparer.OrdinalIgnoreCase),
+            ("Week", false) => matched.OrderBy(x => x.WeekSeconds),
+            ("Week", true) => matched.OrderByDescending(x => x.WeekSeconds),
+            ("Visits", false) => matched.OrderBy(x => x.TodayVisits),
+            ("Visits", true) => matched.OrderByDescending(x => x.TodayVisits),
+            ("Today", false) => matched.OrderBy(x => x.TodaySeconds),
+            _ => matched.OrderByDescending(x => x.TodaySeconds).ThenByDescending(x => x.WeekSeconds)
+        };
+
+        FilteredWebsites.Clear();
+        foreach (var item in ordered)
             FilteredWebsites.Add(item);
-        }
 
         HasWebsites = FilteredWebsites.Count > 0;
     }
@@ -282,13 +356,16 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
             var ok = _browserBridge.RegisterNativeMessagingHosts(CustomExtensionId);
             if (ok)
             {
-                var settings = await _settingsRepository.GetSettingsAsync();
-                if (!settings.WebsiteTrackingEnabled)
+                var updated = await _settingsService.UpdateAsync(s => s.WebsiteTrackingEnabled = true);
+                _isLoading = true;
+                try
                 {
-                    settings.WebsiteTrackingEnabled = true;
-                    await _settingsRepository.SaveSettingsAsync(settings);
-                    _websiteTrackingEnabled = true;
+                    _websiteTrackingEnabled = updated.WebsiteTrackingEnabled;
                     OnPropertyChanged(nameof(WebsiteTrackingEnabled));
+                }
+                finally
+                {
+                    _isLoading = false;
                 }
                 SetupMessage = "Chrome & Edge native messaging host registered and Website Tracking enabled.";
             }
@@ -317,9 +394,7 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     {
         try
         {
-            var settings = await _settingsRepository.GetSettingsAsync();
-            settings.WebsiteTrackingEnabled = enabled;
-            await _settingsRepository.SaveSettingsAsync(settings);
+            await _settingsService.UpdateAsync(s => s.WebsiteTrackingEnabled = enabled);
         }
         catch (Exception ex)
         {
@@ -354,5 +429,6 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _browserBridge.StatusChanged -= _statusHandler;
+        _settingsService.SettingsChanged -= _settingsChangedHandler;
     }
 }

@@ -6,75 +6,139 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
         <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
-        <conv:NullToVisibilityConverter x:Key="NullToVis" Invert="True"/>
 
         <Style x:Key="PillButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
-            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
         </Style>
     </UserControl.Resources>
 
     <Grid>
-        <!-- Configuration & History Mode -->
+        <!-- Configuration & History Mode (Hero Timer + Primary Button at Top, Options Below) -->
         <ScrollViewer VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
                       Visibility="{Binding IsSessionRunning, Converter={StaticResource InvBoolToVis}}">
-            <StackPanel Margin="28,20,28,28">
-                <Grid Margin="0,0,0,18">
-                    <StackPanel>
-                        <TextBlock Text="Focus Mode"
-                                   FontFamily="{StaticResource DisplayFontFamily}"
-                                   FontSize="24"
-                                   FontWeight="SemiBold"/>
-                        <TextBlock Text="Block distracting apps and stay locked in on your primary objective."
-                                   FontSize="13"
+            <StackPanel Margin="24,16,24,24">
+                <!-- Header -->
+                <StackPanel Margin="0,0,0,16">
+                    <TextBlock Text="Focus Mode" Style="{StaticResource PageTitleStyle}"/>
+                    <TextBlock Text="Block distracting apps and stay locked in on your primary objective."
+                               FontSize="{StaticResource FontSizeCaption}"
+                               Foreground="{DynamicResource SecondaryTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
+                               Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <!-- Loading State -->
+                <ProgressBar Style="{StaticResource LoadingBarStyle}"
+                             Margin="0,0,0,12"
+                             AutomationProperties.Name="Loading Focus Mode"
+                             Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
+
+                <!-- Error State -->
+                <Border Style="{StaticResource ErrorBannerStyle}"
+                        Margin="0,0,0,16"
+                        Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding ErrorMessage}"
+                                   FontSize="{StaticResource FontSizeBody}"
+                                   Foreground="{DynamicResource DangerTextBrush}"
+                                   TextWrapping="Wrap"
+                                   TextTrimming="None"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,12,0"/>
+                        <Button Grid.Column="1"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Content="Retry"
+                                Command="{Binding RetryCommand}"
+                                AutomationProperties.Name="Retry Loading Focus Mode"/>
+                    </Grid>
+                </Border>
+
+                <!-- HERO: One Large Timer + One Primary Button -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16" Padding="24">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="{Binding ObjectiveInput}"
+                                   FontSize="{StaticResource FontSizeSubhead}"
+                                   FontWeight="SemiBold"
                                    Foreground="{DynamicResource SecondaryTextBrush}"
-                                   Margin="0,4,0,0"/>
-                    </StackPanel>
+                                   HorizontalAlignment="Center"
+                                   Margin="0,0,0,12"/>
 
-                    <!-- Quick Focus Stats -->
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Border Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,8" Margin="0,0,8,0">
-                            <StackPanel>
-                                <TextBlock Text="TODAY" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                <TextBlock Text="{Binding TodayFocusedText}" FontSize="15" FontWeight="SemiBold"/>
-                            </StackPanel>
+                        <Border Width="168" Height="168"
+                                CornerRadius="84"
+                                BorderBrush="{DynamicResource PrimaryAccentBrush}"
+                                BorderThickness="6"
+                                Background="{DynamicResource CardElevatedBrush}"
+                                HorizontalAlignment="Center"
+                                Margin="0,0,0,16">
+                            <TextBlock Text="{Binding IdleCountdownText}"
+                                       FontFamily="{StaticResource DisplayFontFamily}"
+                                       FontSize="{StaticResource FontSizeHero}"
+                                       FontWeight="SemiBold"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
                         </Border>
-                        <Border Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,8" Margin="0,0,8,0">
-                            <StackPanel>
-                                <TextBlock Text="SESSIONS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                <TextBlock Text="{Binding TodaySessionsText}" FontSize="15" FontWeight="SemiBold"/>
-                            </StackPanel>
-                        </Border>
-                        <Border Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,8">
-                            <StackPanel>
-                                <TextBlock Text="STREAK" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                <TextBlock Text="{Binding StreakText}" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentBrush}"/>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </Grid>
 
-                <!-- Config Split -->
-                <Grid Margin="0,0,0,18">
+                        <Button Style="{StaticResource PrimaryButtonStyle}"
+                                Content="Start Focus Session"
+                                Command="{Binding StartFocusCommand}"
+                                AutomationProperties.Name="Start Focus Session"
+                                MinWidth="220"
+                                HorizontalAlignment="Center"
+                                Margin="0,0,0,16"/>
+
+                        <WrapPanel HorizontalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,24,4">
+                                <TextBlock Text="Today: " FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                <TextBlock Text="{Binding TodayFocusedText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,24,4">
+                                <TextBlock Text="Sessions: " FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                <TextBlock Text="{Binding TodaySessionsText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <TextBlock Text="Streak: " FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                <TextBlock Text="{Binding StreakText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentTextBrush}"/>
+                            </StackPanel>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Options Below -->
+                <Grid x:Name="OptionsGrid" Margin="0,0,0,16">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="1.1*"/>
-                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition x:Name="OptionsSpacerCol" Width="16"/>
                         <ColumnDefinition Width="1*"/>
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition x:Name="OptionsSpacerRow" Height="0"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
 
                     <!-- Left: Session Parameters -->
-                    <Border Grid.Column="0" Style="{StaticResource SurfaceCardStyle}">
+                    <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}">
                         <StackPanel>
-                            <TextBlock Text="SESSION CONFIGURATION" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,14"/>
+                            <TextBlock Text="SESSION OPTIONS" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
 
-                            <TextBlock Text="Focus Objective" FontSize="12.5" FontWeight="Medium" Margin="0,0,0,6"/>
+                            <TextBlock Text="Focus Objective" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" Margin="0,0,0,8"/>
                             <TextBox Style="{StaticResource ModernTextBoxStyle}"
                                      Text="{Binding ObjectiveInput, UpdateSourceTrigger=PropertyChanged}"
                                      Tag="What are you focusing on?"
+                                     AutomationProperties.Name="Focus Objective"
                                      Margin="0,0,0,16"/>
 
-                            <TextBlock Text="Duration" FontSize="12.5" FontWeight="Medium" Margin="0,0,0,8"/>
+                            <TextBlock Text="Duration" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" Margin="0,0,0,8"/>
                             <WrapPanel Margin="0,0,0,12">
-                                <Button Content="15m" Command="{Binding SelectDurationCommand}" CommandParameter="15" Margin="0,0,6,6">
+                                <Button Content="15m" Command="{Binding SelectDurationCommand}" CommandParameter="15" AutomationProperties.Name="15 Minutes" Margin="0,0,8,8">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -86,7 +150,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="25m" Command="{Binding SelectDurationCommand}" CommandParameter="25" Margin="0,0,6,6">
+                                <Button Content="25m" Command="{Binding SelectDurationCommand}" CommandParameter="25" AutomationProperties.Name="25 Minutes" Margin="0,0,8,8">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -98,7 +162,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="45m" Command="{Binding SelectDurationCommand}" CommandParameter="45" Margin="0,0,6,6">
+                                <Button Content="45m" Command="{Binding SelectDurationCommand}" CommandParameter="45" AutomationProperties.Name="45 Minutes" Margin="0,0,8,8">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -110,7 +174,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="60m" Command="{Binding SelectDurationCommand}" CommandParameter="60" Margin="0,0,6,6">
+                                <Button Content="60m" Command="{Binding SelectDurationCommand}" CommandParameter="60" AutomationProperties.Name="60 Minutes" Margin="0,0,8,8">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -122,7 +186,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="Custom" Command="{Binding SelectDurationCommand}" Margin="0,0,0,6">
+                                <Button Content="Custom" Command="{Binding SelectDurationCommand}" AutomationProperties.Name="Custom Duration" Margin="0,0,0,8">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -136,16 +200,22 @@
                                 </Button>
                             </WrapPanel>
 
-                            <Grid Margin="0,0,0,14" Visibility="{Binding IsCustomDuration, Converter={StaticResource BoolToVis}}">
-                                <Slider Minimum="5" Maximum="180" TickFrequency="5" IsSnapToTickEnabled="True"
-                                        Value="{Binding CustomDurationMinutes, Mode=TwoWay}" Margin="0,0,70,0" VerticalAlignment="Center"/>
-                                <TextBlock Text="{Binding CustomDurationMinutes, StringFormat='{}{0} min'}"
-                                           HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                            <Grid Margin="0,0,0,16" Visibility="{Binding IsCustomDuration, Converter={StaticResource BoolToVis}}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Slider Grid.Column="0" Minimum="5" Maximum="180" TickFrequency="5" IsSnapToTickEnabled="True"
+                                        Value="{Binding CustomDurationMinutes, Mode=TwoWay}"
+                                        AutomationProperties.Name="Custom Focus Duration Minutes"
+                                        VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <TextBlock Grid.Column="1" Text="{Binding CustomDurationMinutes, StringFormat='{}{0} min'}"
+                                           FontSize="{StaticResource FontSizeBody}" VerticalAlignment="Center" FontWeight="SemiBold"/>
                             </Grid>
 
-                            <TextBlock Text="Break After Focus" FontSize="12.5" FontWeight="Medium" Margin="0,0,0,8"/>
+                            <TextBlock Text="Break After Focus" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" Margin="0,0,0,8"/>
                             <WrapPanel Margin="0,0,0,16">
-                                <Button Content="None" Command="{Binding SelectBreakCommand}" CommandParameter="0" Margin="0,0,6,0">
+                                <Button Content="None" Command="{Binding SelectBreakCommand}" CommandParameter="0" AutomationProperties.Name="No Post-Focus Break" Margin="0,0,8,4">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -157,7 +227,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="5m" Command="{Binding SelectBreakCommand}" CommandParameter="5" Margin="0,0,6,0">
+                                <Button Content="5m" Command="{Binding SelectBreakCommand}" CommandParameter="5" AutomationProperties.Name="5 Minute Break" Margin="0,0,8,4">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -169,7 +239,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="10m" Command="{Binding SelectBreakCommand}" CommandParameter="10" Margin="0,0,6,0">
+                                <Button Content="10m" Command="{Binding SelectBreakCommand}" CommandParameter="10" AutomationProperties.Name="10 Minute Break" Margin="0,0,8,4">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -181,7 +251,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="15m" Command="{Binding SelectBreakCommand}" CommandParameter="15">
+                                <Button Content="15m" Command="{Binding SelectBreakCommand}" CommandParameter="15" AutomationProperties.Name="15 Minute Break" Margin="0,0,0,4">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
                                             <Style.Triggers>
@@ -195,31 +265,31 @@
                                 </Button>
                             </WrapPanel>
 
-                            <Grid Margin="0,0,0,18">
-                                <StackPanel Margin="0,0,50,0">
-                                    <TextBlock Text="Strict Focus Shield" FontSize="13" FontWeight="Medium"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                    <TextBlock Text="Strict Focus Shield" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
                                     <TextBlock Text="Strict actively minimizes blocked apps via Win32. When off, uses Flexible soft-block reminders."
-                                               FontSize="11.5" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
+                                               FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                                 </StackPanel>
-                                <CheckBox Style="{StaticResource SwitchCheckBoxStyle}"
-                                          HorizontalAlignment="Right"
-                                          IsChecked="{Binding IsStrictMode, Mode=TwoWay}"/>
+                                <CheckBox Grid.Column="1"
+                                          Style="{StaticResource SwitchCheckBoxStyle}"
+                                          VerticalAlignment="Center"
+                                          IsChecked="{Binding IsStrictMode, Mode=TwoWay}"
+                                          AutomationProperties.Name="Enable Strict Focus Shield"/>
                             </Grid>
-
-                            <Button Style="{StaticResource PrimaryButtonStyle}"
-                                    Command="{Binding StartFocusCommand}"
-                                    Padding="16,11">
-                                <TextBlock Text="Start Focus Session" Foreground="#FFFFFF" FontSize="14" FontWeight="SemiBold"/>
-                            </Button>
                         </StackPanel>
                     </Border>
 
                     <!-- Right: Blocklist Configuration -->
-                    <Border Grid.Column="2" Style="{StaticResource SurfaceCardStyle}">
+                    <Border x:Name="BlocklistCard" Grid.Column="2" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}">
                         <StackPanel>
-                            <TextBlock Text="APPLICATIONS TO BLOCK" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"/>
+                            <TextBlock Text="APPLICATIONS TO BLOCK" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
 
-                            <Grid Margin="0,0,0,10">
+                            <Grid Margin="0,0,0,12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="8"/>
@@ -227,89 +297,117 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBox Grid.Column="0" Style="{StaticResource ModernTextBoxStyle}"
                                          Text="{Binding CustomExeInput, UpdateSourceTrigger=PropertyChanged}"
-                                         Tag="Add executable (e.g. discord.exe)"/>
-                                <Button Grid.Column="2" Style="{StaticResource SecondaryButtonStyle}" Content="Add" Command="{Binding AddCustomExeCommand}"/>
+                                         Tag="Add executable (e.g. discord.exe)"
+                                         AutomationProperties.Name="Custom Executable to Block"/>
+                                <Button Grid.Column="2" Style="{StaticResource SecondaryButtonStyle}" Content="Add" Command="{Binding AddCustomExeCommand}" AutomationProperties.Name="Add Executable to Blocklist"/>
                             </Grid>
 
-                            <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" Margin="0,0,0,14">
-                                <ItemsControl ItemsSource="{Binding BlockCandidates}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Grid Margin="0,0,0,8">
-                                                <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" VerticalAlignment="Center" Cursor="Hand">
-                                                    <StackPanel Orientation="Horizontal" Margin="6,0,0,0">
-                                                        <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,7,0" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
-                                                        <TextBlock Text="{Binding DisplayName}" FontSize="12.5" VerticalAlignment="Center"/>
-                                                        <TextBlock Text="{Binding ExecutableName, StringFormat=' ({0})'}" FontSize="11" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
-                                                    </StackPanel>
-                                                </CheckBox>
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </ScrollViewer>
+                            <ListView ItemsSource="{Binding BlockCandidates}"
+                                      MaxHeight="190"
+                                      Background="Transparent"
+                                      BorderThickness="0"
+                                      Margin="0,0,0,16"
+                                      VirtualizingStackPanel.IsVirtualizing="True"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                      AutomationProperties.Name="Applications to Block">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Padding" Value="4,4"/>
+                                        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  Cursor="Hand"
+                                                  AutomationProperties.Name="{Binding DisplayName, StringFormat='Block {0}'}">
+                                            <StackPanel Orientation="Horizontal" Margin="8,0,0,0">
+                                                <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,8,0" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding ExecutableName, StringFormat=' ({0})'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </CheckBox>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
 
-                            <TextBlock Text="WEBSITES TO BLOCK (CHROME &amp; EDGE)" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,6"/>
+                            <TextBlock Text="WEBSITES TO BLOCK (CHROME &amp; EDGE)" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,8"/>
                             <TextBox Style="{StaticResource ModernTextBoxStyle}"
                                      Text="{Binding BlockedWebsitesInput, UpdateSourceTrigger=PropertyChanged}"
-                                     Tag="e.g. youtube.com, reddit.com"/>
+                                     Tag="e.g. youtube.com, reddit.com"
+                                     AutomationProperties.Name="Websites to Block"/>
                             <TextBlock Text="Enforced in Chrome &amp; Edge during Strict Focus Mode when the MindTrack extension is connected."
-                                       FontSize="11" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,5,0,0"/>
+                                       FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,8,0,0"/>
                         </StackPanel>
                     </Border>
                 </Grid>
 
-                <!-- Focus History -->
+                <!-- Focus History (Virtualized) -->
                 <Border Style="{StaticResource SurfaceCardStyle}" Padding="0">
                     <StackPanel>
-                        <TextBlock Text="RECENT FOCUS SESSIONS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" Margin="20,14,20,10"/>
+                        <TextBlock Text="RECENT FOCUS SESSIONS" Style="{StaticResource SectionHeadingStyle}" Margin="16,16,16,8"/>
 
                         <TextBlock Text="No focus sessions recorded yet. Start your first session above."
-                                   HorizontalAlignment="Center" Margin="0,16,0,22" FontSize="12.5"
+                                   HorizontalAlignment="Center" Margin="16,16,16,24" FontSize="{StaticResource FontSizeBody}"
                                    Foreground="{DynamicResource MutedTextBrush}"
+                                   TextWrapping="Wrap"
+                                   TextTrimming="None"
                                    Visibility="{Binding HasHistory, Converter={StaticResource InvBoolToVis}}"/>
 
-                        <ItemsControl ItemsSource="{Binding RecentSessions}" Visibility="{Binding HasHistory, Converter={StaticResource BoolToVis}}">
-                            <ItemsControl.ItemTemplate>
+                        <ListView ItemsSource="{Binding RecentSessions}"
+                                  MaxHeight="320"
+                                  Background="Transparent"
+                                  BorderThickness="0"
+                                  Padding="8,0,8,8"
+                                  ItemContainerStyle="{StaticResource ModernListViewItemStyle}"
+                                  VirtualizingStackPanel.IsVirtualizing="True"
+                                  VirtualizingStackPanel.VirtualizationMode="Recycling"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                  AutomationProperties.Name="Recent Focus Sessions"
+                                  Visibility="{Binding HasHistory, Converter={StaticResource BoolToVis}}">
+                            <ListView.ItemTemplate>
                                 <DataTemplate>
-                                    <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,1,0,0" Padding="20,10">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="1.6*"/>
-                                                <ColumnDefinition Width="1*"/>
-                                                <ColumnDefinition Width="0.8*"/>
-                                                <ColumnDefinition Width="0.9*"/>
-                                                <ColumnDefinition Width="0.9*"/>
-                                                <ColumnDefinition Width="0.8*"/>
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="{Binding Objective}" FontSize="13" FontWeight="Medium"/>
-                                            <TextBlock Grid.Column="1" Text="{Binding DateText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                            <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="12.5" FontWeight="SemiBold"/>
-                                            <TextBlock Grid.Column="3" Text="{Binding ModeText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                            <TextBlock Grid.Column="4" Text="{Binding StatusText}" FontSize="12" Foreground="{DynamicResource SecondaryAccentBrush}"/>
-                                            <TextBlock Grid.Column="5" Text="{Binding BlockedAttempts, StringFormat='{}{0} blocked'}" FontSize="12" Foreground="{DynamicResource MutedTextBrush}"/>
-                                        </Grid>
-                                    </Border>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.6*"/>
+                                            <ColumnDefinition Width="1*"/>
+                                            <ColumnDefinition Width="0.8*"/>
+                                            <ColumnDefinition Width="0.9*"/>
+                                            <ColumnDefinition Width="0.9*"/>
+                                            <ColumnDefinition Width="0.8*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding Objective}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding DateText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding ModeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding StatusText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryAccentTextBrush}" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="5" Text="{Binding BlockedAttempts, StringFormat='{}{0} blocked'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}"/>
+                                    </Grid>
                                 </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                            </ListView.ItemTemplate>
+                        </ListView>
                     </StackPanel>
                 </Border>
             </StackPanel>
         </ScrollViewer>
 
         <!-- Distraction-Free Active Focus Screen -->
-        <Grid Visibility="{Binding IsSessionRunning, Converter={StaticResource BoolToVis}}">
-            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Visibility="{Binding IsSessionRunning, Converter={StaticResource BoolToVis}}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520" Margin="24">
                 <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
-                        CornerRadius="8" Padding="12,5" HorizontalAlignment="Center" Margin="0,0,0,16">
-                    <TextBlock Text="{Binding StateBadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentBrush}"/>
+                        CornerRadius="{StaticResource StandardCornerRadius}" Padding="12,4" HorizontalAlignment="Center" Margin="0,0,0,16">
+                    <TextBlock Text="{Binding StateBadgeText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentBrush}"/>
                 </Border>
 
                 <TextBlock Text="{Binding ActiveObjective}"
                            FontFamily="{StaticResource DisplayFontFamily}"
-                           FontSize="26" FontWeight="SemiBold"
-                           HorizontalAlignment="Center" Margin="0,0,0,22"/>
+                           FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold"
+                           TextWrapping="Wrap"
+                           TextTrimming="None"
+                           HorizontalAlignment="Center" Margin="0,0,0,24"/>
 
                 <!-- Progress Ring + Countdown -->
                 <Grid Width="220" Height="220" HorizontalAlignment="Center" Margin="0,0,0,24">
@@ -325,10 +423,10 @@
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                         <TextBlock Text="{Binding CountdownText}"
                                    FontFamily="{StaticResource DisplayFontFamily}"
-                                   FontSize="44" FontWeight="SemiBold"
+                                   FontSize="{StaticResource FontSizeHero}" FontWeight="SemiBold"
                                    HorizontalAlignment="Center"/>
                         <TextBlock Text="{Binding BlockedAttempts, StringFormat='{}{0} distractions blocked'}"
-                                   FontSize="11.5"
+                                   FontSize="{StaticResource FontSizeCaption}"
                                    Foreground="{DynamicResource SecondaryTextBrush}"
                                    HorizontalAlignment="Center"
                                    Margin="0,4,0,0"/>
@@ -336,25 +434,26 @@
                 </Grid>
 
                 <TextBlock Text="{Binding LastDistractionAlert}"
-                           FontSize="12.5"
-                           Foreground="{DynamicResource WarningBrush}"
+                           FontSize="{StaticResource FontSizeBody}"
+                           Foreground="{DynamicResource WarningTextBrush}"
                            HorizontalAlignment="Center"
                            TextWrapping="Wrap"
-                           Margin="0,0,0,14"
+                           TextTrimming="None"
+                           Margin="0,0,0,16"
                            Visibility="{Binding LastDistractionAlert, Converter={StaticResource NotNullToVis}}"/>
 
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                    <Button Style="{StaticResource SecondaryButtonStyle}"
+                <WrapPanel HorizontalAlignment="Center">
+                    <Button Style="{StaticResource PrimaryButtonStyle}"
                             Content="{Binding PauseResumeLabel}"
                             Command="{Binding PauseResumeCommand}"
-                            Padding="22,10" Margin="0,0,10,0"/>
-                    <Button Style="{StaticResource PrimaryButtonStyle}"
+                            AutomationProperties.Name="{Binding PauseResumeLabel}"
+                            Margin="0,0,8,0"/>
+                    <Button Style="{StaticResource SecondaryButtonStyle}"
+                            Content="End Session"
                             Command="{Binding EndSessionCommand}"
-                            Padding="22,10">
-                        <TextBlock Text="End Session" Foreground="#FFFFFF" FontWeight="SemiBold"/>
-                    </Button>
-                </StackPanel>
+                            AutomationProperties.Name="End Focus Session"/>
+                </WrapPanel>
             </StackPanel>
-        </Grid>
+        </ScrollViewer>
     </Grid>
 </UserControl>

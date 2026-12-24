@@ -3,7 +3,8 @@
 MindTrack is built with a strict **local-first, privacy-first architecture**.
 
 ## What MindTrack Collects Locally
-- **Application Usage**: Executable filename, application display name, active duration, idle duration, and session timestamps stored exclusively in `%LocalAppData%\MindTrack\mindtrack.db`.
+- **Application Usage**: Executable filename, application display name, active duration, idle duration, and session timestamps stored exclusively in `%LocalAppData%\MindTrack\mindtrack.db` (unencrypted SQLite under your local Windows profile; tracking begins only after explicit first-run consent).
+- **Inactivity & Media Awareness**: Uses local Windows APIs (`GetLastInputInfo`, XInput gamepad packet counters, fullscreen state, and foreground WASAPI active audio session peak booleans) strictly to determine whether you are idle. Zero audio streams, keystrokes, or screen pixels are recorded.
 - **Optional Website Tracking**: When enabled by the user and connected via the Chrome/Edge extension, MindTrack records only the active focused non-incognito domain name (e.g., `github.com`), active duration, and visit counts.
 
 ## What MindTrack Never Collects
@@ -21,4 +22,6 @@ MindTrack is built with a strict **local-first, privacy-first architecture**.
 The Chrome/Microsoft Edge companion extension communicates with MindTrack exclusively via Chrome/Edge Native Messaging (`MindTrack.NativeHost.exe`) and a current-user ACL-restricted Windows Named Pipe (`MindTrack_BrowserBridge_<User>`), with no open network ports.
 
 ## User Control & Data Deletion
-You can export your data (CSV or PDF), configure automatic retention pruning (`30–365` days), back up your SQLite database, clear recorded website history separately, or permanently delete all recorded usage history directly from **Settings**.
+You can export your usage history (`CSV` from Settings or `CSV`/`PDF` from Screen Time), restore a local backup, configure automatic retention pruning (`30–365` days), clear recorded website domains & history separately, or permanently delete all recorded usage history directly from **Settings**:
+- **Clear Website History**: Permanently deletes recorded website domains, daily domain summaries, and hourly website sessions from SQLite.
+- **Delete Usage History**: Permanently deletes recorded application names/history, website domains/history, focus sessions, break logs, wellbeing scores, resets achievement progress, checkpoints/vacuums the SQLite WAL, and removes `.corrupt.*` recovery copies. Automatic database backup files (`%LocalAppData%\MindTrack\backups\`) and custom usage limits are preserved unless you explicitly check the options to remove them too.

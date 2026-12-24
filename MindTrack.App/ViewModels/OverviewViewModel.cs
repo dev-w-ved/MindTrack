@@ -66,6 +66,11 @@ public sealed class OverviewViewModel : ObservableObject
 
     private bool _hasActivityData;
     private bool _hasTopApps;
+    private bool _hasInsights;
+    private bool _isLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
     private string _websiteSummaryText = "No browser activity yet";
     private string _currentAppBanner = "Waiting for window activity...";
     private TrackingState _trackingState = TrackingState.Stopped;
@@ -170,6 +175,27 @@ public sealed class OverviewViewModel : ObservableObject
 
     public bool HasActivityData { get => _hasActivityData; private set => SetProperty(ref _hasActivityData, value); }
     public bool HasTopApps { get => _hasTopApps; private set => SetProperty(ref _hasTopApps, value); }
+    public bool HasInsights { get => _hasInsights; private set => SetProperty(ref _hasInsights, value); }
+    public bool IsLoading
+    {
+        get => _isLoading;
+        private set
+        {
+            if (SetProperty(ref _isLoading, value))
+                OnPropertyChanged(nameof(IsEmptyState));
+        }
+    }
+    public bool HasError
+    {
+        get => _hasError;
+        private set
+        {
+            if (SetProperty(ref _hasError, value))
+                OnPropertyChanged(nameof(IsEmptyState));
+        }
+    }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
+    public bool IsEmptyState => !IsLoading && !HasError && !HasActivityData && !HasTopApps;
     public string WebsiteSummaryText { get => _websiteSummaryText; private set => SetProperty(ref _websiteSummaryText, value); }
     public string CurrentAppBanner { get => _currentAppBanner; private set => SetProperty(ref _currentAppBanner, value); }
     public TrackingState TrackingState { get => _trackingState; private set => SetProperty(ref _trackingState, value); }
@@ -194,8 +220,16 @@ public sealed class OverviewViewModel : ObservableObject
 
     public async Task RefreshAsync()
     {
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var snapshot = await _tracker.GetDashboardSnapshotAsync(today);
+        if (!_hasLoadedOnce)
+            IsLoading = true;
+
+        try
+        {
+            HasError = false;
+            ErrorMessage = string.Empty;
+
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var snapshot = await _tracker.GetDashboardSnapshotAsync(today);
 
         DateSubtitle = DateTime.Now.ToString("dddd, MMM d");
         TrackingState = snapshot.TrackingState;
@@ -324,15 +358,17 @@ public sealed class OverviewViewModel : ObservableObject
             WebsiteSummaryText = "Unavailable";
         }
 
-        // Smart Insights
+        // Smart Insights (capped at 2)
         SmartInsights.Clear();
-        foreach (var insight in snapshot.SmartInsights)
+        foreach (var insight in snapshot.SmartInsights.Take(2))
         {
             SmartInsights.Add(insight);
         }
+        HasInsights = SmartInsights.Count > 0;
 
         // Update hourly LiveCharts2 ObservableValues in-place (zero series reallocation)
         HasActivityData = snapshot.TotalActiveSeconds > 0;
+        OnPropertyChanged(nameof(IsEmptyState));
         for (var h = 0; h < 24 && h < snapshot.HourlyActivity.Count; h++)
         {
             var mins = snapshot.HourlyActivity[h].ActiveMinutes;
@@ -341,13 +377,26 @@ public sealed class OverviewViewModel : ObservableObject
                 _hourlyValues[h].Value = mins;
             }
         }
+
+            _hasLoadedOnce = true;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Overview", "Refresh", "Failed refreshing overview dashboard.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load today's screen-time summary. Please try again.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
     }
 
     private void RebuildChartAxes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0x92, 0x94, 0x9D) : new SKColor(0x5C, 0x62, 0x70));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x25, 0x29, 0x33) : new SKColor(0xE4, 0xE7, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
         {
             StrokeThickness = 1
         };
@@ -365,7 +414,7 @@ public sealed class OverviewViewModel : ObservableObject
             {
                 Labels = labels,
                 LabelsPaint = labelPaint,
-                TextSize = 11,
+                TextSize = 12,
                 ForceStepToMin = true,
                 MinStep = 1,
                 SeparatorsPaint = null
@@ -379,7 +428,7 @@ public sealed class OverviewViewModel : ObservableObject
                 MinLimit = 0,
                 MaxLimit = 60,
                 LabelsPaint = labelPaint,
-                TextSize = 11,
+                TextSize = 12,
                 Labeler = val => $"{val:0}m",
                 SeparatorsPaint = gridPaint
             }

@@ -826,6 +826,520 @@ public sealed class ProductionHardeningTests : IDisposable
         Assert.InRange(sizeBytes, 4096, 512 * 1024);
     }
 
+    [Fact]
+    public async Task SettingsService_ConcurrentUpdatesAndWebsiteToggle_DoNotUndoEnginePause()
+    {
+        var dbPath = Path.Combine(_tempDir, "c1_settings.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "c1_bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        using var settingsService = new SettingsService(settingsRepo);
+        var fg = new HealthyForegroundMonitor();
+        var idle = new ConstantIdleDetector();
+        var sys = new StubSystemEventMonitor();
+
+        await using var engine = new UsageTrackingEngine(
+            fg, idle, sys, usageRepo, settingsRepo, new Milestone1InsightsService(), settingsService, websiteRepo);
+        await using var bridge = new BrowserBridgeServer(
+            websiteRepo, settingsRepo, wellbeingRepo, engine, new DummyFocusManager(),
+            $"MindTrack_C1Pipe_{Guid.NewGuid():N}", settingsService);
+
+        await engine.StartAsync();
+        await engine.PauseAsync();
+        Assert.True(engine.IsPaused);
+        Assert.Equal(TrackingState.Paused, engine.CurrentState);
+
+        // Simulate Settings changing goal & BrowserBridge changing website tracking while engine is paused.
+        await settingsService.UpdateAsync(s => s.DailyGoalMinutes = 240);
+        await bridge.ProcessIncomingMessageJsonAsync("""{"type":"set_enabled","enabled":true}""");
+
+        var latest = await settingsService.GetCurrentAsync();
+        Assert.False(latest.TrackingEnabled);
+        Assert.Equal(240, latest.DailyGoalMinutes);
+        Assert.True(latest.WebsiteTrackingEnabled);
+        Assert.True(engine.IsPaused);
+        Assert.Equal(TrackingState.Paused, engine.CurrentState);
+    }
+
+    [Fact]
+    public async Task UsageTrackingEngine_BreakState_IsTransientAndDoesNotPersistPause()
+    {
+        var dbPath = Path.Combine(_tempDir, "c2_break.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "c2_bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        using var settingsService = new SettingsService(settingsRepo);
+        var fg = new HealthyForegroundMonitor();
+        var idle = new ConstantIdleDetector();
+        var sys = new StubSystemEventMonitor();
+
+        await using var engine = new UsageTrackingEngine(
+            fg, idle, sys, usageRepo, settingsRepo, new Milestone1InsightsService(), settingsService);
+        await engine.StartAsync();
+        Assert.Equal(TrackingState.Active, engine.CurrentState);
+
+        await engine.StartBreakAsync(TimeSpan.FromSeconds(5));
+        Assert.True(engine.IsOnBreak);
+        Assert.False(engine.IsPaused);
+        Assert.Equal(TrackingState.Paused, engine.CurrentState);
+
+        // On disk, TrackingEnabled must remain true so restart/reboot after crash never leaves tracking paused.
+        Assert.True((await settingsRepo.GetSettingsAsync()).TrackingEnabled);
+
+        await engine.EndBreakAsync();
+        Assert.False(engine.IsOnBreak);
+        Assert.Equal(TrackingState.Active, engine.CurrentState);
+    }
+
+    [Fact]
+    public async Task DeleteAllUsageHistoryAndClearWebsites_RemovesDomainAndAppLists_WithExplicitBackupChoice()
+    {
+        var dbPath = Path.Combine(_tempDir, "c3_delete.db");
+        var backupDir = Path.Combine(_tempDir, "c3_bak");
+        var options = new DatabaseOptions(dbPath, backupDir);
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var todayStr = today.ToString("yyyy-MM-dd");
+
+        var app = await usageRepo.UpsertApplicationAsync("secretapp.exe", "Secret App", @"C:\Apps\secretapp.exe", AppCategory.Productive, now);
+        await usageRepo.PersistSessionsBatchAsync([
+            new UsageSession
+            {
+                SessionGroupId = Guid.NewGuid().ToString("N"),
+                AppId = app.Id,
+                StartUtc = now.AddMinutes(-5),
+                EndUtc = now,
+                LocalDate = todayStr,
+                LocalHour = now.ToLocalTime().Hour,
+                ActiveSeconds = 300,
+                EndReason = SessionEndReason.AppSwitched
+            }
+        ]);
+
+        var site = await websiteRepo.UpsertWebsiteAsync("example-private.org", AppCategory.Neutral, now);
+        await websiteRepo.RecordWebsiteActivityAsync(site.Id, todayStr, now.ToLocalTime().Hour, 120, 1, now);
+        await wellbeingRepo.UpsertLimitAsync(new UsageLimitRule
+        {
+            TargetType = LimitTargetType.Website,
+            TargetKey = "example-private.org",
+            DisplayName = "example-private.org",
+            DailyLimitMinutes = 30,
+            IsEnabled = true
+        });
+
+        var backupPath = await usageRepo.CreateDatabaseBackupAsync(backupDir);
+        var corruptArtifact = Path.Combine(_tempDir, "c3_delete.corrupt.20261223-010101.db");
+        await File.WriteAllBytesAsync(corruptArtifact, [1, 2, 3, 4]);
+
+        // ClearWebsiteHistoryAsync must erase visited Websites rows too.
+        await websiteRepo.ClearWebsiteHistoryAsync();
+        Assert.Empty(await websiteRepo.GetAllWebsitesAsync());
+        Assert.Empty(await websiteRepo.GetDailyWebsiteUsageAsync(today));
+
+        // Re-seed domain, then test DeleteAllUsageHistoryAsync preserving backups & limits by default.
+        await websiteRepo.UpsertWebsiteAsync("another-private.net", AppCategory.Social, now);
+        await usageRepo.DeleteAllUsageHistoryAsync(deleteBackups: false, deleteLimits: false);
+
+        Assert.Empty(await usageRepo.GetAllApplicationsAsync());
+        Assert.Empty(await websiteRepo.GetAllWebsitesAsync());
+        Assert.False(File.Exists(corruptArtifact));
+        Assert.True(File.Exists(backupPath));
+        Assert.Single(await wellbeingRepo.GetAllLimitsAsync());
+
+        // Now test explicit deletion including backups & custom limits.
+        await usageRepo.DeleteAllUsageHistoryAsync(deleteBackups: true, deleteLimits: true);
+        Assert.False(File.Exists(backupPath));
+        Assert.Empty(await wellbeingRepo.GetAllLimitsAsync());
+    }
+
+    [Fact]
+    public async Task UsageTrackingEngine_MediaAwareIdle_RespectsKeepActiveDuringMediaSetting()
+    {
+        var dbPath = Path.Combine(_tempDir, "c6_media.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "c6_bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        using var settingsService = new SettingsService(settingsRepo);
+        var fg = new HealthyForegroundMonitor();
+        var idle = new MediaAwareStubIdleDetector { SimulatedInputIdle = TimeSpan.FromSeconds(300), SimulatedMediaActive = true };
+        var sys = new StubSystemEventMonitor();
+
+        await using var engine = new UsageTrackingEngine(
+            fg, idle, sys, usageRepo, settingsRepo, new Milestone1InsightsService(), settingsService);
+        await engine.StartAsync();
+
+        // Even after 300s without mouse/keyboard, media activity keeps state Active.
+        Assert.Equal(TrackingState.Active, engine.CurrentState);
+
+        // Disabling KeepActiveDuringMedia transitions cleanly to Idle on re-evaluation.
+        await settingsService.UpdateAsync(s => s.KeepActiveDuringMedia = false);
+        await Task.Delay(120);
+        Assert.Equal(TrackingState.Idle, engine.CurrentState);
+
+        // Real Windows hardware probe sanity check (must not throw in any Windows session).
+        var realDetector = new MindTrack.Tracking.IdleDetection.Win32IdleDetector();
+        _ = realDetector.IsIdle(TimeSpan.FromSeconds(1), keepActiveDuringMedia: true, Environment.ProcessId, "testhost.exe");
+    }
+
+    [Fact]
+    public void SessionTimeAccumulator_MarkFlushed_PreservesDeltaAccruedBeforeClose()
+    {
+        var acc = new SessionTimeAccumulator(TimeZoneInfo.Utc, maxStepGap: TimeSpan.FromSeconds(60));
+        var app1 = new AppRecord { Id = 1, ExecutableName = "code.exe", DisplayName = "VS Code" };
+        var app2 = new AppRecord { Id = 2, ExecutableName = "chrome.exe", DisplayName = "Chrome" };
+
+        var t0 = new DateTimeOffset(2026, 12, 23, 10, 0, 0, TimeSpan.Zero);
+        long mono = 10_000_000;
+
+        acc.AdvanceMonotonic(t0, mono, TrackingState.Active, app1);
+        mono += 10 * Stopwatch.Frequency;
+        acc.AdvanceMonotonic(t0.AddSeconds(10), mono, TrackingState.Active, app1);
+
+        // Snapshot taken while slice is open at 10s
+        var firstSnapshot = acc.SnapshotForFlush();
+        Assert.Single(firstSnapshot);
+        Assert.Equal(10, firstSnapshot[0].Snapshot.ActiveSeconds);
+
+        // Slice grows by another 10s and closes when switching to app2 BEFORE MarkFlushed runs
+        mono += 10 * Stopwatch.Frequency;
+        acc.AdvanceMonotonic(t0.AddSeconds(20), mono, TrackingState.Active, app2);
+
+        // Old MarkFlushed would have deleted the closed slice leaving 10s unpersisted; verify slice remains!
+        acc.MarkFlushed(firstSnapshot);
+        var secondSnapshot = acc.SnapshotForFlush();
+        Assert.Single(secondSnapshot);
+        Assert.Equal(20, secondSnapshot[0].Snapshot.ActiveSeconds);
+
+        acc.MarkFlushed(secondSnapshot);
+        Assert.Empty(acc.SnapshotForFlush());
+    }
+
+    [Fact]
+    public void SessionTimeAccumulator_RapidSubSecondSwitches_CarryRemainderAccurately()
+    {
+        var acc = new SessionTimeAccumulator(TimeZoneInfo.Utc, maxStepGap: TimeSpan.FromSeconds(30));
+        var app1 = new AppRecord { Id = 1, ExecutableName = "code.exe", DisplayName = "VS Code" };
+        var app2 = new AppRecord { Id = 2, ExecutableName = "chrome.exe", DisplayName = "Chrome" };
+
+        var wall = new DateTimeOffset(2026, 12, 23, 11, 0, 0, TimeSpan.Zero);
+        long mono = 1_000_000;
+        var stepTicks = (long)(1.9 * Stopwatch.Frequency);
+
+        acc.AdvanceMonotonic(wall, mono, TrackingState.Active, app1);
+        for (var i = 0; i < 10; i++)
+        {
+            wall = wall.AddSeconds(1.9);
+            mono += stepTicks;
+            var nextApp = i % 2 == 0 ? app2 : app1;
+            acc.AdvanceMonotonic(wall, mono, TrackingState.Active, nextApp);
+        }
+        acc.ForceCloseCurrent(wall, mono, SessionEndReason.Shutdown);
+
+        var items = acc.SnapshotForFlush();
+        var totalActive = items.Sum(i => i.Snapshot.ActiveSeconds);
+        Assert.Equal(19, totalActive);
+    }
+
+    [Fact]
+    public async Task WellbeingMonitorService_ResetsBreakAfterLongAbsence_AndFiresPostMidnightBedtimeOnce()
+    {
+        var dbPath = Path.Combine(_tempDir, "m2_m5_wb.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "m2_m5_bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        using var settingsService = new SettingsService(settingsRepo);
+        await settingsService.UpdateAsync(s =>
+        {
+            s.BedtimeHour = 23;
+            s.BedtimeMinute = 0;
+            s.WakeUpHour = 7;
+            s.WakeUpMinute = 0;
+            s.BedtimeRemindersEnabled = true;
+            s.ShowBreakReminders = true;
+        });
+
+        var tracker = new MutableStateTracker();
+        var notifications = new RecordingNotificationService();
+        // Choose 01:30 AM local time cleanly via DateTimeOffset.Now offset calculation.
+        var localOffset = DateTimeOffset.Now.Offset;
+        var fakeUtc = new DateTimeOffset(2026, 12, 24, 1, 30, 0, localOffset).ToUniversalTime();
+
+        await using var monitor = new WellbeingMonitorService(
+            tracker, websiteRepo, wellbeingRepo, wellbeingRepo, settingsRepo, notifications, settingsService, () => fakeUtc);
+        await monitor.ReloadRulesAsync();
+
+        var eyeRule = (await wellbeingRepo.GetAllBreakRulesAsync()).First();
+
+        // Advance active ticks past 01:30 -> bedtime fires once even though clock is after midnight!
+        await monitor.EvaluateTickAsync();
+        Assert.Single(notifications.Messages);
+        Assert.Contains("Bedtime", notifications.Messages[0].Title);
+
+        // Second tick at 01:35 -> bedtime does not duplicate on same sleep night.
+        fakeUtc = fakeUtc.AddMinutes(5);
+        await monitor.EvaluateTickAsync();
+        Assert.Single(notifications.Messages);
+
+        // Accumulate break active seconds near interval, then simulate 3 minutes away (Locked), then return Active.
+        for (var i = 0; i < (eyeRule.IntervalMinutes * 4) - 2; i++)
+        {
+            fakeUtc = fakeUtc.AddSeconds(15);
+            await monitor.EvaluateTickAsync();
+        }
+        var remainingBeforeAbsence = monitor.GetBreakSecondsRemainingSnapshot()[eyeRule.Id];
+        Assert.True(remainingBeforeAbsence < eyeRule.IntervalMinutes * 60);
+
+        tracker.State = TrackingState.Locked;
+        fakeUtc = fakeUtc.AddSeconds(5);
+        await monitor.EvaluateTickAsync();
+
+        fakeUtc = fakeUtc.AddMinutes(3);
+        tracker.State = TrackingState.Active;
+        await monitor.EvaluateTickAsync();
+
+        var remainingAfterAbsence = monitor.GetBreakSecondsRemainingSnapshot()[eyeRule.Id];
+        Assert.Equal(eyeRule.IntervalMinutes * 60, remainingAfterAbsence);
+    }
+
+    [Fact]
+    public async Task FocusSessionManager_HandlesRapidStartStopRace_AndSystemLockPause()
+    {
+        var dbPath = Path.Combine(_tempDir, "m7_m8_focus.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "m7_m8_bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        using var settingsService = new SettingsService(settingsRepo);
+        var fg = new HealthyForegroundMonitor();
+        var sys = new ToggleableSystemEventMonitor();
+        var blocker = new NoOpWindowBlocker();
+        var notify = new RecordingNotificationService();
+
+        await using var manager = new FocusSessionManager(fg, blocker, wellbeingRepo, settingsRepo, notify, sys, settingsService);
+
+        for (var i = 0; i < 15; i++)
+        {
+            await manager.StartFocusAsync(new FocusSessionConfig { DurationMinutes = 25, BreakMinutes = 0, Objective = $"Sprint {i}" });
+            await manager.StopFocusAsync(completed: false);
+        }
+
+        await manager.StartFocusAsync(new FocusSessionConfig { DurationMinutes = 25, BreakMinutes = 0, Objective = "Lock Test" });
+        Assert.True(manager.CurrentState.IsRunning);
+        Assert.False(manager.CurrentState.IsPaused);
+
+        sys.RaiseLock(true);
+        Assert.True(manager.CurrentState.IsPaused);
+
+        sys.RaiseLock(false);
+        Assert.False(manager.CurrentState.IsPaused);
+        await manager.StopFocusAsync(completed: false);
+    }
+
+    [Fact]
+    public async Task LimitsBrowserDatesBackupRestoreAndWellbeingFixes_WorkEndToEnd()
+    {
+        // M3 + Minor: www normalization and raising limit re-arms alerts
+        Assert.Equal("youtube.com", WebsiteCategorizer.NormalizeDomain("https://www.YouTube.com/watch?v=123"));
+
+        var dbPath = Path.Combine(_tempDir, "stage2_e2e.db");
+        var backupDir = Path.Combine(_tempDir, "stage2_bak");
+        var options = new DatabaseOptions(dbPath, backupDir);
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        using var settingsService = new SettingsService(settingsRepo);
+        await settingsService.UpdateAsync(s => s.WebsiteTrackingEnabled = true);
+
+        // Raising limit resets WarningStateToday
+        var rule = await wellbeingRepo.UpsertLimitAsync(new UsageLimitRule
+        {
+            TargetType = LimitTargetType.Website,
+            TargetKey = "youtube.com",
+            DisplayName = "youtube.com",
+            DailyLimitMinutes = 30,
+            IsEnabled = true
+        });
+        await wellbeingRepo.UpdateLimitStateAsync(rule.Id, DateOnly.FromDateTime(DateTime.Now).ToString("yyyy-MM-dd"), 0, LimitWarningState.Reached100);
+
+        var raised = await wellbeingRepo.UpsertLimitAsync(new UsageLimitRule
+        {
+            TargetType = LimitTargetType.Website,
+            TargetKey = "youtube.com",
+            DisplayName = "youtube.com",
+            DailyLimitMinutes = 90,
+            IsEnabled = true
+        });
+        Assert.Equal(LimitWarningState.None, raised.WarningStateToday);
+
+        // M11: queued browser heartbeat uses observedAtUtc day/hour instead of arrival time
+        await using var bridge = new BrowserBridgeServer(
+            websiteRepo, settingsRepo, wellbeingRepo, new DummyTracker(), new DummyFocusManager(),
+            $"MindTrack_M11Pipe_{Guid.NewGuid():N}", settingsService);
+        var yesterday = DateOnly.FromDateTime(DateTime.Now).AddDays(-1);
+        var yesterdayUtc = new DateTimeOffset(yesterday.Year, yesterday.Month, yesterday.Day, 15, 0, 0, DateTimeOffset.Now.Offset).ToUniversalTime();
+        var msg = JsonSerializer.Serialize(new
+        {
+            type = "heartbeat",
+            domain = "youtube.com",
+            browser = "Google Chrome",
+            activeSeconds = 60,
+            visitDelta = 1,
+            observedAtUtc = yesterdayUtc.ToString("O")
+        });
+        await bridge.ProcessIncomingMessageJsonAsync(msg);
+        var yesterdaySites = await websiteRepo.GetDailyWebsiteUsageAsync(yesterday);
+        Assert.Single(yesterdaySites);
+        Assert.Equal(60, yesterdaySites[0].TotalActiveSeconds);
+
+        // M14: Backup & Restore
+        var validBackup = await usageRepo.CreateDatabaseBackupAsync(backupDir);
+        await websiteRepo.ClearWebsiteHistoryAsync();
+        Assert.Empty(await websiteRepo.GetDailyWebsiteUsageAsync(yesterday));
+        Assert.True(await usageRepo.RestoreFromBackupAsync(validBackup));
+        Assert.Single(await websiteRepo.GetDailyWebsiteUsageAsync(yesterday));
+
+        var corruptBackup = Path.Combine(_tempDir, "not_a_db.db");
+        await File.WriteAllTextAsync(corruptBackup, "corrupt content");
+        Assert.False(await usageRepo.RestoreFromBackupAsync(corruptBackup));
+
+        // M18: Zero activity score = 0 and Goal Keeper excludes incomplete today
+        var emptyScore = MindTrack.Intelligence.WellbeingScore.WellbeingScoreCalculator.ComputeDailyScore(
+            DateOnly.FromDateTime(DateTime.Now), 0, 21600, 0, 0, 0, 5400, 0, 0, 0);
+        Assert.Equal(0, emptyScore.Score);
+
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var todayApp = await usageRepo.UpsertApplicationAsync("code.exe", "Visual Studio Code", null, AppCategory.Productive, DateTimeOffset.UtcNow);
+        await usageRepo.PersistSessionsBatchAsync([
+            new UsageSession
+            {
+                SessionGroupId = Guid.NewGuid().ToString("N"),
+                AppId = todayApp.Id,
+                StartUtc = DateTimeOffset.UtcNow.AddMinutes(-15),
+                EndUtc = DateTimeOffset.UtcNow,
+                LocalDate = today.ToString("yyyy-MM-dd"),
+                LocalHour = DateTimeOffset.Now.Hour,
+                ActiveSeconds = 900,
+                EndReason = SessionEndReason.AppSwitched
+            }
+        ]);
+        var gamification = new MindTrack.Intelligence.WellbeingScore.GamificationService(wellbeingRepo, usageRepo, wellbeingRepo);
+        var (achievements, _, _) = await gamification.EvaluateAsync(today, await settingsService.GetCurrentAsync());
+        Assert.Equal(0, achievements.First(a => a.Key == "reduced_screen_time").ProgressCurrent);
+    }
+
+    [Fact]
+    public async Task UsageTrackingEngine_DashboardSnapshot_EnrichesNeutralBrowserCategoriesWithoutChangingTotal()
+    {
+        var dbPath = Path.Combine(_tempDir, "m10_browser_cat.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "m10_bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var todayStr = today.ToString("yyyy-MM-dd");
+        var now = DateTimeOffset.UtcNow;
+
+        var chrome = await usageRepo.UpsertApplicationAsync("chrome.exe", "Google Chrome", null, AppCategory.Neutral, now);
+        await usageRepo.PersistSessionsBatchAsync([
+            new UsageSession
+            {
+                SessionGroupId = Guid.NewGuid().ToString("N"),
+                AppId = chrome.Id,
+                StartUtc = now.AddMinutes(-30),
+                EndUtc = now,
+                LocalDate = todayStr,
+                LocalHour = now.ToLocalTime().Hour,
+                ActiveSeconds = 1800,
+                EndReason = SessionEndReason.AppSwitched
+            }
+        ]);
+
+        var yt = await websiteRepo.UpsertWebsiteAsync("youtube.com", AppCategory.Entertainment, now);
+        var gh = await websiteRepo.UpsertWebsiteAsync("github.com", AppCategory.Productive, now);
+        await websiteRepo.RecordWebsiteActivityAsync(yt.Id, todayStr, now.ToLocalTime().Hour, 600, 1, now);
+        await websiteRepo.RecordWebsiteActivityAsync(gh.Id, todayStr, now.ToLocalTime().Hour, 600, 1, now);
+
+        using var settingsService = new SettingsService(settingsRepo);
+        await using var engine = new UsageTrackingEngine(
+            new HealthyForegroundMonitor(),
+            new ConstantIdleDetector(),
+            new StubSystemEventMonitor(),
+            usageRepo,
+            settingsRepo,
+            new Milestone1InsightsService(),
+            settingsService,
+            websiteRepo);
+
+        var snap = await engine.GetDashboardSnapshotAsync(today);
+        Assert.Equal(1800, snap.TotalActiveSeconds);
+        Assert.Equal(600, snap.EntertainmentSeconds);
+        Assert.Equal(600, snap.ProductiveSeconds);
+        Assert.Equal(600, snap.NeutralSeconds);
+    }
+
+    [Fact]
+    public async Task FirstRunOnboardingConsent_DefaultsFalseForNewInstall_TrueForUpgradesAndSettingsReset()
+    {
+        var freshDbPath = Path.Combine(_tempDir, "onboarding_fresh.db");
+        var freshFactory = new SqliteConnectionFactory(new DatabaseOptions(freshDbPath, Path.Combine(_tempDir, "ob_bak1")));
+        var freshUsage = new SqliteUsageRepository(freshFactory);
+        var freshSettingsRepo = new SqliteSettingsRepository(freshFactory);
+        await freshUsage.InitializeAsync();
+
+        // Brand-new database must require explicit first-run consent before tracking starts.
+        var freshSettings = await freshSettingsRepo.GetSettingsAsync();
+        Assert.False(freshSettings.HasCompletedOnboarding);
+
+        // Saving consent completes onboarding and resetting settings later preserves consent.
+        using var service = new SettingsService(freshSettingsRepo);
+        await service.UpdateAsync(s => s.HasCompletedOnboarding = true);
+        var afterReset = await service.ResetToDefaultsAsync();
+        Assert.True(afterReset.HasCompletedOnboarding);
+
+        // Existing database with prior tracked Applications (upgrade path) does not force re-onboarding.
+        var upgradeDbPath = Path.Combine(_tempDir, "onboarding_upgrade.db");
+        var upgradeFactory = new SqliteConnectionFactory(new DatabaseOptions(upgradeDbPath, Path.Combine(_tempDir, "ob_bak2")));
+        var upgradeUsage = new SqliteUsageRepository(upgradeFactory);
+        var upgradeSettingsRepo = new SqliteSettingsRepository(upgradeFactory);
+        await upgradeUsage.InitializeAsync();
+        await upgradeUsage.UpsertApplicationAsync("notepad.exe", "Notepad", null, AppCategory.Neutral, DateTimeOffset.UtcNow);
+
+        var upgradedSettings = await upgradeSettingsRepo.GetSettingsAsync();
+        Assert.True(upgradedSettings.HasCompletedOnboarding);
+    }
+
     public void Dispose()
     {
         try
@@ -984,5 +1498,58 @@ public sealed class ProductionHardeningTests : IDisposable
         public void ResumeFocus() { }
         public Task StopFocusAsync(bool completed = false, CancellationToken ct = default) => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class MediaAwareStubIdleDetector : IIdleDetector
+    {
+        public TimeSpan SimulatedInputIdle { get; set; }
+        public bool SimulatedMediaActive { get; set; }
+        public TimeSpan GetTimeSinceLastInput() => SimulatedInputIdle;
+        public bool IsIdle(TimeSpan threshold) => SimulatedInputIdle >= threshold;
+        public bool IsIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
+            => SimulatedInputIdle >= threshold && !(keepActiveDuringMedia && SimulatedMediaActive);
+    }
+
+    private sealed class MutableStateTracker : IUsageTracker
+    {
+        public TrackingState State { get; set; } = TrackingState.Active;
+        public TrackingState CurrentState => State;
+        public ForegroundAppInfo? CurrentApp => null;
+        public bool IsPaused => State == TrackingState.Paused;
+        public event EventHandler<TrackingState>? TrackingStateChanged { add { } remove { } }
+        public event EventHandler<ForegroundAppInfo?>? CurrentAppChanged { add { } remove { } }
+        public event EventHandler? UsageDataFlushed { add { } remove { } }
+        public Task StartAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task PauseAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task ResumeAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task FlushPendingAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public void ReloadSettings(UserSettings settings) { }
+        public void InvalidateAppCache() { }
+        public Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default) => Task.FromResult(new DashboardSnapshot { Date = date });
+        public Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default) => Task.FromResult<IReadOnlyDictionary<string, long>>(new Dictionary<string, long>());
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class RecordingNotificationService : INotificationService
+    {
+        public List<(string Title, string Message, bool IsWarning)> Messages { get; } = [];
+        public void ShowNotification(string title, string message, bool isWarning = false) => Messages.Add((title, message, isWarning));
+    }
+
+    private sealed class ToggleableSystemEventMonitor : ISystemEventMonitor
+    {
+        public event EventHandler<bool>? SessionLockChanged;
+        public event EventHandler<bool>? PowerStateChanged;
+        public void RaiseLock(bool locked) => SessionLockChanged?.Invoke(this, locked);
+        public void RaisePower(bool suspended) => PowerStateChanged?.Invoke(this, suspended);
+        public void Start() { }
+        public void Stop() { }
+        public void Dispose() { }
+    }
+
+    private sealed class NoOpWindowBlocker : IWindowBlocker
+    {
+        public bool TryMinimizeForegroundWindow(int expectedProcessId, string executableName) => true;
     }
 }

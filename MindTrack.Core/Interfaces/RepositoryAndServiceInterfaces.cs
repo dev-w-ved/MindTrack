@@ -27,6 +27,9 @@ public interface IUsageRepository
     Task<string> CreateDatabaseBackupAsync(string destinationDirectory, CancellationToken ct = default);
     Task PurgeHistoryOlderThanAsync(DateOnly cutoffDate, CancellationToken ct = default);
     Task DeleteAllUsageHistoryAsync(CancellationToken ct = default);
+    Task DeleteAllUsageHistoryAsync(bool deleteBackups, bool deleteLimits, CancellationToken ct = default) =>
+        DeleteAllUsageHistoryAsync(ct);
+    Task<bool> RestoreFromBackupAsync(string backupFilePath, CancellationToken ct = default) => Task.FromResult(false);
     Task<long> GetDatabaseSizeBytesAsync(CancellationToken ct = default);
 }
 
@@ -37,11 +40,22 @@ public interface ISettingsRepository
     Task ResetAllAsync(CancellationToken ct = default);
 }
 
+public interface ISettingsService
+{
+    event EventHandler<UserSettings>? SettingsChanged;
+    Task<UserSettings> GetCurrentAsync(CancellationToken ct = default);
+    Task<UserSettings> ReloadAsync(CancellationToken ct = default);
+    Task<UserSettings> UpdateAsync(Action<UserSettings> mutator, CancellationToken ct = default);
+    Task<UserSettings> ResetToDefaultsAsync(CancellationToken ct = default);
+}
+
 public interface IUsageTracker : IAsyncDisposable
 {
     TrackingState CurrentState { get; }
     ForegroundAppInfo? CurrentApp { get; }
     bool IsPaused { get; }
+    bool IsOnBreak => false;
+    DateTimeOffset? BreakEndsAtUtc => null;
     event EventHandler<TrackingState>? TrackingStateChanged;
     event EventHandler<ForegroundAppInfo?>? CurrentAppChanged;
     event EventHandler? UsageDataFlushed;
@@ -50,10 +64,15 @@ public interface IUsageTracker : IAsyncDisposable
     Task StopAsync(CancellationToken ct = default);
     Task PauseAsync(CancellationToken ct = default);
     Task ResumeAsync(CancellationToken ct = default);
+    Task StartBreakAsync(TimeSpan duration, CancellationToken ct = default) => Task.CompletedTask;
+    Task EndBreakAsync(CancellationToken ct = default) => Task.CompletedTask;
+    Task ResetTrackedStateAfterHistoryDeleteAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task FlushPendingAsync(CancellationToken ct = default);
     void ReloadSettings(UserSettings settings);
     void InvalidateAppCache();
     Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default);
+    async Task<long> GetTodayTotalActiveSecondsAsync(DateOnly date, CancellationToken ct = default) =>
+        (await GetDashboardSnapshotAsync(date, ct).ConfigureAwait(false)).TotalActiveSeconds;
     Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default);
 }
 

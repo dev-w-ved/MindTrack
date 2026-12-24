@@ -19,10 +19,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private readonly ISystemEventMonitor _systemEventMonitor;
     private readonly IUsageRepository _usageRepository;
     private readonly ISettingsRepository _settingsRepository;
+    private readonly IWebsiteRepository? _websiteRepository;
+    private readonly ISettingsService _settingsService;
+    private readonly bool _ownsSettingsService;
     private readonly IInsightsService _insightsService;
     private readonly SessionTimeAccumulator _accumulator = new();
     private readonly ConcurrentDictionary<string, AppRecord> _appCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _stateLock = new(1, 1);
+    private readonly SemaphoreSlim _flushLock = new(1, 1);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly object _evalChainSync = new();
 
@@ -40,6 +44,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private volatile bool _isLocked;
     private volatile bool _isSuspended;
     private volatile bool _isPaused;
+    private volatile bool _isOnBreak;
+    private DateTimeOffset? _breakEndsAtUtc;
     private volatile bool _stopping;
     private bool _started;
     private bool _disposed;
@@ -50,7 +56,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
         ISystemEventMonitor systemEventMonitor,
         IUsageRepository usageRepository,
         ISettingsRepository settingsRepository,
-        IInsightsService insightsService)
+        IInsightsService insightsService,
+        ISettingsService? settingsService = null,
+        IWebsiteRepository? websiteRepository = null)
     {
         _foregroundMonitor = foregroundMonitor;
         _idleDetector = idleDetector;
@@ -58,11 +66,23 @@ public sealed class UsageTrackingEngine : IUsageTracker
         _usageRepository = usageRepository;
         _settingsRepository = settingsRepository;
         _insightsService = insightsService;
+        _websiteRepository = websiteRepository;
+        if (settingsService is not null)
+        {
+            _settingsService = settingsService;
+        }
+        else
+        {
+            _settingsService = new SettingsService(settingsRepository);
+            _ownsSettingsService = true;
+        }
     }
 
     public TrackingState CurrentState => _reportedState;
     public ForegroundAppInfo? CurrentApp => _latestForeground;
     public bool IsPaused => _isPaused;
+    public bool IsOnBreak => _isOnBreak;
+    public DateTimeOffset? BreakEndsAtUtc => _isOnBreak ? _breakEndsAtUtc : null;
 
     public event EventHandler<TrackingState>? TrackingStateChanged;
     public event EventHandler<ForegroundAppInfo?>? CurrentAppChanged;
@@ -78,9 +98,10 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
             _stopping = false;
             await _usageRepository.InitializeAsync(ct).ConfigureAwait(false);
-            var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
+            var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
             _settings = settings;
             _isPaused = !settings.TrackingEnabled;
+            _settingsService.SettingsChanged += OnSettingsChanged;
 
             var existingApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
             foreach (var app in existingApps)
@@ -129,6 +150,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
             _stopping = true;
             _started = false;
+            _settingsService.SettingsChanged -= OnSettingsChanged;
             _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
             _foregroundMonitor.HookFaulted -= OnHookFaulted;
             _systemEventMonitor.SessionLockChanged -= OnSessionLockChanged;
@@ -178,22 +200,67 @@ public sealed class UsageTrackingEngine : IUsageTracker
     public async Task PauseAsync(CancellationToken ct = default)
     {
         _isPaused = true;
-        var updated = CloneSettings(_settings);
-        updated.TrackingEnabled = false;
+        var updated = await _settingsService.UpdateAsync(s => s.TrackingEnabled = false, ct).ConfigureAwait(false);
         _settings = updated;
-        await _settingsRepository.SaveSettingsAsync(updated, ct).ConfigureAwait(false);
         await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false).ConfigureAwait(false);
     }
 
     public async Task ResumeAsync(CancellationToken ct = default)
     {
         _isPaused = false;
-        var updated = CloneSettings(_settings);
-        updated.TrackingEnabled = true;
+        _isOnBreak = false;
+        _breakEndsAtUtc = null;
+        var updated = await _settingsService.UpdateAsync(s => s.TrackingEnabled = true, ct).ConfigureAwait(false);
         _settings = updated;
-        await _settingsRepository.SaveSettingsAsync(updated, ct).ConfigureAwait(false);
         var fg = _foregroundMonitor.GetCurrentForegroundApp();
         await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+    }
+
+    public async Task StartBreakAsync(TimeSpan duration, CancellationToken ct = default)
+    {
+        var safeDuration = duration < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : duration;
+        _breakEndsAtUtc = DateTimeOffset.UtcNow + safeDuration;
+        _isOnBreak = true;
+        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false).ConfigureAwait(false);
+    }
+
+    public async Task EndBreakAsync(CancellationToken ct = default)
+    {
+        if (!_isOnBreak && _breakEndsAtUtc is null)
+            return;
+
+        _isOnBreak = false;
+        _breakEndsAtUtc = null;
+        var fg = _foregroundMonitor.GetCurrentForegroundApp();
+        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+    }
+
+    public async Task ResetTrackedStateAfterHistoryDeleteAsync(CancellationToken ct = default)
+    {
+        await _flushLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                _accumulator.ResetAll();
+                _appCache.Clear();
+            }
+            finally
+            {
+                _stateLock.Release();
+            }
+        }
+        finally
+        {
+            _flushLock.Release();
+        }
+
+        if (_started && !_stopping && !_disposed)
+        {
+            var fg = _foregroundMonitor.GetCurrentForegroundApp();
+            await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+        }
     }
 
     public void ReloadSettings(UserSettings settings)
@@ -203,6 +270,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
         _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: false, bypassStoppingCheck: false);
     }
 
+    private void OnSettingsChanged(object? sender, UserSettings settings)
+    {
+        ReloadSettings(settings);
+    }
+
     public void InvalidateAppCache()
     {
         _appCache.Clear();
@@ -210,36 +282,49 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     public async Task FlushPendingAsync(CancellationToken ct = default)
     {
-        var items = _accumulator.SnapshotForFlush();
-        if (items.Count == 0)
-            return;
-
+        await _flushLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var sessions = items.Select(i => i.Snapshot).ToList();
-            await _usageRepository.PersistSessionsBatchAsync(sessions, ct).ConfigureAwait(false);
-            _accumulator.MarkFlushed(items);
-            _lastFlushUtc = DateTimeOffset.UtcNow;
-            var hadFlushFailure = _consecutiveFlushFailures > 0;
-            _consecutiveFlushFailures = 0;
-            if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isLocked && !_isSuspended)
+            var items = _accumulator.SnapshotForFlush();
+            if (items.Count == 0)
+                return;
+
+            try
             {
-                var recoveryState = _idleDetector.IsIdle(TimeSpan.FromSeconds(Math.Max(15, _settings.IdleThresholdSeconds)))
-                    ? TrackingState.Idle
-                    : TrackingState.Active;
-                UpdateReportedState(recoveryState);
+                var sessions = items.Select(i => i.Snapshot).ToList();
+                await _usageRepository.PersistSessionsBatchAsync(sessions, ct).ConfigureAwait(false);
+                _accumulator.MarkFlushed(items);
+                _lastFlushUtc = DateTimeOffset.UtcNow;
+                var hadFlushFailure = _consecutiveFlushFailures > 0;
+                _consecutiveFlushFailures = 0;
+                if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isOnBreak && !_isLocked && !_isSuspended)
+                {
+                    var fg = _latestForeground;
+                    var recoveryState = _idleDetector.IsIdle(
+                        TimeSpan.FromSeconds(Math.Max(15, _settings.IdleThresholdSeconds)),
+                        _settings.KeepActiveDuringMedia,
+                        fg?.ProcessId ?? 0,
+                        fg?.ExecutableName)
+                        ? TrackingState.Idle
+                        : TrackingState.Active;
+                    UpdateReportedState(recoveryState);
+                }
+                UsageDataFlushed?.Invoke(this, EventArgs.Empty);
             }
-            UsageDataFlushed?.Invoke(this, EventArgs.Empty);
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _consecutiveFlushFailures++;
+                MindTrackLogger.Error("Tracking", "DatabaseFlush", $"Batch flush failed (attempt #{_consecutiveFlushFailures}).", ex);
+                UpdateReportedState(_consecutiveFlushFailures >= 3 ? TrackingState.Error : TrackingState.Recovering);
+            }
         }
-        catch (OperationCanceledException)
+        finally
         {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _consecutiveFlushFailures++;
-            MindTrackLogger.Error("Tracking", "DatabaseFlush", $"Batch flush failed (attempt #{_consecutiveFlushFailures}).", ex);
-            UpdateReportedState(_consecutiveFlushFailures >= 3 ? TrackingState.Error : TrackingState.Recovering);
+            _flushLock.Release();
         }
     }
 
@@ -331,6 +416,52 @@ public sealed class UsageTrackingEngine : IUsageTracker
             }
         }
 
+        // Refine uncategorized browser Neutral time using known website domain categories when available (preserving exact total active time).
+        if (_websiteRepository is not null && neu > 0)
+        {
+            var neutralBrowserPool = mergedApps.Values
+                .Where(a => !appById.TryGetValue(a.AppId, out var r) || (!r.IsCategoryUserAssigned && r.Category == AppCategory.Neutral))
+                .Where(a => a.ExecutableName is "chrome.exe" or "msedge.exe" or "firefox.exe" or "brave.exe" or "arc.exe" or "opera.exe")
+                .Sum(a => a.TotalActiveSeconds);
+
+            var reassignBudget = Math.Min(neu, neutralBrowserPool);
+            if (reassignBudget > 0)
+            {
+                var siteRows = await _websiteRepository.GetDailyWebsiteUsageAsync(date, ct).ConfigureAwait(false);
+                var categorizedSiteRows = siteRows
+                    .Where(s => s.Category != AppCategory.Neutral && s.TotalActiveSeconds > 0)
+                    .ToList();
+                var totalCategorizedSiteSec = categorizedSiteRows.Sum(s => s.TotalActiveSeconds);
+                if (totalCategorizedSiteSec > 0)
+                {
+                    var scale = totalCategorizedSiteSec > reassignBudget
+                        ? (double)reassignBudget / totalCategorizedSiteSec
+                        : 1.0;
+                    long shiftedTotal = 0;
+                    foreach (var s in categorizedSiteRows)
+                    {
+                        var addSec = (long)Math.Floor(s.TotalActiveSeconds * scale);
+                        if (addSec <= 0 || shiftedTotal >= reassignBudget)
+                            continue;
+                        if (shiftedTotal + addSec > reassignBudget)
+                            addSec = reassignBudget - shiftedTotal;
+
+                        shiftedTotal += addSec;
+                        switch (s.Category)
+                        {
+                            case AppCategory.Productive: prod += addSec; break;
+                            case AppCategory.Entertainment: ent += addSec; break;
+                            case AppCategory.Social: soc += addSec; break;
+                            case AppCategory.Gaming: gam += addSec; break;
+                            case AppCategory.Education: edu += addSec; break;
+                            case AppCategory.Communication: comm += addSec; break;
+                        }
+                    }
+                    neu -= shiftedTotal;
+                }
+            }
+        }
+
         var topApps = mergedApps.Values
             .Where(a => a.TotalActiveSeconds > 0)
             .OrderByDescending(a => a.TotalActiveSeconds)
@@ -409,6 +540,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
             TrackingState = snapshot.TrackingState,
             GeneratedAtUtc = snapshot.GeneratedAtUtc
         };
+    }
+
+    public async Task<long> GetTodayTotalActiveSecondsAsync(DateOnly date, CancellationToken ct = default)
+    {
+        var todayRows = await _usageRepository.GetDailyUsageAsync(date, ct).ConfigureAwait(false);
+        var persisted = todayRows.Sum(r => r.TotalActiveSeconds);
+        var live = _accumulator.GetUnflushedLiveDeltas(date).Sum(d => d.ActiveSeconds);
+        return persisted + live;
     }
 
     public async Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default)
@@ -617,6 +756,29 @@ public sealed class UsageTrackingEngine : IUsageTracker
             {
                 targetState = TrackingState.Paused;
             }
+            else if (_isOnBreak)
+            {
+                if (_breakEndsAtUtc is DateTimeOffset breakEnd && nowUtc >= breakEnd)
+                {
+                    _isOnBreak = false;
+                    _breakEndsAtUtc = null;
+                    _latestForeground ??= _foregroundMonitor.GetCurrentForegroundApp();
+                    var fgAfterBreak = _latestForeground;
+                    if (fgAfterBreak is not null)
+                    {
+                        appRecord = await EnsureAppRecordAsync(fgAfterBreak, ct).ConfigureAwait(false);
+                        if (appRecord.IsExcluded)
+                            appRecord = null;
+                    }
+                    var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, settingsSnapshot.IdleThresholdSeconds));
+                    var isIdle = _idleDetector.IsIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fgAfterBreak?.ProcessId ?? 0, fgAfterBreak?.ExecutableName);
+                    targetState = isIdle ? TrackingState.Idle : TrackingState.Active;
+                }
+                else
+                {
+                    targetState = TrackingState.Paused;
+                }
+            }
             else
             {
                 var fg = _latestForeground;
@@ -630,7 +792,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 }
 
                 var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, settingsSnapshot.IdleThresholdSeconds));
-                var isIdle = _idleDetector.IsIdle(idleThreshold);
+                var isIdle = _idleDetector.IsIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fg?.ProcessId ?? 0, fg?.ExecutableName);
                 targetState = isIdle ? TrackingState.Idle : TrackingState.Active;
             }
 
@@ -654,31 +816,6 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
         UpdateReportedState(effectiveUiState);
     }
-
-    private static UserSettings CloneSettings(UserSettings src) => new()
-    {
-        DailyGoalMinutes = src.DailyGoalMinutes,
-        DailyFocusGoalMinutes = src.DailyFocusGoalMinutes,
-        IdleThresholdSeconds = src.IdleThresholdSeconds,
-        ThemeMode = src.ThemeMode,
-        TrackingEnabled = src.TrackingEnabled,
-        WebsiteTrackingEnabled = src.WebsiteTrackingEnabled,
-        StartWithWindows = src.StartWithWindows,
-        MinimizeToTray = src.MinimizeToTray,
-        DataRetentionDays = src.DataRetentionDays,
-        AutoBackupEnabled = src.AutoBackupEnabled,
-        ShowBreakReminders = src.ShowBreakReminders,
-        ShowLimitAlerts = src.ShowLimitAlerts,
-        ShowFocusNotifications = src.ShowFocusNotifications,
-        ShowDailySummaries = src.ShowDailySummaries,
-        Language = src.Language,
-        BedtimeHour = src.BedtimeHour,
-        BedtimeMinute = src.BedtimeMinute,
-        WakeUpHour = src.WakeUpHour,
-        WakeUpMinute = src.WakeUpMinute,
-        BedtimeRemindersEnabled = src.BedtimeRemindersEnabled,
-        GamificationEnabled = src.GamificationEnabled
-    };
 
     private void UpdateReportedState(TrackingState newState)
     {
@@ -722,6 +859,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
         await StopAsync().ConfigureAwait(false);
         _disposed = true;
+        if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
+        {
+            disposableSettings.Dispose();
+        }
+        _flushLock.Dispose();
         _stateLock.Dispose();
         _lifecycleLock.Dispose();
     }

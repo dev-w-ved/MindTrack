@@ -165,7 +165,11 @@ public sealed class SqliteWellbeingRepository : IFocusRepository, ILimitsReposit
                 ON CONFLICT(TargetType, TargetKey) DO UPDATE SET
                     DisplayName = excluded.DisplayName,
                     DailyLimitMinutes = excluded.DailyLimitMinutes,
-                    IsEnabled = excluded.IsEnabled
+                    IsEnabled = excluded.IsEnabled,
+                    WarningStateToday = CASE
+                        WHEN excluded.DailyLimitMinutes > UsageLimits.DailyLimitMinutes THEN 0
+                        ELSE UsageLimits.WarningStateToday
+                    END
                 RETURNING Id, TargetType, TargetKey, DisplayName, DailyLimitMinutes, IsEnabled,
                           ExtraMinutesToday, LastResetLocalDate, WarningStateToday, CreatedUtc;
                 """;

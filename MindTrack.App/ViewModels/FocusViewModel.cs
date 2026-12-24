@@ -66,6 +66,10 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
     private string _todayFocusedText = "0m";
     private string _streakText = "0 days";
     private bool _hasHistory;
+    private bool _isLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
 
     public FocusViewModel(
         IFocusManager focusManager,
@@ -110,6 +114,7 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
             await _focusManager.StopFocusAsync(completed: false);
             await RefreshHistoryAndStatsAsync();
         });
+        RetryCommand = new AsyncRelayCommand(LoadAsync);
 
         _stateChangedHandler = (_, state) =>
             Application.Current?.Dispatcher.BeginInvoke(() => ApplyRuntimeState(state));
@@ -131,6 +136,7 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand StartFocusCommand { get; }
     public RelayCommand PauseResumeCommand { get; }
     public AsyncRelayCommand EndSessionCommand { get; }
+    public AsyncRelayCommand RetryCommand { get; }
 
     public int SelectedDurationMinutes
     {
@@ -139,6 +145,7 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
         {
             if (SetProperty(ref _selectedDurationMinutes, Math.Clamp(value, 1, 240)))
             {
+                OnPropertyChanged(nameof(IdleCountdownText));
                 OnPropertyChanged(nameof(IsPreset15));
                 OnPropertyChanged(nameof(IsPreset25));
                 OnPropertyChanged(nameof(IsPreset45));
@@ -146,6 +153,8 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
             }
         }
     }
+
+    public string IdleCountdownText => $"{SelectedDurationMinutes:D2}:00";
 
     public int CustomDurationMinutes
     {
@@ -226,37 +235,60 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
     public string TodayFocusedText { get => _todayFocusedText; private set => SetProperty(ref _todayFocusedText, value); }
     public string StreakText { get => _streakText; private set => SetProperty(ref _streakText, value); }
     public bool HasHistory { get => _hasHistory; private set => SetProperty(ref _hasHistory, value); }
+    public bool IsLoading { get => _isLoading; private set => SetProperty(ref _isLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
 
     public async Task LoadAsync()
     {
-        var apps = await _usageRepository.GetAllApplicationsAsync();
-        var existingSelected = BlockCandidates
-            .Where(c => c.IsSelected)
-            .Select(c => c.ExecutableName)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!_hasLoadedOnce)
+            IsLoading = true;
 
-        if (existingSelected.Count == 0)
+        try
         {
-            // Pre-suggest distracting categories without forcing them unless user keeps them checked or picks apps.
-            foreach (var app in apps.Where(a => a.Category is AppCategory.Gaming or AppCategory.Social or AppCategory.Entertainment))
+            HasError = false;
+            ErrorMessage = string.Empty;
+
+            var apps = await _usageRepository.GetAllApplicationsAsync();
+            var existingSelected = BlockCandidates
+                .Where(c => c.IsSelected)
+                .Select(c => c.ExecutableName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (existingSelected.Count == 0)
             {
-                existingSelected.Add(app.ExecutableName);
+                // Pre-suggest distracting categories without forcing them unless user keeps them checked or picks apps.
+                foreach (var app in apps.Where(a => a.Category is AppCategory.Gaming or AppCategory.Social or AppCategory.Entertainment))
+                {
+                    existingSelected.Add(app.ExecutableName);
+                }
             }
-        }
 
-        BlockCandidates.Clear();
-        foreach (var app in apps.OrderBy(a => a.DisplayName))
-        {
-            BlockCandidates.Add(new FocusBlockCandidateViewModel
+            BlockCandidates.Clear();
+            foreach (var app in apps.OrderBy(a => a.DisplayName))
             {
-                ExecutableName = app.ExecutableName,
-                DisplayName = app.DisplayName,
-                Icon = _iconService.GetIcon(app.ExecutablePath),
-                IsSelected = existingSelected.Contains(app.ExecutableName)
-            });
-        }
+                BlockCandidates.Add(new FocusBlockCandidateViewModel
+                {
+                    ExecutableName = app.ExecutableName,
+                    DisplayName = app.DisplayName,
+                    Icon = _iconService.GetIcon(app.ExecutablePath),
+                    IsSelected = existingSelected.Contains(app.ExecutableName)
+                });
+            }
 
-        await RefreshHistoryAndStatsAsync();
+            await RefreshHistoryAndStatsAsync();
+            _hasLoadedOnce = true;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Focus", "Load", "Failed loading focus mode data.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load focus settings and history. Please try again.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
     }
 
     private async Task RefreshHistoryAndStatsAsync()

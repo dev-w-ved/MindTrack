@@ -119,6 +119,10 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
     private ApplicationListItemViewModel? _selectedApp;
     private bool _hasApps;
     private bool _hasDetailHistory;
+    private bool _isLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
 
     private readonly ObservableValue[] _detailValues;
     private string[] _detailLabels = [];
@@ -168,6 +172,11 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
         RebuildDetailAxes();
 
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        SortByColumnCommand = new RelayCommand(param =>
+        {
+            if (param is string sortKey)
+                SelectedSortOrder = sortKey;
+        });
     }
 
     public ObservableCollection<ApplicationListItemViewModel> FilteredApplications { get; } = [];
@@ -193,6 +202,7 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
     ];
 
     public AsyncRelayCommand RefreshCommand { get; }
+    public RelayCommand SortByColumnCommand { get; }
 
     public string SearchText
     {
@@ -236,6 +246,9 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
 
     public bool HasApps { get => _hasApps; private set => SetProperty(ref _hasApps, value); }
     public bool HasDetailHistory { get => _hasDetailHistory; private set => SetProperty(ref _hasDetailHistory, value); }
+    public bool IsLoading { get => _isLoading; private set => SetProperty(ref _isLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
 
     public ISeries[] DetailSeries => _detailSeries;
     public Axis[] DetailXAxes { get => _detailXAxes; private set => SetProperty(ref _detailXAxes, value); }
@@ -245,7 +258,15 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
 
     public async Task RefreshAsync()
     {
-        await _tracker.FlushPendingAsync();
+        if (!_hasLoadedOnce)
+            IsLoading = true;
+
+        try
+        {
+            HasError = false;
+            ErrorMessage = string.Empty;
+
+            await _tracker.FlushPendingAsync();
 
         var today = DateOnly.FromDateTime(DateTime.Now);
         var weekStart = today.AddDays(-6);
@@ -299,6 +320,18 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
             SelectedApp = FilteredApplications.FirstOrDefault(x => x.AppId == selectedId.Value);
         }
         SelectedApp ??= FilteredApplications.FirstOrDefault();
+        _hasLoadedOnce = true;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Applications", "Refresh", "Failed loading applications.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load applications. Please try again.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
     }
 
     private void ApplyFiltersAndSort()
@@ -368,8 +401,8 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
     private void RebuildDetailAxes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0x92, 0x94, 0x9D) : new SKColor(0x5C, 0x62, 0x70));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x25, 0x29, 0x33) : new SKColor(0xE4, 0xE7, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
         {
             StrokeThickness = 1
         };
@@ -378,7 +411,7 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
         TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF4, 0xF4, 0xF5) : new SKColor(0x14, 0x16, 0x1D));
 
         var axisLabels = _detailLabels
-            .Select((lbl, idx) => idx % 3 == 0 || idx == _detailLabels.Length - 1 ? lbl : string.Empty)
+            .Select((lbl, idx) => idx == 0 || idx == 4 || idx == 9 || idx == _detailLabels.Length - 1 ? lbl : string.Empty)
             .ToArray();
 
         DetailXAxes =
@@ -387,7 +420,7 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
             {
                 Labels = axisLabels,
                 LabelsPaint = labelPaint,
-                TextSize = 10,
+                TextSize = 12,
                 ForceStepToMin = true,
                 MinStep = 1,
                 SeparatorsPaint = null
@@ -400,7 +433,7 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
             {
                 MinLimit = 0,
                 LabelsPaint = labelPaint,
-                TextSize = 10,
+                TextSize = 12,
                 Labeler = val => $"{val:0}m",
                 SeparatorsPaint = gridPaint
             }

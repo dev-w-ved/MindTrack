@@ -1,7 +1,10 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Text;
+using System.Windows;
 using MindTrack.App.Services;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
@@ -12,43 +15,57 @@ namespace MindTrack.App.ViewModels;
 
 public sealed record IdleThresholdOption(string Label, int Seconds);
 public sealed record RetentionOption(string Label, int Days);
+public sealed record BackupFileItem(string FileName, string FullPath, string DisplayLabel);
 
-public sealed class SettingsViewModel : ObservableObject
+public sealed class SettingsViewModel : ObservableObject, IDisposable
 {
-    private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
     private readonly IUsageRepository _usageRepository;
     private readonly IWebsiteRepository _websiteRepository;
     private readonly IUsageTracker _tracker;
+    private readonly IWellbeingMonitor _wellbeingMonitor;
     private readonly IStartupManager _startupManager;
     private readonly ThemeService _themeService;
     private readonly DatabaseOptions _databaseOptions;
+    private readonly EventHandler<UserSettings> _settingsChangedHandler;
 
     private UserSettings _current = new();
     private bool _isLoading;
+    private bool _isPageLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
     private bool _confirmDeletePending;
     private bool _confirmClearWebsitesPending;
+    private bool _confirmResetPending;
+    private bool _deleteBackupsOnClear;
+    private bool _deleteLimitsOnClear;
+    private BackupFileItem? _selectedBackup;
     private string _statusMessage = string.Empty;
     private string _databaseSizeText = "0 KB";
 
     public SettingsViewModel(
-        ISettingsRepository settingsRepository,
+        ISettingsService settingsService,
         IUsageRepository usageRepository,
         IWebsiteRepository websiteRepository,
         IUsageTracker tracker,
+        IWellbeingMonitor wellbeingMonitor,
         IStartupManager startupManager,
         ThemeService themeService,
         DatabaseOptions databaseOptions)
     {
-        _settingsRepository = settingsRepository;
+        _settingsService = settingsService;
         _usageRepository = usageRepository;
         _websiteRepository = websiteRepository;
         _tracker = tracker;
+        _wellbeingMonitor = wellbeingMonitor;
         _startupManager = startupManager;
         _themeService = themeService;
         _databaseOptions = databaseOptions;
 
         BackupNowCommand = new AsyncRelayCommand(BackupNowAsync);
-        ExportCsvCommand = new AsyncRelayCommand(ExportTodayCsvAsync);
+        RestoreBackupCommand = new AsyncRelayCommand(RestoreBackupAsync);
+        ExportCsvCommand = new AsyncRelayCommand(ExportHistoryCsvAsync);
         OpenDataFolderCommand = new RelayCommand(OpenDataFolder);
         OpenDiagnosticLogsCommand = new RelayCommand(OpenDiagnosticLogs);
         DeleteHistoryCommand = new AsyncRelayCommand(DeleteHistoryAsync);
@@ -57,6 +74,10 @@ public sealed class SettingsViewModel : ObservableObject
         OpenLicenseCommand = new RelayCommand(() => OpenRepoDocument("LICENSE"));
         OpenPrivacyCommand = new RelayCommand(() => OpenRepoDocument("PRIVACY.md"));
         OpenChangelogCommand = new RelayCommand(() => OpenRepoDocument("CHANGELOG.md"));
+
+        _settingsChangedHandler = (_, updated) =>
+            Application.Current?.Dispatcher.BeginInvoke(() => ApplyExternalSettings(updated));
+        _settingsService.SettingsChanged += _settingsChangedHandler;
     }
 
     public IReadOnlyList<IdleThresholdOption> IdleOptions { get; } =
@@ -77,7 +98,10 @@ public sealed class SettingsViewModel : ObservableObject
         new("Keep indefinitely", 3650)
     ];
 
+    public ObservableCollection<BackupFileItem> AvailableBackups { get; } = [];
+
     public AsyncRelayCommand BackupNowCommand { get; }
+    public AsyncRelayCommand RestoreBackupCommand { get; }
     public AsyncRelayCommand ExportCsvCommand { get; }
     public RelayCommand OpenDataFolderCommand { get; }
     public RelayCommand OpenDiagnosticLogsCommand { get; }
@@ -89,7 +113,17 @@ public sealed class SettingsViewModel : ObservableObject
     public RelayCommand OpenChangelogCommand { get; }
 
     public string DatabasePath => _databaseOptions.DatabasePath;
-    public string AppVersion => "v0.1.0";
+    public string AppVersion { get; } = ResolveAppVersionLabel();
+
+    private static string ResolveAppVersionLabel()
+    {
+        var raw = typeof(SettingsViewModel).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(SettingsViewModel).Assembly.GetName().Version?.ToString(3)
+            ?? "0.1.0";
+        var clean = raw.Split('+')[0];
+        return clean.StartsWith('v') ? clean : $"v{clean}";
+    }
 
     public string DatabaseSizeText
     {
@@ -123,6 +157,40 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    public bool ConfirmResetPending
+    {
+        get => _confirmResetPending;
+        private set
+        {
+            if (SetProperty(ref _confirmResetPending, value))
+                OnPropertyChanged(nameof(ResetSettingsLabel));
+        }
+    }
+
+    public bool DeleteBackupsOnClear
+    {
+        get => _deleteBackupsOnClear;
+        set => SetProperty(ref _deleteBackupsOnClear, value);
+    }
+
+    public bool DeleteLimitsOnClear
+    {
+        get => _deleteLimitsOnClear;
+        set => SetProperty(ref _deleteLimitsOnClear, value);
+    }
+
+    public BackupFileItem? SelectedBackup
+    {
+        get => _selectedBackup;
+        set
+        {
+            if (SetProperty(ref _selectedBackup, value))
+                OnPropertyChanged(nameof(HasBackups));
+        }
+    }
+
+    public bool HasBackups => AvailableBackups.Count > 0;
+
     public string ClearWebsiteHistoryLabel => ConfirmClearWebsitesPending
         ? "Confirm: Clear Website History"
         : "Clear Website History";
@@ -130,6 +198,10 @@ public sealed class SettingsViewModel : ObservableObject
     public string DeleteHistoryLabel => ConfirmDeletePending
         ? "Confirm: Permanently Delete History"
         : "Delete Usage History";
+
+    public string ResetSettingsLabel => ConfirmResetPending
+        ? "Confirm: Reset All Settings"
+        : "Reset Settings";
 
     public bool StartWithWindows
     {
@@ -143,7 +215,7 @@ public sealed class SettingsViewModel : ObservableObject
                 if (!_isLoading)
                 {
                     _startupManager.SetStartupEnabled(value);
-                    _ = SaveAsync();
+                    _ = UpdateSettingAsync(s => s.StartWithWindows = value);
                 }
             }
         }
@@ -158,7 +230,8 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _current.MinimizeToTray = value;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.MinimizeToTray = value);
             }
         }
     }
@@ -176,7 +249,7 @@ public sealed class SettingsViewModel : ObservableObject
                 if (!_isLoading)
                 {
                     _themeService.ApplyTheme(target);
-                    _ = SaveAsync();
+                    _ = UpdateSettingAsync(s => s.ThemeMode = target);
                 }
             }
         }
@@ -208,7 +281,23 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _current.WebsiteTrackingEnabled = value;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.WebsiteTrackingEnabled = value);
+            }
+        }
+    }
+
+    public bool KeepActiveDuringMedia
+    {
+        get => _current.KeepActiveDuringMedia;
+        set
+        {
+            if (_current.KeepActiveDuringMedia != value)
+            {
+                _current.KeepActiveDuringMedia = value;
+                OnPropertyChanged();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.KeepActiveDuringMedia = value);
             }
         }
     }
@@ -222,7 +311,8 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _current.IdleThresholdSeconds = value.Seconds;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.IdleThresholdSeconds = value.Seconds);
             }
         }
     }
@@ -238,7 +328,8 @@ public sealed class SettingsViewModel : ObservableObject
                 _current.DailyGoalMinutes = clamped;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(DailyGoalFormatted));
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.DailyGoalMinutes = clamped);
             }
         }
     }
@@ -254,7 +345,8 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _current.AutoBackupEnabled = value;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.AutoBackupEnabled = value);
             }
         }
     }
@@ -266,9 +358,13 @@ public sealed class SettingsViewModel : ObservableObject
         {
             if (value is not null && _current.DataRetentionDays != value.Days)
             {
+                var prevDays = _current.DataRetentionDays;
                 _current.DataRetentionDays = value.Days;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                {
+                    _ = UpdateRetentionAsync(prevDays, value);
+                }
             }
         }
     }
@@ -282,7 +378,8 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _current.ShowBreakReminders = value;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.ShowBreakReminders = value);
             }
         }
     }
@@ -296,7 +393,8 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _current.ShowLimitAlerts = value;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.ShowLimitAlerts = value);
             }
         }
     }
@@ -310,26 +408,66 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _current.ShowFocusNotifications = value;
                 OnPropertyChanged();
-                if (!_isLoading) _ = SaveAsync();
+                if (!_isLoading)
+                    _ = UpdateSettingAsync(s => s.ShowFocusNotifications = value);
             }
         }
     }
 
+    public bool IsPageLoading { get => _isPageLoading; private set => SetProperty(ref _isPageLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
+
     public async Task LoadAsync()
+    {
+        if (!_hasLoadedOnce)
+            IsPageLoading = true;
+
+        try
+        {
+            HasError = false;
+            ErrorMessage = string.Empty;
+
+            var loaded = await _settingsService.GetCurrentAsync();
+            loaded.StartWithWindows = _startupManager.IsStartupEnabled();
+            ApplyExternalSettings(loaded);
+
+            ConfirmDeletePending = false;
+            ConfirmClearWebsitesPending = false;
+            ConfirmResetPending = false;
+
+            var sizeBytes = await _usageRepository.GetDatabaseSizeBytesAsync();
+            DatabaseSizeText = sizeBytes < 1024 * 1024
+                ? $"{Math.Max(1, sizeBytes / 1024.0):0.#} KB"
+                : $"{sizeBytes / (1024.0 * 1024.0):0.##} MB";
+
+            RefreshBackupsList();
+            _hasLoadedOnce = true;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Settings", "Load", "Failed loading settings.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load settings. Please try again.";
+        }
+        finally
+        {
+            IsPageLoading = false;
+        }
+    }
+
+    private void ApplyExternalSettings(UserSettings updated)
     {
         _isLoading = true;
         try
         {
-            _current = await _settingsRepository.GetSettingsAsync();
-            _current.StartWithWindows = _startupManager.IsStartupEnabled();
-            ConfirmDeletePending = false;
-            ConfirmClearWebsitesPending = false;
-
+            _current = updated.Clone();
             OnPropertyChanged(nameof(StartWithWindows));
             OnPropertyChanged(nameof(MinimizeToTray));
             OnPropertyChanged(nameof(IsDarkTheme));
             OnPropertyChanged(nameof(TrackingEnabled));
             OnPropertyChanged(nameof(WebsiteTrackingEnabled));
+            OnPropertyChanged(nameof(KeepActiveDuringMedia));
             OnPropertyChanged(nameof(SelectedIdleOption));
             OnPropertyChanged(nameof(DailyGoalMinutes));
             OnPropertyChanged(nameof(DailyGoalFormatted));
@@ -338,11 +476,6 @@ public sealed class SettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowBreakReminders));
             OnPropertyChanged(nameof(ShowLimitAlerts));
             OnPropertyChanged(nameof(ShowFocusNotifications));
-
-            var sizeBytes = await _usageRepository.GetDatabaseSizeBytesAsync();
-            DatabaseSizeText = sizeBytes < 1024 * 1024
-                ? $"{Math.Max(1, sizeBytes / 1024.0):0.#} KB"
-                : $"{sizeBytes / (1024.0 * 1024.0):0.##} MB";
         }
         finally
         {
@@ -350,12 +483,11 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    private async Task SaveAsync()
+    private async Task UpdateSettingAsync(Action<UserSettings> mutator)
     {
         try
         {
-            await _settingsRepository.SaveSettingsAsync(_current);
-            _tracker.ReloadSettings(_current);
+            await _settingsService.UpdateAsync(mutator);
             StatusMessage = "Settings saved locally.";
         }
         catch (Exception ex)
@@ -365,12 +497,29 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    private async Task UpdateRetentionAsync(int prevDays, RetentionOption nextOption)
+    {
+        try
+        {
+            await _settingsService.UpdateAsync(s => s.DataRetentionDays = nextOption.Days);
+            StatusMessage = nextOption.Days < prevDays && nextOption.Days < 3650
+                ? $"Retention set to {nextOption.Label}. History older than {nextOption.Days} days will be pruned on next launch."
+                : $"Retention updated to {nextOption.Label}.";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "Retention", "Failed updating data retention.", ex);
+            StatusMessage = "Could not update retention preference. Check diagnostic logs.";
+        }
+    }
+
     private async Task BackupNowAsync()
     {
         try
         {
             await _tracker.FlushPendingAsync();
             var path = await _usageRepository.CreateDatabaseBackupAsync(_databaseOptions.BackupDirectory);
+            RefreshBackupsList();
             StatusMessage = $"Backup created: {Path.GetFileName(path)}";
         }
         catch (Exception ex)
@@ -380,16 +529,76 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    private async Task ExportTodayCsvAsync()
+    private async Task RestoreBackupAsync()
+    {
+        if (SelectedBackup is null)
+        {
+            StatusMessage = "Select a backup file to restore.";
+            return;
+        }
+
+        try
+        {
+            await _tracker.FlushPendingAsync();
+            var ok = await _usageRepository.RestoreFromBackupAsync(SelectedBackup.FullPath);
+            if (!ok)
+            {
+                StatusMessage = "Backup verification failed; existing database was preserved.";
+                return;
+            }
+
+            await _settingsService.ReloadAsync();
+            await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
+            await _wellbeingMonitor.ReloadRulesAsync();
+            await LoadAsync();
+            StatusMessage = $"Restored database from {SelectedBackup.FileName}.";
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Settings", "RestoreBackup", "Failed restoring backup.", ex);
+            StatusMessage = "Backup restore failed. Check diagnostic logs.";
+        }
+    }
+
+    private void RefreshBackupsList()
+    {
+        var previous = SelectedBackup?.FullPath;
+        AvailableBackups.Clear();
+
+        if (Directory.Exists(_databaseOptions.BackupDirectory))
+        {
+            var files = new DirectoryInfo(_databaseOptions.BackupDirectory)
+                .GetFiles("mindtrack-backup-*.db")
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .ThenByDescending(f => f.Name, StringComparer.Ordinal);
+
+            foreach (var f in files)
+            {
+                var sizeKb = Math.Max(1, f.Length / 1024);
+                AvailableBackups.Add(new BackupFileItem(
+                    f.Name,
+                    f.FullName,
+                    $"{f.LastWriteTime:yyyy-MM-dd HH:mm} ({sizeKb:N0} KB)"));
+            }
+        }
+
+        SelectedBackup = AvailableBackups.FirstOrDefault(b => string.Equals(b.FullPath, previous, StringComparison.OrdinalIgnoreCase))
+            ?? AvailableBackups.FirstOrDefault();
+        OnPropertyChanged(nameof(HasBackups));
+    }
+
+    private async Task ExportHistoryCsvAsync()
     {
         try
         {
             await _tracker.FlushPendingAsync();
             var today = DateOnly.FromDateTime(DateTime.Now);
-            var rows = await _usageRepository.GetDailyUsageAsync(today);
+            var lookbackDays = Math.Clamp(_current.DataRetentionDays, 7, 3650);
+            var fromDate = today.AddDays(-(lookbackDays - 1));
+            var rows = await _usageRepository.GetUsageRangeAsync(fromDate, today);
 
             var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            var filePath = Path.Combine(docs, $"MindTrack-{today:yyyyMMdd}.csv");
+            var filePath = Path.Combine(docs, $"MindTrack-History-{today:yyyyMMdd}-{DateTime.Now:HHmmss}.csv");
 
             var sb = new StringBuilder();
             sb.AppendLine("Date,Application,Executable,Category,ActiveSeconds,IdleSeconds,TotalElapsedSeconds,Sessions");
@@ -402,7 +611,7 @@ public sealed class SettingsViewModel : ObservableObject
             }
 
             await File.WriteAllTextAsync(filePath, sb.ToString(), Encoding.UTF8);
-            StatusMessage = $"Exported {rows.Count} app rows to {filePath}";
+            StatusMessage = $"Exported {rows.Count} history rows to {filePath}";
         }
         catch (Exception ex)
         {
@@ -466,7 +675,7 @@ public sealed class SettingsViewModel : ObservableObject
         if (!ConfirmClearWebsitesPending)
         {
             ConfirmClearWebsitesPending = true;
-            StatusMessage = "Click again to confirm deletion of recorded website history.";
+            StatusMessage = "Click again to confirm deletion of all recorded website domains and browsing history.";
             return;
         }
 
@@ -474,7 +683,7 @@ public sealed class SettingsViewModel : ObservableObject
         try
         {
             await _websiteRepository.ClearWebsiteHistoryAsync();
-            StatusMessage = "Website browsing history cleared.";
+            StatusMessage = "Website domains and browsing history cleared.";
             await LoadAsync();
         }
         catch (Exception ex)
@@ -489,15 +698,21 @@ public sealed class SettingsViewModel : ObservableObject
         if (!ConfirmDeletePending)
         {
             ConfirmDeletePending = true;
-            StatusMessage = "Click again to confirm permanent deletion of all usage history.";
+            StatusMessage = DeleteBackupsOnClear
+                ? "Click again to permanently delete all history, app/website records, and saved backups."
+                : "Click again to permanently delete all history and app/website records (backups will be kept).";
             return;
         }
 
         ConfirmDeletePending = false;
         try
         {
-            await _usageRepository.DeleteAllUsageHistoryAsync();
-            StatusMessage = "All usage history cleared.";
+            await _usageRepository.DeleteAllUsageHistoryAsync(DeleteBackupsOnClear, DeleteLimitsOnClear);
+            await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
+            await _wellbeingMonitor.ReloadRulesAsync();
+            StatusMessage = DeleteBackupsOnClear
+                ? "All usage history, app/site records, and backups were deleted."
+                : "All usage history and app/site records were cleared (saved backups preserved).";
             await LoadAsync();
         }
         catch (Exception ex)
@@ -509,13 +724,20 @@ public sealed class SettingsViewModel : ObservableObject
 
     private async Task ResetSettingsAsync()
     {
+        if (!ConfirmResetPending)
+        {
+            ConfirmResetPending = true;
+            StatusMessage = "Click again to confirm resetting all MindTrack settings to defaults.";
+            return;
+        }
+
+        ConfirmResetPending = false;
         try
         {
-            await _settingsRepository.ResetAllAsync();
+            var defaults = await _settingsService.ResetToDefaultsAsync();
             _startupManager.SetStartupEnabled(false);
+            _themeService.ApplyTheme(defaults.ThemeMode);
             await LoadAsync();
-            _themeService.ApplyTheme(_current.ThemeMode);
-            _tracker.ReloadSettings(_current);
             StatusMessage = "Settings reset to defaults.";
         }
         catch (Exception ex)
@@ -523,5 +745,10 @@ public sealed class SettingsViewModel : ObservableObject
             MindTrackLogger.Error("Settings", "ResetSettings", "Failed resetting settings.", ex);
             StatusMessage = "Could not reset settings. Check diagnostic logs.";
         }
+    }
+
+    public void Dispose()
+    {
+        _settingsService.SettingsChanged -= _settingsChangedHandler;
     }
 }

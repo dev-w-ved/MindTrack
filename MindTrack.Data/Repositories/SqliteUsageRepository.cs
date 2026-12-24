@@ -825,7 +825,10 @@ public sealed class SqliteUsageRepository : IUsageRepository
         }
     }
 
-    public async Task DeleteAllUsageHistoryAsync(CancellationToken ct = default)
+    public Task DeleteAllUsageHistoryAsync(CancellationToken ct = default) =>
+        DeleteAllUsageHistoryAsync(deleteBackups: false, deleteLimits: false, ct);
+
+    public async Task DeleteAllUsageHistoryAsync(bool deleteBackups, bool deleteLimits, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -836,7 +839,10 @@ public sealed class SqliteUsageRepository : IUsageRepository
             {
                 await using var cmd = conn.CreateCommand();
                 cmd.Transaction = transaction;
-                cmd.CommandText = """
+                var limitSql = deleteLimits
+                    ? "DELETE FROM UsageLimits;"
+                    : "UPDATE UsageLimits SET ExtraMinutesToday = 0, WarningStateToday = 0;";
+                cmd.CommandText = $"""
                     DELETE FROM UsageSessions;
                     DELETE FROM DailyUsage;
                     DELETE FROM FocusSessions;
@@ -844,6 +850,10 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     DELETE FROM DailyWebsiteUsage;
                     DELETE FROM BreakHistory;
                     DELETE FROM DailyWellbeingScores;
+                    DELETE FROM Applications;
+                    DELETE FROM Websites;
+                    UPDATE Achievements SET UnlockedUtc = NULL, ProgressCurrent = 0;
+                    {limitSql}
                     """;
                 await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
@@ -854,9 +864,73 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 throw;
             }
 
-            await using var vacuumCmd = conn.CreateCommand();
-            vacuumCmd.CommandText = "VACUUM;";
-            await vacuumCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            await using (var vacuumCmd = conn.CreateCommand())
+            {
+                vacuumCmd.CommandText = """
+                    PRAGMA wal_checkpoint(TRUNCATE);
+                    VACUUM;
+                    PRAGMA wal_checkpoint(TRUNCATE);
+                    """;
+                await vacuumCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            SqliteConnection.ClearAllPools();
+
+            var dbDir = Path.GetDirectoryName(_connectionFactory.DatabasePath);
+            var dbBase = Path.GetFileNameWithoutExtension(_connectionFactory.DatabasePath);
+            if (!string.IsNullOrWhiteSpace(dbDir) && Directory.Exists(dbDir))
+            {
+                foreach (var corruptFile in Directory.GetFiles(dbDir, $"{dbBase}.corrupt.*"))
+                {
+                    try { File.Delete(corruptFile); }
+                    catch (Exception ex) { MindTrackLogger.Warning("Database", "DeleteCorrupt", $"Failed removing '{Path.GetFileName(corruptFile)}'.", ex); }
+                }
+            }
+
+            if (deleteBackups && Directory.Exists(_connectionFactory.BackupDirectory))
+            {
+                foreach (var backupFile in Directory.GetFiles(_connectionFactory.BackupDirectory, "mindtrack-backup-*.db"))
+                {
+                    try { File.Delete(backupFile); }
+                    catch (Exception ex) { MindTrackLogger.Warning("Database", "DeleteBackups", $"Failed removing backup '{Path.GetFileName(backupFile)}'.", ex); }
+                }
+            }
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<bool> RestoreFromBackupAsync(string backupFilePath, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(backupFilePath) || !File.Exists(backupFilePath))
+            return false;
+
+        if (!await IsSqliteFileHealthyAsync(backupFilePath, ct).ConfigureAwait(false))
+            return false;
+
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            SqliteConnection.ClearAllPools();
+
+            var dbPath = _connectionFactory.DatabasePath;
+            foreach (var sidecar in new[] { dbPath + "-wal", dbPath + "-shm" })
+            {
+                if (File.Exists(sidecar))
+                {
+                    try { File.Delete(sidecar); }
+                    catch (Exception ex) { MindTrackLogger.Warning("Database", "RestoreCleanup", $"Failed deleting sidecar '{Path.GetFileName(sidecar)}'.", ex); }
+                }
+            }
+
+            File.Copy(backupFilePath, dbPath, overwrite: true);
+            await _connectionFactory.ConfigureDatabaseWalAsync(ct).ConfigureAwait(false);
+            await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+            await DatabaseMigrator.MigrateAsync(conn, ct).ConfigureAwait(false);
+            RecoveryNotice = null;
+            return true;
         }
         finally
         {

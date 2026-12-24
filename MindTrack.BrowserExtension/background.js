@@ -83,7 +83,7 @@ async function resolveFocusedDomain() {
     chrome.idle.queryState(60, (state) => resolve(state || "active"));
   });
 
-  if (!windowFocused || idleState !== "active" || !activeTab || activeTab.incognito) {
+  if (!windowFocused || !activeTab || activeTab.incognito || (idleState !== "active" && !activeTab.audible)) {
     return { domain: "", tabId: activeTab ? activeTab.id : null, resetTabVisitKey: false };
   }
 
@@ -95,11 +95,14 @@ async function resolveFocusedDomain() {
   };
 }
 
-function mergePendingHeartbeat(list, domain, addSec, addVisit) {
+function mergePendingHeartbeat(list, domain, addSec, addVisit, observedAtUtc) {
   const result = Array.isArray(list) ? list.slice() : [];
   if (!domain || (addSec <= 0 && addVisit <= 0)) return result;
 
-  const existing = result.find((x) => x.domain === domain);
+  const observedDay = observedAtUtc ? observedAtUtc.slice(0, 10) : "";
+  const existing = result.find((x) =>
+    x.domain === domain &&
+    ((x.observedAtUtc || "").slice(0, 10) === observedDay));
   if (existing) {
     existing.activeSeconds = Math.min(MAX_PENDING_SEC_PER_DOMAIN, (existing.activeSeconds || 0) + addSec);
     existing.visitDelta = Math.min(10, (existing.visitDelta || 0) + addVisit);
@@ -110,7 +113,8 @@ function mergePendingHeartbeat(list, domain, addSec, addVisit) {
     result.push({
       domain,
       activeSeconds: Math.min(MAX_PENDING_SEC_PER_DOMAIN, addSec),
-      visitDelta: Math.min(10, addVisit)
+      visitDelta: Math.min(10, addVisit),
+      observedAtUtc: observedAtUtc || new Date().toISOString()
     });
   }
   return result;
@@ -138,7 +142,8 @@ async function drainPendingHeartbeats(queue, browser) {
       domain: item.domain,
       browser,
       activeSeconds: sendSec,
-      visitDelta: sendVisits
+      visitDelta: sendVisits,
+      observedAtUtc: item.observedAtUtc || new Date().toISOString()
     });
     lastResp = resp;
 
@@ -148,7 +153,12 @@ async function drainPendingHeartbeats(queue, browser) {
     } else {
       const leftoverSec = (item.activeSeconds || 0) - sendSec;
       if (leftoverSec > 0) {
-        remaining.push({ domain: item.domain, activeSeconds: leftoverSec, visitDelta: 0 });
+        remaining.push({
+          domain: item.domain,
+          activeSeconds: leftoverSec,
+          visitDelta: 0,
+          observedAtUtc: item.observedAtUtc || new Date().toISOString()
+        });
       }
     }
   }
@@ -184,10 +194,11 @@ async function reconcile(reason) {
   let unackedPrevVisit = false;
 
   if (prev && prev.domain && typeof prev.startedAtMs === "number" && prev.startedAtMs > 0) {
+    const prevObservedIso = new Date(prev.startedAtMs).toISOString();
     if (reason === "startup") {
       // Never attribute offline time across browser restart to active browsing.
       if (prev.visitPending) {
-        pendingHeartbeats = mergePendingHeartbeat(pendingHeartbeats, prev.domain, 0, 1);
+        pendingHeartbeats = mergePendingHeartbeat(pendingHeartbeats, prev.domain, 0, 1, prevObservedIso);
       }
     } else {
       const rawTotalMs = Math.max(0, now - prev.startedAtMs) + (prev.remainderMs || 0);
@@ -203,7 +214,8 @@ async function reconcile(reason) {
           domain: prev.domain,
           browser,
           activeSeconds: cappedSec,
-          visitDelta: prev.visitPending ? 1 : 0
+          visitDelta: prev.visitPending ? 1 : 0,
+          observedAtUtc: prevObservedIso
         });
 
         if (latestResp.ok) {
@@ -214,7 +226,8 @@ async function reconcile(reason) {
             pendingHeartbeats,
             prev.domain,
             cappedSec,
-            prev.visitPending ? 1 : 0);
+            prev.visitPending ? 1 : 0,
+            prevObservedIso);
           sameDomainCarryMs = carryMs;
         }
       } else if (currentDomain === prev.domain) {
@@ -325,7 +338,7 @@ chrome.tabs.onActivated.addListener(() => {
 });
 
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-  if (tab.active && (changeInfo.url || changeInfo.status === "complete")) {
+  if (tab.active && (changeInfo.url || changeInfo.status === "complete" || changeInfo.audible !== undefined)) {
     enqueueReconcile("tab_updated");
   }
 });

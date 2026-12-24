@@ -1,6 +1,7 @@
 using System.Globalization;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
+using MindTrack.Core.Services;
 
 namespace MindTrack.Tracking.SessionManager;
 
@@ -10,16 +11,24 @@ public sealed class FocusSessionManager : IFocusManager
     private readonly IWindowBlocker _windowBlocker;
     private readonly IFocusRepository _focusRepository;
     private readonly ISettingsRepository _settingsRepository;
+    private readonly ISettingsService _settingsService;
+    private readonly bool _ownsSettingsService;
+    private readonly ISystemEventMonitor? _systemEventMonitor;
     private readonly INotificationService _notificationService;
 
     private readonly object _sync = new();
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly Dictionary<string, DateTimeOffset> _lastAlertByExe = new(StringComparer.OrdinalIgnoreCase);
 
     private HashSet<string> _blockedExes = new(StringComparer.OrdinalIgnoreCase);
     private FocusSessionConfig _config = new();
     private DateTimeOffset _sessionStartUtc;
+    private long _lastTickMono;
+    private double _elapsedFraction;
     private bool _isRunning;
     private bool _isPaused;
+    private bool _pausedByUser;
+    private bool _pausedBySystem;
     private bool _isInPostFocusBreak;
     private int _plannedSeconds;
     private int _remainingSeconds;
@@ -34,15 +43,32 @@ public sealed class FocusSessionManager : IFocusManager
         IWindowBlocker windowBlocker,
         IFocusRepository focusRepository,
         ISettingsRepository settingsRepository,
-        INotificationService notificationService)
+        INotificationService notificationService,
+        ISystemEventMonitor? systemEventMonitor = null,
+        ISettingsService? settingsService = null)
     {
         _foregroundMonitor = foregroundMonitor;
         _windowBlocker = windowBlocker;
         _focusRepository = focusRepository;
         _settingsRepository = settingsRepository;
+        if (settingsService is not null)
+        {
+            _settingsService = settingsService;
+        }
+        else
+        {
+            _settingsService = new SettingsService(settingsRepository);
+            _ownsSettingsService = true;
+        }
+        _systemEventMonitor = systemEventMonitor;
         _notificationService = notificationService;
 
         _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
+        if (_systemEventMonitor is not null)
+        {
+            _systemEventMonitor.SessionLockChanged += OnSessionLockChanged;
+            _systemEventMonitor.PowerStateChanged += OnPowerStateChanged;
+        }
     }
 
     public FocusRuntimeState CurrentState
@@ -55,29 +81,46 @@ public sealed class FocusSessionManager : IFocusManager
 
     public async Task StartFocusAsync(FocusSessionConfig config, CancellationToken ct = default)
     {
-        await StopFocusAsync(completed: false, ct).ConfigureAwait(false);
-
-        lock (_sync)
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            _config = config;
-            _blockedExes = config.BlockedExecutables
-                .Where(e => !string.IsNullOrWhiteSpace(e))
-                .Select(e => e.Trim().ToLowerInvariant())
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            _lastAlertByExe.Clear();
+            await StopFocusInternalAsync(completed: false, ct).ConfigureAwait(false);
 
-            _plannedSeconds = Math.Max(60, config.DurationMinutes * 60);
-            _remainingSeconds = _plannedSeconds;
-            _breakPlannedSeconds = Math.Max(0, config.BreakMinutes * 60);
-            _blockedAttempts = 0;
-            _sessionStartUtc = DateTimeOffset.UtcNow;
-            _isRunning = true;
-            _isPaused = false;
-            _isInPostFocusBreak = false;
+            lock (_sync)
+            {
+                if (_disposed)
+                    return;
+
+                _config = config;
+                _blockedExes = config.BlockedExecutables
+                    .Where(e => !string.IsNullOrWhiteSpace(e))
+                    .Select(e => e.Trim().ToLowerInvariant())
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                _lastAlertByExe.Clear();
+
+                _plannedSeconds = Math.Max(60, config.DurationMinutes * 60);
+                _remainingSeconds = _plannedSeconds;
+                _breakPlannedSeconds = Math.Max(0, config.BreakMinutes * 60);
+                _blockedAttempts = 0;
+                _sessionStartUtc = DateTimeOffset.UtcNow;
+                _lastTickMono = System.Diagnostics.Stopwatch.GetTimestamp();
+                _elapsedFraction = 0.0;
+                _isRunning = true;
+                _pausedByUser = false;
+                _pausedBySystem = false;
+                _isPaused = false;
+                _isInPostFocusBreak = false;
+
+                var cts = new CancellationTokenSource();
+                var token = cts.Token;
+                _cts = cts;
+                _loopTask = Task.Run(() => RunTimerLoopAsync(token), CancellationToken.None);
+            }
         }
-
-        _cts = new CancellationTokenSource();
-        _loopTask = Task.Run(() => RunTimerLoopAsync(_cts.Token));
+        finally
+        {
+            _lifecycleLock.Release();
+        }
 
         NotifyStateChanged();
 
@@ -90,8 +133,9 @@ public sealed class FocusSessionManager : IFocusManager
     {
         lock (_sync)
         {
-            if (!_isRunning || _isPaused)
+            if (!_isRunning || _pausedByUser)
                 return;
+            _pausedByUser = true;
             _isPaused = true;
         }
         NotifyStateChanged();
@@ -101,14 +145,32 @@ public sealed class FocusSessionManager : IFocusManager
     {
         lock (_sync)
         {
-            if (!_isRunning || !_isPaused)
+            if (!_isRunning || (!_pausedByUser && !_isPaused))
                 return;
-            _isPaused = false;
+            _pausedByUser = false;
+            if (!_pausedBySystem)
+            {
+                _isPaused = false;
+                _lastTickMono = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
         }
         NotifyStateChanged();
     }
 
     public async Task StopFocusAsync(bool completed = false, CancellationToken ct = default)
+    {
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await StopFocusInternalAsync(completed, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StopFocusInternalAsync(bool completed, CancellationToken ct)
     {
         CancellationTokenSource? cts;
         Task? loopTask;
@@ -146,6 +208,8 @@ public sealed class FocusSessionManager : IFocusManager
             }
 
             _isRunning = false;
+            _pausedByUser = false;
+            _pausedBySystem = false;
             _isPaused = false;
             _isInPostFocusBreak = false;
             _remainingSeconds = 0;
@@ -182,11 +246,21 @@ public sealed class FocusSessionManager : IFocusManager
 
                 lock (_sync)
                 {
+                    var nowMono = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var stepSec = System.Diagnostics.Stopwatch.GetElapsedTime(_lastTickMono, nowMono).TotalSeconds;
+                    _lastTickMono = nowMono;
+
                     if (!_isRunning || _isPaused)
                         continue;
 
-                    if (_remainingSeconds > 0)
-                        _remainingSeconds--;
+                    // Clamp step so unexpected OS sleep/resume pauses before notification never subtract away sleep hours.
+                    _elapsedFraction += Math.Clamp(stepSec, 0.0, 2.5);
+                    var wholeStep = (int)Math.Floor(_elapsedFraction);
+                    if (wholeStep > 0)
+                    {
+                        _elapsedFraction -= wholeStep;
+                        _remainingSeconds = Math.Max(0, _remainingSeconds - wholeStep);
+                    }
 
                     if (_remainingSeconds <= 0)
                     {
@@ -375,7 +449,7 @@ public sealed class FocusSessionManager : IFocusManager
     {
         try
         {
-            var settings = await _settingsRepository.GetSettingsAsync(ct).ConfigureAwait(false);
+            var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
             if (settings.ShowFocusNotifications)
             {
                 _notificationService.ShowNotification(title, message);
@@ -385,6 +459,41 @@ public sealed class FocusSessionManager : IFocusManager
         {
             MindTrack.Core.Services.MindTrackLogger.Warning("Focus", "Notifications", "Failed checking focus notification setting.", ex);
         }
+    }
+
+    private void OnSessionLockChanged(object? sender, bool isLocked) => HandleSystemPause(isLocked);
+
+    private void OnPowerStateChanged(object? sender, bool isSuspended) => HandleSystemPause(isSuspended);
+
+    private void HandleSystemPause(bool shouldPause)
+    {
+        var changed = false;
+        lock (_sync)
+        {
+            if (!_isRunning)
+                return;
+
+            if (shouldPause)
+            {
+                if (!_pausedBySystem)
+                {
+                    _pausedBySystem = true;
+                    _isPaused = true;
+                    changed = true;
+                }
+            }
+            else if (_pausedBySystem)
+            {
+                _pausedBySystem = false;
+                _isPaused = _pausedByUser;
+                if (!_isPaused)
+                    _lastTickMono = System.Diagnostics.Stopwatch.GetTimestamp();
+                changed = true;
+            }
+        }
+
+        if (changed)
+            NotifyStateChanged();
     }
 
     private void NotifyStateChanged()
@@ -419,6 +528,14 @@ public sealed class FocusSessionManager : IFocusManager
 
         _disposed = true;
         _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
+        if (_systemEventMonitor is not null)
+        {
+            _systemEventMonitor.SessionLockChanged -= OnSessionLockChanged;
+            _systemEventMonitor.PowerStateChanged -= OnPowerStateChanged;
+        }
         await StopFocusAsync(completed: false).ConfigureAwait(false);
+        if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
+            disposableSettings.Dispose();
+        _lifecycleLock.Dispose();
     }
 }

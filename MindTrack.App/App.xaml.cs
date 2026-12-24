@@ -22,8 +22,8 @@ namespace MindTrack.App;
 
 public partial class App : Application
 {
-    private const string MutexName = "Global\\MindTrack_SingleInstance_Mutex";
-    private const string ShowEventName = "MindTrack_SingleInstance_ShowEvent";
+    private const string MutexName = "Local\\MindTrack_SingleInstance_Mutex";
+    private const string ShowEventName = "Local\\MindTrack_SingleInstance_ShowEvent";
 
     [DllImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -38,12 +38,14 @@ public partial class App : Application
     private Task? _startupMaintenanceTask;
     private MainWindow? _activeWindow;
     private MainViewModel? _activeViewModel;
+    private bool _backendStarted;
     private bool _isShuttingDown;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         RegisterExceptionHandlers();
+        SessionEnding += OnAppSessionEnding;
 
         _singleInstanceMutex = new Mutex(true, MutexName, out var isFirstInstance);
         _ownsMutex = isFirstInstance;
@@ -73,8 +75,8 @@ public partial class App : Application
             var usageRepo = _serviceProvider.GetRequiredService<IUsageRepository>();
             await usageRepo.InitializeAsync();
 
-            var settingsRepo = _serviceProvider.GetRequiredService<ISettingsRepository>();
-            var settings = await settingsRepo.GetSettingsAsync();
+            var settingsService = _serviceProvider.GetRequiredService<ISettingsService>();
+            var settings = await settingsService.GetCurrentAsync();
 
             var themeService = _serviceProvider.GetRequiredService<ThemeService>();
             themeService.ApplyTheme(settings.ThemeMode);
@@ -106,16 +108,9 @@ public partial class App : Application
             }
 
             var tracker = _serviceProvider.GetRequiredService<IUsageTracker>();
-            await tracker.StartAsync();
-
             var trayService = _serviceProvider.GetRequiredService<TrayIconService>();
             trayService.Initialize();
 
-            var wellbeingMonitor = _serviceProvider.GetRequiredService<IWellbeingMonitor>();
-            await wellbeingMonitor.StartAsync();
-
-            var browserBridge = _serviceProvider.GetRequiredService<IBrowserBridgeService>();
-            await browserBridge.StartAsync();
             trayService.OpenRequested += (_, _) => Dispatcher.BeginInvoke(() => _ = ShowOrCreateWindowAsync());
             trayService.ViewScreenTimeRequested += (_, _) => Dispatcher.BeginInvoke(() => _ = ShowOrCreateWindowAsync(NavPage.Overview));
             trayService.StartFocusRequested += (_, _) => Dispatcher.BeginInvoke(() => _ = ShowOrCreateWindowAsync(NavPage.Focus));
@@ -123,6 +118,9 @@ public partial class App : Application
             {
                 try
                 {
+                    if (!_backendStarted)
+                        return;
+
                     if (tracker.IsPaused)
                         await tracker.ResumeAsync();
                     else
@@ -143,17 +141,28 @@ public partial class App : Application
             tracker.UsageDataFlushed += (_, _) =>
                 Dispatcher.BeginInvoke(() => _ = RefreshBackgroundTrayAsync(tracker, trayService));
 
-            await RefreshBackgroundTrayAsync(tracker, trayService);
             StartSingleInstanceListener();
 
-            var startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
-            if (!startMinimized)
+            if (settings.HasCompletedOnboarding)
             {
-                await ShowOrCreateWindowAsync();
+                await EnsureBackendServicesStartedAsync();
+                await RefreshBackgroundTrayAsync(tracker, trayService);
+
+                var startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+                if (!startMinimized)
+                {
+                    await ShowOrCreateWindowAsync();
+                }
+                else
+                {
+                    TrimWorkingSet();
+                }
             }
             else
             {
-                TrimWorkingSet();
+                // Always display first-run consent UI and start no tracking before explicit user consent.
+                trayService.UpdateStatus("MindTrack — Setup Required", "Awaiting consent", isPaused: true);
+                await ShowOrCreateWindowAsync();
             }
         }
         catch (Exception ex)
@@ -168,6 +177,25 @@ public partial class App : Application
         }
     }
 
+    private async Task EnsureBackendServicesStartedAsync()
+    {
+        if (_backendStarted || _serviceProvider is null || _isShuttingDown)
+            return;
+
+        _backendStarted = true;
+        var tracker = _serviceProvider.GetRequiredService<IUsageTracker>();
+        await tracker.StartAsync();
+
+        var wellbeingMonitor = _serviceProvider.GetRequiredService<IWellbeingMonitor>();
+        await wellbeingMonitor.StartAsync();
+
+        var browserBridge = _serviceProvider.GetRequiredService<IBrowserBridgeService>();
+        await browserBridge.StartAsync();
+
+        var trayService = _serviceProvider.GetRequiredService<TrayIconService>();
+        await RefreshBackgroundTrayAsync(tracker, trayService);
+    }
+
     private async Task ShowOrCreateWindowAsync(NavPage? targetPage = null)
     {
         if (_serviceProvider is null || _isShuttingDown)
@@ -176,9 +204,11 @@ public partial class App : Application
         if (_activeWindow is null)
         {
             _activeViewModel = _serviceProvider.GetRequiredService<MainViewModel>();
+            _activeViewModel.OnOnboardingAcceptedAsync = EnsureBackendServicesStartedAsync;
+            _activeViewModel.OnOnboardingDeclinedAsync = ShutdownApplicationAsync;
             await _activeViewModel.InitializeAsync();
 
-            var window = _serviceProvider.GetRequiredService<MainWindow>();
+            var window = ActivatorUtilities.CreateInstance<MainWindow>(_serviceProvider, _activeViewModel);
             _activeWindow = window;
             MainWindow = window;
 
@@ -192,7 +222,7 @@ public partial class App : Application
                 if (_isShuttingDown)
                     return;
 
-                if (minimizeToTray)
+                if (minimizeToTray && _backendStarted)
                 {
                     TrimWorkingSet();
                 }
@@ -219,13 +249,13 @@ public partial class App : Application
     {
         try
         {
-            var snapshot = await tracker.GetDashboardSnapshotAsync(DateOnly.FromDateTime(DateTime.Now));
-            var activeStr = DurationFormatter.FormatCompact(snapshot.TotalActiveSeconds);
+            var activeSeconds = await tracker.GetTodayTotalActiveSecondsAsync(DateOnly.FromDateTime(DateTime.Now));
+            var activeStr = DurationFormatter.FormatCompact(activeSeconds);
             var stateTag = tracker.CurrentState switch
             {
                 MindTrack.Core.Models.TrackingState.Active => "Active",
                 MindTrack.Core.Models.TrackingState.Idle => "Idle",
-                MindTrack.Core.Models.TrackingState.Paused => "Paused",
+                MindTrack.Core.Models.TrackingState.Paused => tracker.IsOnBreak ? "Break" : "Paused",
                 MindTrack.Core.Models.TrackingState.Locked => "Locked",
                 MindTrack.Core.Models.TrackingState.Recovering => "Recovering",
                 MindTrack.Core.Models.TrackingState.Error => "Error",
@@ -262,6 +292,7 @@ public partial class App : Application
         services.AddSingleton<SqliteConnectionFactory>();
         services.AddSingleton<IUsageRepository, SqliteUsageRepository>();
         services.AddSingleton<ISettingsRepository, SqliteSettingsRepository>();
+        services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<IWebsiteRepository, SqliteWebsiteRepository>();
         services.AddSingleton<SqliteWellbeingRepository>();
         services.AddSingleton<IFocusRepository>(sp => sp.GetRequiredService<SqliteWellbeingRepository>());
@@ -354,6 +385,74 @@ public partial class App : Application
         }
     }
 
+    private void OnAppSessionEnding(object sender, SessionEndingCancelEventArgs e)
+    {
+        if (_isShuttingDown || _serviceProvider is null)
+            return;
+
+        _isShuttingDown = true;
+        try
+        {
+            Task.Run(() => StopBackendServicesAsync(_serviceProvider)).Wait(TimeSpan.FromSeconds(3));
+        }
+        catch (Exception ex)
+        {
+            LogException("SessionEnding", ex);
+        }
+    }
+
+    private static async Task StopBackendServicesAsync(ServiceProvider provider)
+    {
+        var focusManager = provider.GetService<IFocusManager>();
+        if (focusManager is not null)
+        {
+            await focusManager.StopFocusAsync(completed: false).ConfigureAwait(false);
+            await focusManager.DisposeAsync().ConfigureAwait(false);
+        }
+
+        var browserBridge = provider.GetService<IBrowserBridgeService>();
+        if (browserBridge is not null)
+        {
+            await browserBridge.StopAsync().ConfigureAwait(false);
+            await browserBridge.DisposeAsync().ConfigureAwait(false);
+        }
+
+        var wellbeingMonitor = provider.GetService<IWellbeingMonitor>();
+        if (wellbeingMonitor is not null)
+        {
+            await wellbeingMonitor.StopAsync().ConfigureAwait(false);
+            await wellbeingMonitor.DisposeAsync().ConfigureAwait(false);
+        }
+
+        var tracker = provider.GetService<IUsageTracker>();
+        if (tracker is not null)
+        {
+            await tracker.StopAsync().ConfigureAwait(false);
+
+            // Persist today's wellbeing score before exit when usage exists so daily score history is retained.
+            try
+            {
+                var today = DateOnly.FromDateTime(DateTime.Now);
+                var snapshot = await tracker.GetDashboardSnapshotAsync(today).ConfigureAwait(false);
+                if (snapshot.TotalActiveSeconds > 0)
+                {
+                    var orchestrator = provider.GetService<InsightsHubOrchestrator>();
+                    if (orchestrator is not null)
+                        await orchestrator.BuildHubReportAsync(today, snapshot).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Warning("App", "ShutdownScore", "Best-effort wellbeing score persistence on exit failed.", ex);
+            }
+
+            await tracker.DisposeAsync().ConfigureAwait(false);
+        }
+
+        var eventHost = provider.GetService<Win32EventHost>();
+        eventHost?.Dispose();
+    }
+
     private async Task ShutdownApplicationAsync()
     {
         if (_isShuttingDown)
@@ -389,39 +488,10 @@ public partial class App : Application
             _activeViewModel?.Dispose();
             _activeViewModel = null;
 
-            var focusManager = _serviceProvider.GetService<IFocusManager>();
-            if (focusManager is not null)
-            {
-                await focusManager.StopFocusAsync(completed: false);
-                await focusManager.DisposeAsync();
-            }
-
-            var browserBridge = _serviceProvider.GetService<IBrowserBridgeService>();
-            if (browserBridge is not null)
-            {
-                await browserBridge.StopAsync();
-                await browserBridge.DisposeAsync();
-            }
-
-            var wellbeingMonitor = _serviceProvider.GetService<IWellbeingMonitor>();
-            if (wellbeingMonitor is not null)
-            {
-                await wellbeingMonitor.StopAsync();
-                await wellbeingMonitor.DisposeAsync();
-            }
-
             var tray = _serviceProvider.GetService<TrayIconService>();
             tray?.Dispose();
 
-            var tracker = _serviceProvider.GetService<IUsageTracker>();
-            if (tracker is not null)
-            {
-                await tracker.StopAsync();
-                await tracker.DisposeAsync();
-            }
-
-            var eventHost = _serviceProvider.GetService<Win32EventHost>();
-            eventHost?.Dispose();
+            await StopBackendServicesAsync(_serviceProvider);
 
             _serviceProvider.Dispose();
             _serviceProvider = null;

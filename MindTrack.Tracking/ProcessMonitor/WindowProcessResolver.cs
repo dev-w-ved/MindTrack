@@ -172,9 +172,9 @@ public sealed class WindowProcessResolver
             if (File.Exists(exePath))
             {
                 var info = FileVersionInfo.GetVersionInfo(exePath);
-                description = !string.IsNullOrWhiteSpace(info.ProductName)
-                    ? info.ProductName
-                    : info.FileDescription;
+                description = !string.IsNullOrWhiteSpace(info.FileDescription)
+                    ? info.FileDescription
+                    : info.ProductName;
             }
         }
         catch (Exception ex)

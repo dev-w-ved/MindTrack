@@ -21,6 +21,9 @@ public sealed class SessionRowViewModel
     public ImageSource? Icon { get; init; }
     public string Initial => string.IsNullOrWhiteSpace(DisplayName) ? "?" : DisplayName[..1].ToUpperInvariant();
     public AppCategory Category { get; init; }
+    public DateTimeOffset StartUtc { get; init; }
+    public int ActiveSeconds { get; init; }
+    public int IdleSeconds { get; init; }
     public string TimeRangeText { get; init; } = string.Empty;
     public string ActiveDurationText { get; init; } = string.Empty;
     public string IdleDurationText { get; init; } = string.Empty;
@@ -35,6 +38,9 @@ public sealed class AnalyticsAppRowViewModel
     public string Initial => string.IsNullOrWhiteSpace(DisplayName) ? "?" : DisplayName[..1].ToUpperInvariant();
     public AppCategory Category { get; init; }
     public string CategoryLabel => Category.ToString();
+    public long ActiveSeconds { get; init; }
+    public double ShareValue { get; init; }
+    public int LongestSeconds { get; init; }
     public string ActiveText { get; init; } = "0m";
     public string IdleText { get; init; } = "0m";
     public string ShareText { get; init; } = "0%";
@@ -82,6 +88,16 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private bool _hasCategories;
     private bool _hasApps;
     private bool _hasSessions;
+    private bool _isLoading = true;
+    private bool _hasLoadedOnce;
+    private bool _hasError;
+    private string _errorMessage = string.Empty;
+    private string _appSortColumn = "Active";
+    private bool _appSortDescending = true;
+    private string _sessionSortColumn = "Time";
+    private bool _sessionSortDescending = true;
+    private readonly List<AnalyticsAppRowViewModel> _rawApps = [];
+    private readonly List<SessionRowViewModel> _rawSessions = [];
 
     private ISeries[] _trendSeries = [];
     private Axis[] _trendXAxes = [];
@@ -109,7 +125,9 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
         SelectPresetCommand = new AsyncRelayCommand(param => SelectPresetAsync(param as string ?? "Today"));
         ApplyCustomRangeCommand = new AsyncRelayCommand(ApplyCustomRangeAsync);
         SwitchSubTabCommand = new RelayCommand(param => ShowTimelineTab = string.Equals(param as string, "Timeline", StringComparison.OrdinalIgnoreCase));
-        RefreshCommand = new AsyncRelayCommand(RefreshAsync);
+        RefreshCommand = new AsyncRelayCommand(() => RefreshAsync(flushPending: true));
+        SortAppsCommand = new RelayCommand(param => SortApps(param as string ?? "Active"));
+        SortSessionsCommand = new RelayCommand(param => SortSessions(param as string ?? "Time"));
         ExportCsvCommand = new AsyncRelayCommand(ExportCsvAsync);
         ExportPdfCommand = new AsyncRelayCommand(ExportPdfAsync);
 
@@ -124,6 +142,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand ApplyCustomRangeCommand { get; }
     public RelayCommand SwitchSubTabCommand { get; }
     public AsyncRelayCommand RefreshCommand { get; }
+    public RelayCommand SortAppsCommand { get; }
+    public RelayCommand SortSessionsCommand { get; }
     public AsyncRelayCommand ExportCsvCommand { get; }
     public AsyncRelayCommand ExportPdfCommand { get; }
 
@@ -178,6 +198,9 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     public bool HasCategories { get => _hasCategories; private set => SetProperty(ref _hasCategories, value); }
     public bool HasApps { get => _hasApps; private set => SetProperty(ref _hasApps, value); }
     public bool HasSessions { get => _hasSessions; private set => SetProperty(ref _hasSessions, value); }
+    public bool IsLoading { get => _isLoading; private set => SetProperty(ref _isLoading, value); }
+    public bool HasError { get => _hasError; private set => SetProperty(ref _hasError, value); }
+    public string ErrorMessage { get => _errorMessage; private set => SetProperty(ref _errorMessage, value); }
 
     public ISeries[] TrendSeries { get => _trendSeries; private set => SetProperty(ref _trendSeries, value); }
     public Axis[] TrendXAxes { get => _trendXAxes; private set => SetProperty(ref _trendXAxes, value); }
@@ -186,9 +209,24 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     public SolidColorPaint TooltipBackgroundPaint { get => _tooltipBgPaint; private set => SetProperty(ref _tooltipBgPaint, value); }
     public SolidColorPaint TooltipTextPaint { get => _tooltipTextPaint; private set => SetProperty(ref _tooltipTextPaint, value); }
 
-    public async Task RefreshAsync()
+    public Task RefreshAsync() => RefreshAsync(flushPending: true);
+
+    public Task RefreshWithoutFlushAsync() => RefreshAsync(flushPending: false);
+
+    public async Task RefreshAsync(bool flushPending)
     {
-        await _tracker.FlushPendingAsync();
+        if (flushPending || !_hasLoadedOnce)
+            IsLoading = true;
+
+        try
+        {
+            HasError = false;
+            ErrorMessage = string.Empty;
+
+            if (flushPending)
+            {
+                await _tracker.FlushPendingAsync();
+            }
 
         var from = DateOnly.FromDateTime(FromDateTime.Date);
         var to = DateOnly.FromDateTime(ToDateTime.Date);
@@ -224,23 +262,26 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
             : $"{report.FocusSummary.CompletedSessions} focus sessions";
 
         // Populate Application table
-        RangeApplications.Clear();
+        _rawApps.Clear();
         foreach (var app in report.Applications)
         {
-            RangeApplications.Add(new AnalyticsAppRowViewModel
+            _rawApps.Add(new AnalyticsAppRowViewModel
             {
                 DisplayName = app.DisplayName,
                 ExecutableName = app.ExecutableName,
                 Icon = _iconService.GetIcon(app.ExecutablePath),
                 Category = app.Category,
+                ActiveSeconds = app.ActiveSeconds,
                 ActiveText = DurationFormatter.FormatCompact(app.ActiveSeconds),
                 IdleText = DurationFormatter.FormatCompact(app.IdleSeconds),
+                ShareValue = app.PercentageOfTotal,
                 ShareText = $"{app.PercentageOfTotal:0.#}%",
                 Sessions = app.SessionCount,
+                LongestSeconds = app.LongestSessionSeconds,
                 LongestText = DurationFormatter.FormatCompact(app.LongestSessionSeconds)
             });
         }
-        HasApps = RangeApplications.Count > 0;
+        ApplyAppSorting();
 
         // Populate Category Doughnut & Legend
         CategoryLegend.Clear();
@@ -293,23 +334,110 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
 
         // Session Timeline for ToDate
         var dbSessions = await _usageRepository.GetSessionsForDateAsync(to);
-        Sessions.Clear();
+        _rawSessions.Clear();
         foreach (var s in dbSessions)
         {
             var startLocal = s.StartUtc.ToLocalTime();
             var endLocal = s.EndUtc.ToLocalTime();
 
-            Sessions.Add(new SessionRowViewModel
+            _rawSessions.Add(new SessionRowViewModel
             {
                 DisplayName = s.DisplayName,
                 Icon = _iconService.GetIcon(s.ExecutablePath),
                 Category = s.Category,
+                StartUtc = s.StartUtc,
+                ActiveSeconds = s.ActiveSeconds,
+                IdleSeconds = s.IdleSeconds,
                 TimeRangeText = $"{startLocal:HH:mm:ss} – {endLocal:HH:mm:ss}",
                 ActiveDurationText = DurationFormatter.FormatDetailed(s.ActiveSeconds),
                 IdleDurationText = s.IdleSeconds > 0 ? DurationFormatter.FormatDetailed(s.IdleSeconds) : "0s",
                 EndReasonText = s.EndReason.ToString()
             });
         }
+        ApplySessionSorting();
+        _hasLoadedOnce = true;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("ScreenTime", "Refresh", "Failed loading screen-time analytics.", ex);
+            HasError = true;
+            ErrorMessage = "Unable to load screen-time analytics. Please try again.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private void SortApps(string column)
+    {
+        if (string.Equals(_appSortColumn, column, StringComparison.OrdinalIgnoreCase))
+            _appSortDescending = !_appSortDescending;
+        else
+        {
+            _appSortColumn = column;
+            _appSortDescending = !string.Equals(column, "App", StringComparison.OrdinalIgnoreCase) &&
+                                 !string.Equals(column, "Category", StringComparison.OrdinalIgnoreCase);
+        }
+        ApplyAppSorting();
+    }
+
+    private void ApplyAppSorting()
+    {
+        IEnumerable<AnalyticsAppRowViewModel> ordered = (_appSortColumn, _appSortDescending) switch
+        {
+            ("App", false) => _rawApps.OrderBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase),
+            ("App", true) => _rawApps.OrderByDescending(a => a.DisplayName, StringComparer.OrdinalIgnoreCase),
+            ("Category", false) => _rawApps.OrderBy(a => a.CategoryLabel, StringComparer.OrdinalIgnoreCase),
+            ("Category", true) => _rawApps.OrderByDescending(a => a.CategoryLabel, StringComparer.OrdinalIgnoreCase),
+            ("Share", false) => _rawApps.OrderBy(a => a.ShareValue),
+            ("Share", true) => _rawApps.OrderByDescending(a => a.ShareValue),
+            ("Sessions", false) => _rawApps.OrderBy(a => a.Sessions),
+            ("Sessions", true) => _rawApps.OrderByDescending(a => a.Sessions),
+            ("Longest", false) => _rawApps.OrderBy(a => a.LongestSeconds),
+            ("Longest", true) => _rawApps.OrderByDescending(a => a.LongestSeconds),
+            ("Active", false) => _rawApps.OrderBy(a => a.ActiveSeconds),
+            _ => _rawApps.OrderByDescending(a => a.ActiveSeconds)
+        };
+
+        RangeApplications.Clear();
+        foreach (var item in ordered)
+            RangeApplications.Add(item);
+        HasApps = RangeApplications.Count > 0;
+    }
+
+    private void SortSessions(string column)
+    {
+        if (string.Equals(_sessionSortColumn, column, StringComparison.OrdinalIgnoreCase))
+            _sessionSortDescending = !_sessionSortDescending;
+        else
+        {
+            _sessionSortColumn = column;
+            _sessionSortDescending = !string.Equals(column, "App", StringComparison.OrdinalIgnoreCase) &&
+                                     !string.Equals(column, "Reason", StringComparison.OrdinalIgnoreCase);
+        }
+        ApplySessionSorting();
+    }
+
+    private void ApplySessionSorting()
+    {
+        IEnumerable<SessionRowViewModel> ordered = (_sessionSortColumn, _sessionSortDescending) switch
+        {
+            ("App", false) => _rawSessions.OrderBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase),
+            ("App", true) => _rawSessions.OrderByDescending(s => s.DisplayName, StringComparer.OrdinalIgnoreCase),
+            ("Active", false) => _rawSessions.OrderBy(s => s.ActiveSeconds),
+            ("Active", true) => _rawSessions.OrderByDescending(s => s.ActiveSeconds),
+            ("Idle", false) => _rawSessions.OrderBy(s => s.IdleSeconds),
+            ("Idle", true) => _rawSessions.OrderByDescending(s => s.IdleSeconds),
+            ("Reason", false) => _rawSessions.OrderBy(s => s.EndReasonText, StringComparer.OrdinalIgnoreCase),
+            ("Reason", true) => _rawSessions.OrderByDescending(s => s.EndReasonText, StringComparer.OrdinalIgnoreCase),
+            ("Time", false) => _rawSessions.OrderBy(s => s.StartUtc),
+            _ => _rawSessions.OrderByDescending(s => s.StartUtc)
+        };
+
+        Sessions.Clear();
+        foreach (var item in ordered)
+            Sessions.Add(item);
         HasSessions = Sessions.Count > 0;
     }
 
@@ -335,7 +463,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
         ];
 
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0x92, 0x94, 0x9D) : new SKColor(0x5C, 0x62, 0x70));
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
 
         TrendXAxes =
         [
@@ -343,7 +471,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
             {
                 Labels = axisLabels,
                 LabelsPaint = labelPaint,
-                TextSize = 11,
+                TextSize = 12,
                 ForceStepToMin = true,
                 MinStep = 1,
                 SeparatorsPaint = null
@@ -354,8 +482,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private void UpdateChartThemes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0x92, 0x94, 0x9D) : new SKColor(0x5C, 0x62, 0x70));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x25, 0x29, 0x33) : new SKColor(0xE4, 0xE7, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
         {
             StrokeThickness = 1
         };
@@ -369,7 +497,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
             {
                 MinLimit = 0,
                 LabelsPaint = labelPaint,
-                TextSize = 11,
+                TextSize = 12,
                 Labeler = val => val >= 60 ? $"{val / 60.0:0.#}h" : $"{val:0}m",
                 SeparatorsPaint = gridPaint
             }
