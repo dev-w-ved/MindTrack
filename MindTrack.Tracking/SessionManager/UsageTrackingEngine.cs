@@ -40,6 +40,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private DateTimeOffset _lastHookRetryUtc = DateTimeOffset.MinValue;
     private TrackingState _reportedState = TrackingState.Stopped;
     private int _consecutiveFlushFailures;
+    private bool _hadMediaOrControllerKeepAlive;
     private volatile bool _hookFaulted;
     private volatile bool _isLocked;
     private volatile bool _isSuspended;
@@ -383,15 +384,15 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 mergedApps[delta.AppId] = summary;
             }
 
-            summary.TotalActiveSeconds += delta.ActiveSeconds;
-            summary.TotalIdleSeconds += delta.IdleSeconds;
+            summary.TotalActiveSeconds = Math.Max(0, summary.TotalActiveSeconds + delta.ActiveSeconds);
+            summary.TotalIdleSeconds = Math.Max(0, summary.TotalIdleSeconds + delta.IdleSeconds);
             if (delta.EndUtc > summary.LastUsedUtc)
                 summary.LastUsedUtc = delta.EndUtc;
 
             if (delta.LocalHour is >= 0 and < 24)
             {
-                hourlyActive[delta.LocalHour] += delta.ActiveSeconds;
-                hourlyIdle[delta.LocalHour] += delta.IdleSeconds;
+                hourlyActive[delta.LocalHour] = Math.Max(0, hourlyActive[delta.LocalHour] + delta.ActiveSeconds);
+                hourlyIdle[delta.LocalHour] = Math.Max(0, hourlyIdle[delta.LocalHour] + delta.IdleSeconds);
             }
         }
 
@@ -547,7 +548,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
         var todayRows = await _usageRepository.GetDailyUsageAsync(date, ct).ConfigureAwait(false);
         var persisted = todayRows.Sum(r => r.TotalActiveSeconds);
         var live = _accumulator.GetUnflushedLiveDeltas(date).Sum(d => d.ActiveSeconds);
-        return persisted + live;
+        return Math.Max(0, persisted + live);
     }
 
     public async Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default)
@@ -563,7 +564,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
         var liveDeltas = _accumulator.GetUnflushedLiveDeltas(date);
         foreach (var delta in liveDeltas)
         {
-            map[delta.ExecutableName] = map.GetValueOrDefault(delta.ExecutableName) + delta.ActiveSeconds;
+            map[delta.ExecutableName] = Math.Max(0, map.GetValueOrDefault(delta.ExecutableName) + delta.ActiveSeconds);
         }
 
         return map;
@@ -718,8 +719,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
             if (hasAppOverride)
                 _latestForeground = appOverride;
 
-            await EvaluateStateAsync(wallNowUtc, monotonicTicks, CancellationToken.None).ConfigureAwait(false);
-            if (flushImmediately && !_stopping && !_disposed)
+            var requiresAdjustmentFlush = await EvaluateStateAsync(wallNowUtc, monotonicTicks, CancellationToken.None).ConfigureAwait(false);
+            if ((flushImmediately || requiresAdjustmentFlush) && !_stopping && !_disposed)
             {
                 await FlushPendingAsync(CancellationToken.None).ConfigureAwait(false);
             }
@@ -731,18 +732,22 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
     }
 
-    private async Task EvaluateStateAsync(DateTimeOffset nowUtc, long monotonicTicks, CancellationToken ct)
+    private async Task<bool> EvaluateStateAsync(DateTimeOffset nowUtc, long monotonicTicks, CancellationToken ct)
     {
         if (_disposed)
-            return;
+            return false;
 
         TrackingState targetState;
+        var shouldFlushAfterTransition = false;
 
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             AppRecord? appRecord = null;
             var settingsSnapshot = _settings;
+            var prevAccumulatorState = _accumulator.State;
+            var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, settingsSnapshot.IdleThresholdSeconds));
+            IdleEvaluation? idleEval = null;
 
             if (_isSuspended)
             {
@@ -770,9 +775,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
                         if (appRecord.IsExcluded)
                             appRecord = null;
                     }
-                    var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, settingsSnapshot.IdleThresholdSeconds));
-                    var isIdle = _idleDetector.IsIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fgAfterBreak?.ProcessId ?? 0, fgAfterBreak?.ExecutableName);
-                    targetState = isIdle ? TrackingState.Idle : TrackingState.Active;
+                    var eval = _idleDetector.EvaluateIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fgAfterBreak?.ProcessId ?? 0, fgAfterBreak?.ExecutableName);
+                    idleEval = eval;
+                    targetState = eval.IsIdle ? TrackingState.Idle : TrackingState.Active;
                 }
                 else
                 {
@@ -791,12 +796,48 @@ public sealed class UsageTrackingEngine : IUsageTracker
                     }
                 }
 
-                var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, settingsSnapshot.IdleThresholdSeconds));
-                var isIdle = _idleDetector.IsIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fg?.ProcessId ?? 0, fg?.ExecutableName);
-                targetState = isIdle ? TrackingState.Idle : TrackingState.Active;
+                var eval = _idleDetector.EvaluateIdle(idleThreshold, settingsSnapshot.KeepActiveDuringMedia, fg?.ProcessId ?? 0, fg?.ExecutableName);
+                idleEval = eval;
+                targetState = eval.IsIdle ? TrackingState.Idle : TrackingState.Active;
             }
 
             _accumulator.AdvanceMonotonic(nowUtc, monotonicTicks, targetState, appRecord);
+
+            if (idleEval is IdleEvaluation ev)
+            {
+                if (prevAccumulatorState == TrackingState.Active &&
+                    targetState == TrackingState.Idle &&
+                    !ev.KeptActiveByMediaOrController &&
+                    !_hadMediaOrControllerKeepAlive)
+                {
+                    var backdate = ev.TimeSinceLastInput < idleThreshold
+                        ? ev.TimeSinceLastInput
+                        : idleThreshold;
+                    if (backdate > TimeSpan.Zero)
+                    {
+                        var moved = _accumulator.ReclassifyRecentActiveToIdle(backdate);
+                        if (moved > TimeSpan.Zero)
+                            shouldFlushAfterTransition = true;
+                    }
+                }
+
+                if (ev.KeptActiveByMediaOrController)
+                {
+                    _hadMediaOrControllerKeepAlive = true;
+                }
+                else if (!ev.IsIdle)
+                {
+                    _hadMediaOrControllerKeepAlive = false;
+                }
+                else if (targetState == TrackingState.Idle)
+                {
+                    _hadMediaOrControllerKeepAlive = false;
+                }
+            }
+            else
+            {
+                _hadMediaOrControllerKeepAlive = false;
+            }
         }
         finally
         {
@@ -815,6 +856,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 : targetState;
 
         UpdateReportedState(effectiveUiState);
+        return shouldFlushAfterTransition;
     }
 
     private void UpdateReportedState(TrackingState newState)

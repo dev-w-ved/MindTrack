@@ -40,24 +40,33 @@ public sealed class Win32IdleDetector : IIdleDetector
 
     public bool IsIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
     {
+        return EvaluateIdle(threshold, keepActiveDuringMedia, foregroundPid, foregroundExe).IsIdle;
+    }
+
+    public IdleEvaluation EvaluateIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
+    {
+        var inputIdle = GetTimeSinceLastInput();
         if (threshold <= TimeSpan.Zero)
-            return false;
+            return new IdleEvaluation(false, inputIdle, false);
 
         if (!keepActiveDuringMedia)
-            return GetTimeSinceLastInput() >= threshold;
+            return new IdleEvaluation(inputIdle >= threshold, inputIdle, false);
 
         // Track gamepad packet changes continuously so switching from keyboard to controller has zero idle gap.
         var controllerRecentlyActive = IsControllerRecentlyActive(threshold);
-        if (GetTimeSinceLastInput() < threshold || controllerRecentlyActive)
-            return false;
+        if (inputIdle < threshold)
+            return new IdleEvaluation(false, inputIdle, false);
+
+        if (controllerRecentlyActive)
+            return new IdleEvaluation(false, inputIdle, true);
 
         if (IsFullscreenOrPresentationActive())
-            return false;
+            return new IdleEvaluation(false, inputIdle, true);
 
         if (IsForegroundAudioPlaying(foregroundPid, foregroundExe))
-            return false;
+            return new IdleEvaluation(false, inputIdle, true);
 
-        return true;
+        return new IdleEvaluation(true, inputIdle, false);
     }
 
     /// <summary>

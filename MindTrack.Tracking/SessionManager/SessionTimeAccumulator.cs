@@ -228,13 +228,13 @@ public sealed class SessionTimeAccumulator
             {
                 if (slice.NeedsFlush)
                 {
-                    items.Add(new PendingCommitItem(slice, slice.ToSessionSnapshot()));
+                    items.Add(new PendingCommitItem(slice, slice.ToSessionSnapshot(), slice.IsClosed));
                 }
             }
 
             if (_currentSlice is not null && _currentSlice.NeedsFlush)
             {
-                items.Add(new PendingCommitItem(_currentSlice, _currentSlice.ToSessionSnapshot()));
+                items.Add(new PendingCommitItem(_currentSlice, _currentSlice.ToSessionSnapshot(), _currentSlice.IsClosed));
             }
 
             return items;
@@ -247,14 +247,76 @@ public sealed class SessionTimeAccumulator
         {
             foreach (var item in committed)
             {
-                item.Slice.MarkCheckpointed(item.Snapshot.ActiveSeconds, item.Snapshot.IdleSeconds);
-                if (item.Slice.IsClosed &&
-                    item.Slice.WholeActiveSeconds <= item.Slice.CheckpointedActiveSeconds &&
-                    item.Slice.WholeIdleSeconds <= item.Slice.CheckpointedIdleSeconds)
+                item.Slice.MarkCheckpointed(item.Snapshot.ActiveSeconds, item.Snapshot.IdleSeconds, item.WasClosedAtSnapshot);
+            }
+
+            var cutoffUtc = (_lastTickUtc ?? DateTimeOffset.UtcNow) - TimeSpan.FromMinutes(20);
+            for (var i = _pendingSlices.Count - 1; i >= 0; i--)
+            {
+                var slice = _pendingSlices[i];
+                if (!slice.IsClosed ||
+                    slice.RequiresMetricOverwrite ||
+                    slice.WholeActiveSeconds > slice.CheckpointedActiveSeconds ||
+                    slice.WholeIdleSeconds > slice.CheckpointedIdleSeconds)
                 {
-                    _pendingSlices.Remove(item.Slice);
+                    continue;
+                }
+
+                if (_pendingSlices.Count > 48 || slice.EndUtc < cutoffUtc)
+                {
+                    _pendingSlices.RemoveAt(i);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Moves recently accrued active time (the pre-detection idle window before threshold tripped)
+    /// from active to idle across current and recent slices, including already checkpointed ones.
+    /// </summary>
+    public TimeSpan ReclassifyRecentActiveToIdle(TimeSpan maxDuration)
+    {
+        if (maxDuration <= TimeSpan.Zero)
+            return TimeSpan.Zero;
+
+        lock (_sync)
+        {
+            var remaining = maxDuration;
+            var totalMoved = TimeSpan.Zero;
+
+            if (_currentSlice is not null)
+            {
+                var moved = _currentSlice.MoveActiveToIdle(remaining);
+                remaining -= moved;
+                totalMoved += moved;
+            }
+
+            for (var i = _pendingSlices.Count - 1; i >= 0 && remaining > TimeSpan.Zero; i--)
+            {
+                var slice = _pendingSlices[i];
+                if (slice.EndReason is SessionEndReason.Paused
+                    or SessionEndReason.Locked
+                    or SessionEndReason.Suspended
+                    or SessionEndReason.Shutdown
+                    or SessionEndReason.Idle)
+                {
+                    break;
+                }
+
+                var moved = slice.MoveActiveToIdle(remaining);
+                remaining -= moved;
+                totalMoved += moved;
+            }
+
+            if (remaining > TimeSpan.Zero && _residualActiveSpan > TimeSpan.Zero)
+            {
+                var moveResidual = remaining < _residualActiveSpan ? remaining : _residualActiveSpan;
+                _residualActiveSpan -= moveResidual;
+                _residualIdleSpan += moveResidual;
+                totalMoved += moveResidual;
+            }
+
+            return totalMoved;
         }
     }
 
@@ -271,8 +333,13 @@ public sealed class SessionTimeAccumulator
                 if (!string.Equals(slice.LocalDate, targetDateStr, StringComparison.Ordinal))
                     return;
 
-                var unpersistedActive = Math.Max(0, slice.WholeActiveSeconds - slice.CheckpointedActiveSeconds);
-                var unpersistedIdle = Math.Max(0, slice.WholeIdleSeconds - slice.CheckpointedIdleSeconds);
+                var unpersistedActive = slice.WholeActiveSeconds - slice.CheckpointedActiveSeconds;
+                var unpersistedIdle = slice.WholeIdleSeconds - slice.CheckpointedIdleSeconds;
+                if (!slice.RequiresMetricOverwrite)
+                {
+                    unpersistedActive = Math.Max(0, unpersistedActive);
+                    unpersistedIdle = Math.Max(0, unpersistedIdle);
+                }
 
                 if (unpersistedActive == 0 && unpersistedIdle == 0)
                     return;
@@ -422,12 +489,13 @@ public sealed class SessionTimeAccumulator
         _ => SessionEndReason.AppSwitched
     };
 
-    public sealed record PendingCommitItem(BufferedSlice Slice, UsageSession Snapshot);
+    public sealed record PendingCommitItem(BufferedSlice Slice, UsageSession Snapshot, bool WasClosedAtSnapshot = false);
 
     public sealed class BufferedSlice
     {
         private TimeSpan _activeSpan;
         private TimeSpan _idleSpan;
+        private bool _closePendingFlush;
 
         public BufferedSlice(
             string sessionGroupId,
@@ -454,15 +522,17 @@ public sealed class SessionTimeAccumulator
         public bool IsClosed { get; private set; }
         public int CheckpointedActiveSeconds { get; private set; }
         public int CheckpointedIdleSeconds { get; private set; }
+        public bool RequiresMetricOverwrite { get; private set; }
 
         public int WholeActiveSeconds => (int)Math.Floor(_activeSpan.TotalSeconds);
         public int WholeIdleSeconds => (int)Math.Floor(_idleSpan.TotalSeconds);
 
         public bool NeedsFlush =>
-            (WholeActiveSeconds > 0 || WholeIdleSeconds > 0) &&
-            (WholeActiveSeconds > CheckpointedActiveSeconds ||
-             WholeIdleSeconds > CheckpointedIdleSeconds ||
-             IsClosed);
+            RequiresMetricOverwrite ||
+            ((WholeActiveSeconds > 0 || WholeIdleSeconds > 0) &&
+             (WholeActiveSeconds > CheckpointedActiveSeconds ||
+              WholeIdleSeconds > CheckpointedIdleSeconds ||
+              _closePendingFlush));
 
         public void AddDuration(TimeSpan duration, DateTimeOffset endUtc, bool isActive)
         {
@@ -478,18 +548,55 @@ public sealed class SessionTimeAccumulator
                 EndUtc = endUtc;
         }
 
+        public TimeSpan MoveActiveToIdle(TimeSpan maxToMove)
+        {
+            if (maxToMove <= TimeSpan.Zero || _activeSpan <= TimeSpan.Zero)
+                return TimeSpan.Zero;
+
+            var moved = maxToMove < _activeSpan ? maxToMove : _activeSpan;
+            _activeSpan -= moved;
+            _idleSpan += moved;
+
+            if (CheckpointedActiveSeconds > 0 || CheckpointedIdleSeconds > 0)
+                RequiresMetricOverwrite = true;
+
+            return moved;
+        }
+
         public void Close(SessionEndReason reason)
         {
             EndReason = reason;
-            IsClosed = true;
+            if (!IsClosed)
+            {
+                IsClosed = true;
+                _closePendingFlush = true;
+            }
         }
 
-        public void MarkCheckpointed(int activeSeconds, int idleSeconds)
+        public void MarkCheckpointed(int activeSeconds, int idleSeconds, bool wasClosedAtSnapshot = false)
         {
-            if (activeSeconds > CheckpointedActiveSeconds)
+            if (WholeActiveSeconds == activeSeconds && WholeIdleSeconds == idleSeconds)
+            {
                 CheckpointedActiveSeconds = activeSeconds;
-            if (idleSeconds > CheckpointedIdleSeconds)
                 CheckpointedIdleSeconds = idleSeconds;
+                RequiresMetricOverwrite = false;
+                if (wasClosedAtSnapshot)
+                    _closePendingFlush = false;
+            }
+            else if (WholeActiveSeconds < activeSeconds)
+            {
+                // Back-dating lowered active after snapshot was taken; preserve overwrite requirement for next flush.
+                CheckpointedActiveSeconds = Math.Max(CheckpointedActiveSeconds, activeSeconds);
+                CheckpointedIdleSeconds = Math.Max(CheckpointedIdleSeconds, idleSeconds);
+                RequiresMetricOverwrite = true;
+            }
+            else
+            {
+                if (activeSeconds > CheckpointedActiveSeconds)
+                    CheckpointedActiveSeconds = activeSeconds;
+                if (idleSeconds > CheckpointedIdleSeconds)
+                    CheckpointedIdleSeconds = idleSeconds;
+            }
         }
 
         public TimeSpan ConsumeSubSecondActiveRemainder()
@@ -528,7 +635,8 @@ public sealed class SessionTimeAccumulator
             LocalHour = LocalHour,
             ActiveSeconds = WholeActiveSeconds,
             IdleSeconds = WholeIdleSeconds,
-            EndReason = EndReason
+            EndReason = EndReason,
+            AllowMetricOverwrite = RequiresMetricOverwrite
         };
     }
 }

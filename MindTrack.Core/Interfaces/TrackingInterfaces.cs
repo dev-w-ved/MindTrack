@@ -19,11 +19,24 @@ public interface IForegroundMonitor : IDisposable
     void Stop();
 }
 
+public readonly record struct IdleEvaluation(
+    bool IsIdle,
+    TimeSpan TimeSinceLastInput,
+    bool KeptActiveByMediaOrController);
+
 public interface IIdleDetector
 {
     TimeSpan GetTimeSinceLastInput();
     bool IsIdle(TimeSpan threshold);
     bool IsIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe) => IsIdle(threshold);
+
+    IdleEvaluation EvaluateIdle(TimeSpan threshold, bool keepActiveDuringMedia, int foregroundPid, string? foregroundExe)
+    {
+        var inputIdle = GetTimeSinceLastInput();
+        var isIdle = IsIdle(threshold, keepActiveDuringMedia, foregroundPid, foregroundExe);
+        var keptActive = !isIdle && keepActiveDuringMedia && threshold > TimeSpan.Zero && inputIdle >= threshold;
+        return new IdleEvaluation(isIdle, inputIdle, keptActive);
+    }
 }
 
 public interface ISystemEventMonitor : IDisposable

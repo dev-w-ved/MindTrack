@@ -331,8 +331,14 @@ public sealed class SqliteUsageRepository : IUsageRepository
                             WHEN excluded.EndUtc > UsageSessions.EndUtc THEN excluded.EndUtc
                             ELSE UsageSessions.EndUtc
                         END,
-                        ActiveSeconds = MAX(UsageSessions.ActiveSeconds, excluded.ActiveSeconds),
-                        IdleSeconds = MAX(UsageSessions.IdleSeconds, excluded.IdleSeconds),
+                        ActiveSeconds = CASE
+                            WHEN $allowOverwrite = 1 THEN excluded.ActiveSeconds
+                            ELSE MAX(UsageSessions.ActiveSeconds, excluded.ActiveSeconds)
+                        END,
+                        IdleSeconds = CASE
+                            WHEN $allowOverwrite = 1 THEN excluded.IdleSeconds
+                            ELSE MAX(UsageSessions.IdleSeconds, excluded.IdleSeconds)
+                        END,
                         EndReason = excluded.EndReason;
                     """;
 
@@ -345,12 +351,13 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 var pActiveSec = upsertSessionCmd.Parameters.Add("$activeSec", SqliteType.Integer);
                 var pIdleSec = upsertSessionCmd.Parameters.Add("$idleSec", SqliteType.Integer);
                 var pEndReason = upsertSessionCmd.Parameters.Add("$endReason", SqliteType.Integer);
+                var pAllowOverwrite = upsertSessionCmd.Parameters.Add("$allowOverwrite", SqliteType.Integer);
 
                 foreach (var session in sessions)
                 {
                     var active = Math.Max(0, session.ActiveSeconds);
                     var idle = Math.Max(0, session.IdleSeconds);
-                    if (active == 0 && idle == 0)
+                    if (active == 0 && idle == 0 && !session.AllowMetricOverwrite)
                         continue;
 
                     var endUtc = session.EndUtc >= session.StartUtc ? session.EndUtc : session.StartUtc;
@@ -365,6 +372,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     pActiveSec.Value = active;
                     pIdleSec.Value = idle;
                     pEndReason.Value = (int)session.EndReason;
+                    pAllowOverwrite.Value = session.AllowMetricOverwrite ? 1 : 0;
 
                     await upsertSessionCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                     touchedDailyKeys.Add((session.LocalDate, session.AppId));

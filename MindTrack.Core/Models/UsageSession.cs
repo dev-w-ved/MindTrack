@@ -16,6 +16,7 @@ public sealed class UsageSession
     public int ActiveSeconds { get; set; }
     public int IdleSeconds { get; set; }
     public SessionEndReason EndReason { get; set; }
+    public bool AllowMetricOverwrite { get; set; }
 
     public int ElapsedSeconds => Math.Max(0, ActiveSeconds) + Math.Max(0, IdleSeconds);
 }
