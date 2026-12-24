@@ -35,6 +35,8 @@ public partial class App : Application
     private EventWaitHandle? _showWindowEvent;
     private CancellationTokenSource? _ipcWatchCts;
     private Task? _ipcWatchTask;
+    private CancellationTokenSource? _maintenanceCts;
+    private Task? _maintenanceTask;
     private Task? _startupMaintenanceTask;
     private IServiceScope? _activeWindowScope;
     private MainWindow? _activeWindow;
@@ -94,22 +96,8 @@ public partial class App : Application
                     MessageBoxImage.Warning);
             }
 
-            var maintenanceTasks = new List<Task>();
-            if (settings.AutoBackupEnabled)
-            {
-                maintenanceTasks.Add(EnsureDailyBackupAsync(usageRepo, _serviceProvider.GetRequiredService<DatabaseOptions>()));
-            }
-
-            if (settings.DataRetentionDays is >= 7 and < 3650)
-            {
-                var cutoff = DateOnly.FromDateTime(DateTime.Now).AddDays(-settings.DataRetentionDays);
-                maintenanceTasks.Add(PurgeExpiredHistorySafeAsync(usageRepo, cutoff));
-            }
-
-            if (maintenanceTasks.Count > 0)
-            {
-                _startupMaintenanceTask = Task.WhenAll(maintenanceTasks);
-            }
+            _startupMaintenanceTask = RunMaintenanceCycleAsync(_serviceProvider);
+            StartPeriodicMaintenanceLoop();
 
             var tracker = _serviceProvider.GetRequiredService<IUsageTracker>();
             var trayService = _serviceProvider.GetRequiredService<TrayIconService>();
@@ -375,34 +363,112 @@ public partial class App : Application
         }, ct);
     }
 
-    private static async Task EnsureDailyBackupAsync(IUsageRepository repo, DatabaseOptions options)
+    private void StartPeriodicMaintenanceLoop()
+    {
+        if (_serviceProvider is null || _maintenanceCts is not null)
+            return;
+
+        var cts = new CancellationTokenSource();
+        _maintenanceCts = cts;
+        var provider = _serviceProvider;
+        _maintenanceTask = Task.Run(() => RunPeriodicMaintenanceLoopAsync(provider, cts.Token));
+    }
+
+    private static async Task RunPeriodicMaintenanceLoopAsync(IServiceProvider provider, CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(6));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                await RunMaintenanceCycleAsync(provider, ct: ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on shutdown.
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Database", "PeriodicMaintenance", "Background maintenance loop stopped unexpectedly.", ex);
+        }
+    }
+
+    internal static async Task RunMaintenanceCycleAsync(
+        IServiceProvider provider,
+        DateTime? localNowOverride = null,
+        CancellationToken ct = default)
+    {
+        var repo = provider.GetService<IUsageRepository>();
+        var settingsService = provider.GetService<ISettingsService>();
+        var dbOptions = provider.GetService<DatabaseOptions>();
+        if (repo is null || settingsService is null)
+            return;
+
+        MindTrack.Core.Models.UserSettings settings;
+        try
+        {
+            settings = await settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Database", "MaintenanceSettings", "Failed loading settings for maintenance cycle.", ex);
+            return;
+        }
+
+        var localNow = localNowOverride ?? DateTime.Now;
+        if (settings.AutoBackupEnabled && dbOptions is { } backupOptions)
+        {
+            await EnsureDailyBackupAsync(repo, backupOptions, localNow, ct).ConfigureAwait(false);
+        }
+
+        if (settings.DataRetentionDays is >= 7 and < 3650)
+        {
+            var cutoff = DateOnly.FromDateTime(localNow).AddDays(-settings.DataRetentionDays);
+            await PurgeExpiredHistorySafeAsync(repo, cutoff, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task EnsureDailyBackupAsync(IUsageRepository repo, DatabaseOptions options, DateTime localNow, CancellationToken ct = default)
     {
         try
         {
             var backupDir = options.BackupDirectory;
             if (System.IO.Directory.Exists(backupDir))
             {
-                var todayPrefix = $"mindtrack-backup-{DateTime.Now:yyyyMMdd}";
+                var todayPrefix = $"mindtrack-backup-{localNow:yyyyMMdd}";
                 if (System.IO.Directory.GetFiles(backupDir, $"{todayPrefix}*.db").Length > 0)
                     return;
             }
-            await repo.CreateDatabaseBackupAsync(backupDir);
+            await repo.CreateDatabaseBackupAsync(backupDir, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            MindTrack.Core.Services.MindTrackLogger.Warning("Database", "AutoBackup", "Automatic startup backup failed.", ex);
+            MindTrack.Core.Services.MindTrackLogger.Warning("Database", "AutoBackup", "Automatic maintenance backup failed.", ex);
         }
     }
 
-    private static async Task PurgeExpiredHistorySafeAsync(IUsageRepository repo, DateOnly cutoff)
+    private static async Task PurgeExpiredHistorySafeAsync(IUsageRepository repo, DateOnly cutoff, CancellationToken ct = default)
     {
         try
         {
-            await repo.PurgeHistoryOlderThanAsync(cutoff).ConfigureAwait(false);
+            await repo.PurgeHistoryOlderThanAsync(cutoff, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            MindTrack.Core.Services.MindTrackLogger.Warning("Database", "RetentionPurge", "Startup data retention cleanup failed.", ex);
+            MindTrack.Core.Services.MindTrackLogger.Warning("Database", "RetentionPurge", "Data retention cleanup failed.", ex);
         }
     }
 
@@ -412,6 +478,7 @@ public partial class App : Application
             return;
 
         _isShuttingDown = true;
+        try { _maintenanceCts?.Cancel(); } catch { /* Best-effort cancellation on logoff. */ }
         try
         {
             Task.Run(() => StopBackendServicesAsync(_serviceProvider)).Wait(TimeSpan.FromSeconds(3));
@@ -501,6 +568,18 @@ public partial class App : Application
             }
             _ipcWatchCts.Dispose();
             _ipcWatchCts = null;
+        }
+
+        if (_maintenanceCts is not null)
+        {
+            _maintenanceCts.Cancel();
+            if (_maintenanceTask is not null)
+            {
+                try { await _maintenanceTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { /* Expected on shutdown. */ }
+                _maintenanceTask = null;
+            }
+            _maintenanceCts.Dispose();
+            _maintenanceCts = null;
         }
 
         if (_startupMaintenanceTask is not null)

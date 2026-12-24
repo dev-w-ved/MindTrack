@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
+using MindTrack.Core.Services;
 using MindTrack.Data.Database;
 using MindTrack.Data.Repositories;
 using MindTrack.Intelligence;
@@ -105,6 +106,67 @@ public sealed class P1AuditRegressionTests : IDisposable
                 "Tracker.Dispose"
             },
             callOrder);
+    }
+
+    [Fact]
+    public async Task H2_RunMaintenanceCycleAsync_BacksUpOncePerLocalDayAndPurgesExpiredRows()
+    {
+        var dbPath = Path.Combine(_tempDir, "h2_maintenance.db");
+        var backupDir = Path.Combine(_tempDir, "h2_backups");
+        var options = new DatabaseOptions(dbPath, backupDir);
+
+        var services = new ServiceCollection();
+        services.AddSingleton(options);
+        services.AddSingleton<SqliteConnectionFactory>();
+        services.AddSingleton<SqliteUsageRepository>();
+        services.AddSingleton<IUsageRepository>(sp => sp.GetRequiredService<SqliteUsageRepository>());
+        services.AddSingleton<ISettingsRepository, SqliteSettingsRepository>();
+        services.AddSingleton<ISettingsService, SettingsService>();
+
+        await using var provider = services.BuildServiceProvider();
+        var repo = provider.GetRequiredService<IUsageRepository>();
+        var settingsRepo = provider.GetRequiredService<ISettingsRepository>();
+        await repo.InitializeAsync();
+        await settingsRepo.SaveSettingsAsync(new UserSettings
+        {
+            HasCompletedOnboarding = true,
+            AutoBackupEnabled = true,
+            DataRetentionDays = 7
+        });
+
+        var app = await repo.UpsertApplicationAsync("oldapp.exe", "Old App", null, AppCategory.Neutral, DateTimeOffset.UtcNow.AddDays(-6));
+        // Insert a 6-day-old session relative to today so retention keeps it today and purges it +2 days later.
+        var day1 = DateTime.Now;
+        var oldDate = DateOnly.FromDateTime(day1).AddDays(-6);
+        await repo.PersistSessionsBatchAsync(new[]
+        {
+            new UsageSession
+            {
+                AppId = app.Id,
+                ExecutableName = "oldapp.exe",
+                DisplayName = "Old App",
+                LocalDate = oldDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                LocalHour = 10,
+                StartUtc = DateTimeOffset.UtcNow.AddDays(-6),
+                EndUtc = DateTimeOffset.UtcNow.AddDays(-6).AddSeconds(60),
+                ActiveSeconds = 60
+            }
+        });
+
+        await global::MindTrack.App.App.RunMaintenanceCycleAsync(provider, day1);
+        Assert.Single(Directory.GetFiles(backupDir, "*.db"));
+        Assert.NotEmpty(await repo.GetDailyUsageAsync(oldDate));
+
+        // Same day skips redundant backup because today's backup prefix already exists.
+        await global::MindTrack.App.App.RunMaintenanceCycleAsync(provider, day1);
+        Assert.Single(Directory.GetFiles(backupDir, "*.db"));
+
+        // Advancing two days creates a new daily backup and purges the now 8-day-old row.
+        await Task.Delay(1100);
+        var day3 = day1.AddDays(2);
+        await global::MindTrack.App.App.RunMaintenanceCycleAsync(provider, day3);
+        Assert.Equal(2, Directory.GetFiles(backupDir, "*.db").Length);
+        Assert.Empty(await repo.GetDailyUsageAsync(oldDate));
     }
 
     private sealed class OrderRecordingUsageTracker(List<string> log) : IUsageTracker
