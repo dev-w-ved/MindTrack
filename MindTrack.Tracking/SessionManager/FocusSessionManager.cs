@@ -7,6 +7,8 @@ namespace MindTrack.Tracking.SessionManager;
 
 public sealed class FocusSessionManager : IFocusManager
 {
+    private const int CheckpointIntervalSeconds = 15;
+
     private readonly IForegroundMonitor _foregroundMonitor;
     private readonly IWindowBlocker _windowBlocker;
     private readonly IFocusRepository _focusRepository;
@@ -34,6 +36,8 @@ public sealed class FocusSessionManager : IFocusManager
     private int _remainingSeconds;
     private int _breakPlannedSeconds;
     private int _blockedAttempts;
+    private long _activeFocusSessionId;
+    private int _lastCheckpointCompletedSeconds;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
     private bool _disposed;
@@ -86,6 +90,7 @@ public sealed class FocusSessionManager : IFocusManager
         {
             await StopFocusInternalAsync(completed: false, ct).ConfigureAwait(false);
 
+            FocusSessionRecord? initialRecord = null;
             lock (_sync)
             {
                 if (_disposed)
@@ -102,6 +107,8 @@ public sealed class FocusSessionManager : IFocusManager
                 _remainingSeconds = _plannedSeconds;
                 _breakPlannedSeconds = Math.Max(0, config.BreakMinutes * 60);
                 _blockedAttempts = 0;
+                _activeFocusSessionId = 0;
+                _lastCheckpointCompletedSeconds = 0;
                 _sessionStartUtc = DateTimeOffset.UtcNow;
                 _lastTickMono = System.Diagnostics.Stopwatch.GetTimestamp();
                 _elapsedFraction = 0.0;
@@ -110,6 +117,34 @@ public sealed class FocusSessionManager : IFocusManager
                 _pausedBySystem = false;
                 _isPaused = false;
                 _isInPostFocusBreak = false;
+
+                initialRecord = BuildSessionRecordLocked(FocusSessionStatus.Active, completedSeconds: 0, _sessionStartUtc);
+            }
+
+            if (initialRecord is not null)
+            {
+                try
+                {
+                    var insertedId = await _focusRepository.SaveFocusSessionAsync(initialRecord, ct).ConfigureAwait(false);
+                    lock (_sync)
+                    {
+                        _activeFocusSessionId = insertedId;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    MindTrackLogger.Warning("Focus", "PersistStart", "Could not insert initial focus session checkpoint.", ex);
+                }
+            }
+
+            lock (_sync)
+            {
+                if (_disposed || !_isRunning)
+                    return;
 
                 var cts = new CancellationTokenSource();
                 var token = cts.Token;
@@ -175,6 +210,7 @@ public sealed class FocusSessionManager : IFocusManager
         CancellationTokenSource? cts;
         Task? loopTask;
         FocusSessionRecord? recordToSave = null;
+        long sessionIdToDelete = 0;
 
         lock (_sync)
         {
@@ -191,22 +227,19 @@ public sealed class FocusSessionManager : IFocusManager
                 var elapsed = completed ? _plannedSeconds : Math.Max(0, _plannedSeconds - _remainingSeconds);
                 if (completed || elapsed >= 10)
                 {
-                    var now = DateTimeOffset.UtcNow;
-                    recordToSave = new FocusSessionRecord
-                    {
-                        LocalDate = _sessionStartUtc.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                        StartUtc = _sessionStartUtc,
-                        EndUtc = now,
-                        PlannedSeconds = _plannedSeconds,
-                        CompletedSeconds = elapsed,
-                        Objective = string.IsNullOrWhiteSpace(_config.Objective) ? "Deep Focus" : _config.Objective.Trim(),
-                        Status = completed ? FocusSessionStatus.Completed : FocusSessionStatus.Cancelled,
-                        Mode = _config.EnforcementMode,
-                        BlockedAttempts = _blockedAttempts
-                    };
+                    recordToSave = BuildSessionRecordLocked(
+                        completed ? FocusSessionStatus.Completed : FocusSessionStatus.Cancelled,
+                        elapsed,
+                        DateTimeOffset.UtcNow);
+                }
+                else
+                {
+                    sessionIdToDelete = _activeFocusSessionId;
                 }
             }
 
+            _activeFocusSessionId = 0;
+            _lastCheckpointCompletedSeconds = 0;
             _isRunning = false;
             _pausedByUser = false;
             _pausedBySystem = false;
@@ -227,7 +260,11 @@ public sealed class FocusSessionManager : IFocusManager
 
         if (recordToSave is not null)
         {
-            await _focusRepository.SaveFocusSessionAsync(recordToSave, ct).ConfigureAwait(false);
+            await SaveOrUpdateFocusRecordAsync(recordToSave, ct).ConfigureAwait(false);
+        }
+        else if (sessionIdToDelete > 0)
+        {
+            await _focusRepository.DeleteFocusSessionAsync(sessionIdToDelete, ct).ConfigureAwait(false);
         }
 
         NotifyStateChanged();
@@ -242,6 +279,7 @@ public sealed class FocusSessionManager : IFocusManager
             {
                 var transitionToBreak = false;
                 var sessionFinishedCompletely = false;
+                FocusSessionRecord? checkpointRecord = null;
                 ForegroundAppInfo? checkFg = null;
 
                 lock (_sync)
@@ -273,9 +311,22 @@ public sealed class FocusSessionManager : IFocusManager
                             sessionFinishedCompletely = true;
                         }
                     }
-                    else if (!_isInPostFocusBreak && _blockedExes.Count > 0)
+                    else
                     {
-                        checkFg = _foregroundMonitor.GetCurrentForegroundApp();
+                        if (!_isInPostFocusBreak && _activeFocusSessionId > 0)
+                        {
+                            var elapsed = Math.Max(0, _plannedSeconds - _remainingSeconds);
+                            if (elapsed - _lastCheckpointCompletedSeconds >= CheckpointIntervalSeconds)
+                            {
+                                _lastCheckpointCompletedSeconds = elapsed;
+                                checkpointRecord = BuildSessionRecordLocked(FocusSessionStatus.Active, elapsed, DateTimeOffset.UtcNow);
+                            }
+                        }
+
+                        if (!_isInPostFocusBreak && _blockedExes.Count > 0)
+                        {
+                            checkFg = _foregroundMonitor.GetCurrentForegroundApp();
+                        }
                     }
                 }
 
@@ -291,6 +342,22 @@ public sealed class FocusSessionManager : IFocusManager
                     lock (_sync) { wasInBreak = _isInPostFocusBreak; }
                     await CompleteSessionAsync(wasInBreak, ct).ConfigureAwait(false);
                     break;
+                }
+
+                if (checkpointRecord is not null)
+                {
+                    try
+                    {
+                        await SaveOrUpdateFocusRecordAsync(checkpointRecord, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        MindTrackLogger.Warning("Focus", "PersistCheckpoint", "Periodic focus checkpoint save failed.", ex);
+                    }
                 }
 
                 if (checkFg is not null)
@@ -309,6 +376,51 @@ public sealed class FocusSessionManager : IFocusManager
         }
     }
 
+    internal async Task FlushCheckpointAsync(int? overrideCompletedSeconds = null, CancellationToken ct = default)
+    {
+        FocusSessionRecord? checkpoint = null;
+        lock (_sync)
+        {
+            if (!_isRunning || _isInPostFocusBreak || _activeFocusSessionId <= 0)
+                return;
+
+            var elapsed = overrideCompletedSeconds ?? Math.Max(0, _plannedSeconds - _remainingSeconds);
+            _lastCheckpointCompletedSeconds = elapsed;
+            checkpoint = BuildSessionRecordLocked(FocusSessionStatus.Active, elapsed, DateTimeOffset.UtcNow);
+        }
+
+        if (checkpoint is not null)
+        {
+            await SaveOrUpdateFocusRecordAsync(checkpoint, ct).ConfigureAwait(false);
+        }
+    }
+
+    private FocusSessionRecord BuildSessionRecordLocked(FocusSessionStatus status, int completedSeconds, DateTimeOffset endUtc) => new()
+    {
+        Id = _activeFocusSessionId,
+        LocalDate = _sessionStartUtc.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        StartUtc = _sessionStartUtc,
+        EndUtc = endUtc,
+        PlannedSeconds = _plannedSeconds,
+        CompletedSeconds = Math.Max(0, completedSeconds),
+        Objective = string.IsNullOrWhiteSpace(_config.Objective) ? "Deep Focus" : _config.Objective.Trim(),
+        Status = status,
+        Mode = _config.EnforcementMode,
+        BlockedAttempts = _blockedAttempts
+    };
+
+    private async Task SaveOrUpdateFocusRecordAsync(FocusSessionRecord record, CancellationToken ct)
+    {
+        if (record.Id > 0)
+        {
+            await _focusRepository.UpdateFocusSessionAsync(record, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await _focusRepository.SaveFocusSessionAsync(record, ct).ConfigureAwait(false);
+        }
+    }
+
     private async Task PersistCompletedFocusAndStartBreakAsync(CancellationToken ct)
     {
         FocusSessionRecord record;
@@ -316,19 +428,9 @@ public sealed class FocusSessionManager : IFocusManager
 
         lock (_sync)
         {
-            var now = DateTimeOffset.UtcNow;
-            record = new FocusSessionRecord
-            {
-                LocalDate = _sessionStartUtc.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                StartUtc = _sessionStartUtc,
-                EndUtc = now,
-                PlannedSeconds = _plannedSeconds,
-                CompletedSeconds = _plannedSeconds,
-                Objective = string.IsNullOrWhiteSpace(_config.Objective) ? "Deep Focus" : _config.Objective.Trim(),
-                Status = FocusSessionStatus.Completed,
-                Mode = _config.EnforcementMode,
-                BlockedAttempts = _blockedAttempts
-            };
+            record = BuildSessionRecordLocked(FocusSessionStatus.Completed, _plannedSeconds, DateTimeOffset.UtcNow);
+            _activeFocusSessionId = 0;
+            _lastCheckpointCompletedSeconds = 0;
 
             _isInPostFocusBreak = true;
             _plannedSeconds = _breakPlannedSeconds;
@@ -336,7 +438,7 @@ public sealed class FocusSessionManager : IFocusManager
             breakMins = _breakPlannedSeconds / 60;
         }
 
-        await _focusRepository.SaveFocusSessionAsync(record, ct).ConfigureAwait(false);
+        await SaveOrUpdateFocusRecordAsync(record, ct).ConfigureAwait(false);
         await SendFocusNotificationAsync("Focus Session Complete", $"Great work! Starting your {breakMins}-minute break.", ct).ConfigureAwait(false);
         NotifyStateChanged();
     }
@@ -353,21 +455,12 @@ public sealed class FocusSessionManager : IFocusManager
 
             if (!wasBreakFinishing)
             {
-                record = new FocusSessionRecord
-                {
-                    LocalDate = _sessionStartUtc.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    StartUtc = _sessionStartUtc,
-                    EndUtc = DateTimeOffset.UtcNow,
-                    PlannedSeconds = _plannedSeconds,
-                    CompletedSeconds = _plannedSeconds,
-                    Objective = string.IsNullOrWhiteSpace(_config.Objective) ? "Deep Focus" : _config.Objective.Trim(),
-                    Status = FocusSessionStatus.Completed,
-                    Mode = _config.EnforcementMode,
-                    BlockedAttempts = _blockedAttempts
-                };
+                record = BuildSessionRecordLocked(FocusSessionStatus.Completed, _plannedSeconds, DateTimeOffset.UtcNow);
                 focusMins = _plannedSeconds / 60;
             }
 
+            _activeFocusSessionId = 0;
+            _lastCheckpointCompletedSeconds = 0;
             _isRunning = false;
             _isPaused = false;
             _isInPostFocusBreak = false;
@@ -376,7 +469,7 @@ public sealed class FocusSessionManager : IFocusManager
 
         if (record is not null)
         {
-            await _focusRepository.SaveFocusSessionAsync(record, ct).ConfigureAwait(false);
+            await SaveOrUpdateFocusRecordAsync(record, ct).ConfigureAwait(false);
             await SendFocusNotificationAsync("Focus Session Complete", $"Completed {focusMins}m focus session.", ct).ConfigureAwait(false);
         }
         else

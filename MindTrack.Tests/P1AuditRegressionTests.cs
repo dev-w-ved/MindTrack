@@ -9,6 +9,7 @@ using MindTrack.Core.Services;
 using MindTrack.Data.Database;
 using MindTrack.Data.Repositories;
 using MindTrack.Intelligence;
+using MindTrack.Tracking.IdleDetection;
 using MindTrack.Tracking.SessionManager;
 using MindTrack.Tracking.WindowsIntegration;
 using Xunit;
@@ -434,6 +435,76 @@ public sealed class P1AuditRegressionTests : IDisposable
         }
 
         await bridge.StopAsync();
+    }
+
+    [Fact]
+    public async Task FocusCrashRecovery_SavesAtStartCheckpointsPeriodicallyAndRecoversOnNextLaunch()
+    {
+        var dbPath = Path.Combine(_tempDir, "focus_crash.db");
+        var options = new DatabaseOptions(dbPath, Path.Combine(_tempDir, "focus_backups"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        var fg = new TestForegroundMonitor();
+        var blocker = new NoOpFocusWindowBlocker();
+        var notify = new NoOpFocusNotificationService();
+
+        var manager = new FocusSessionManager(fg, blocker, wellbeingRepo, settingsRepo, notify);
+        await manager.StartFocusAsync(new FocusSessionConfig
+        {
+            DurationMinutes = 25,
+            BreakMinutes = 0,
+            Objective = "Crash Resilience",
+            EnforcementMode = FocusEnforcementMode.Strict,
+            BlockedExecutables = ["discord.exe"]
+        });
+
+        // 1. Immediately after start, row exists in DB as Active.
+        var atStart = await wellbeingRepo.GetRecentFocusSessionsAsync(10);
+        var activeRow = Assert.Single(atStart);
+        Assert.Equal(FocusSessionStatus.Active, activeRow.Status);
+        Assert.Equal("Crash Resilience", activeRow.Objective);
+        Assert.Equal(0, activeRow.CompletedSeconds);
+
+        // 2. Periodic checkpoint updates elapsed seconds without creating duplicate rows.
+        await manager.FlushCheckpointAsync(overrideCompletedSeconds: 420);
+        var afterCheckpoint = await wellbeingRepo.GetRecentFocusSessionsAsync(10);
+        var updatedRow = Assert.Single(afterCheckpoint);
+        Assert.Equal(activeRow.Id, updatedRow.Id);
+        Assert.Equal(420, updatedRow.CompletedSeconds);
+        Assert.Equal(FocusSessionStatus.Active, updatedRow.Status);
+
+        // 3. Simulate abrupt process kill (no StopFocusAsync/DisposeAsync), followed by next launch recovery.
+        var recoveredCount = await wellbeingRepo.RecoverInterruptedFocusSessionsAsync();
+        Assert.Equal(1, recoveredCount);
+
+        var afterRecovery = await wellbeingRepo.GetRecentFocusSessionsAsync(10);
+        var recoveredRow = Assert.Single(afterRecovery);
+        Assert.Equal(FocusSessionStatus.Cancelled, recoveredRow.Status);
+        Assert.Equal(420, recoveredRow.CompletedSeconds);
+
+        // 4. On the relaunched instance, starting and stopping a fresh session normally creates and completes its own row.
+        await using var relaunchedManager = new FocusSessionManager(fg, blocker, wellbeingRepo, settingsRepo, notify);
+        await relaunchedManager.StartFocusAsync(new FocusSessionConfig { DurationMinutes = 15, BreakMinutes = 0, Objective = "Clean Finish" });
+        await relaunchedManager.StopFocusAsync(completed: true);
+        var finalRows = await wellbeingRepo.GetRecentFocusSessionsAsync(10);
+        Assert.Equal(2, finalRows.Count);
+        Assert.Contains(finalRows, r => r.Objective == "Clean Finish" && r.Status == FocusSessionStatus.Completed);
+
+        await manager.DisposeAsync();
+    }
+
+    private sealed class NoOpFocusWindowBlocker : IWindowBlocker
+    {
+        public bool TryMinimizeForegroundWindow(int expectedProcessId, string executableName) => true;
+    }
+
+    private sealed class NoOpFocusNotificationService : INotificationService
+    {
+        public void ShowNotification(string title, string message, bool isWarning = false) { }
     }
 
     private sealed class InMemoryRegistryStore : IRegistryValueStore

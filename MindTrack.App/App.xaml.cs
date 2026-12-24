@@ -81,6 +81,12 @@ public partial class App : Application
             var usageRepo = _serviceProvider.GetRequiredService<IUsageRepository>();
             await usageRepo.InitializeAsync();
 
+            var recoveredFocusCount = await _serviceProvider.GetRequiredService<IFocusRepository>().RecoverInterruptedFocusSessionsAsync();
+            if (recoveredFocusCount > 0)
+            {
+                MindTrackLogger.Info("Focus", "CrashRecovery", $"Recovered {recoveredFocusCount} interrupted focus session(s) from prior run.");
+            }
+
             var settingsService = _serviceProvider.GetRequiredService<ISettingsService>();
             var settings = await settingsService.GetCurrentAsync();
             _serviceProvider.GetRequiredService<IStartupManager>().RepairStartupPathIfEnabled(settings.StartWithWindows);

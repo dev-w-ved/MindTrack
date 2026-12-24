@@ -53,6 +53,80 @@ public sealed class SqliteWellbeingRepository : IFocusRepository, ILimitsReposit
         }
     }
 
+    public async Task UpdateFocusSessionAsync(FocusSessionRecord session, CancellationToken ct = default)
+    {
+        if (session.Id <= 0)
+            return;
+
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE FocusSessions
+                SET EndUtc = $endUtc,
+                    CompletedSeconds = $completed,
+                    Status = $status,
+                    BlockedAttempts = $blocked
+                WHERE Id = $id;
+                """;
+            cmd.Parameters.AddWithValue("$endUtc", session.EndUtc.HasValue ? session.EndUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+            cmd.Parameters.AddWithValue("$completed", Math.Max(0, session.CompletedSeconds));
+            cmd.Parameters.AddWithValue("$status", (int)session.Status);
+            cmd.Parameters.AddWithValue("$blocked", Math.Max(0, session.BlockedAttempts));
+            cmd.Parameters.AddWithValue("$id", session.Id);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task DeleteFocusSessionAsync(long sessionId, CancellationToken ct = default)
+    {
+        if (sessionId <= 0)
+            return;
+
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM FocusSessions WHERE Id = $id AND Status = 0;";
+            cmd.Parameters.AddWithValue("$id", sessionId);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<int> RecoverInterruptedFocusSessionsAsync(CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE FocusSessions
+                SET Status = $cancelledStatus,
+                    EndUtc = COALESCE(EndUtc, StartUtc)
+                WHERE Status = $activeStatus;
+                """;
+            cmd.Parameters.AddWithValue("$cancelledStatus", (int)FocusSessionStatus.Cancelled);
+            cmd.Parameters.AddWithValue("$activeStatus", (int)FocusSessionStatus.Active);
+            return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
     public async Task<IReadOnlyList<FocusSessionRecord>> GetRecentFocusSessionsAsync(int count = 20, CancellationToken ct = default)
     {
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);

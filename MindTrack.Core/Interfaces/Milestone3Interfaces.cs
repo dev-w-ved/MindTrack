@@ -15,6 +15,9 @@ public interface IWindowBlocker
 public interface IFocusRepository
 {
     Task<long> SaveFocusSessionAsync(FocusSessionRecord session, CancellationToken ct = default);
+    Task UpdateFocusSessionAsync(FocusSessionRecord session, CancellationToken ct = default) => Task.CompletedTask;
+    Task DeleteFocusSessionAsync(long sessionId, CancellationToken ct = default) => Task.CompletedTask;
+    Task<int> RecoverInterruptedFocusSessionsAsync(CancellationToken ct = default) => Task.FromResult(0);
     Task<IReadOnlyList<FocusSessionRecord>> GetRecentFocusSessionsAsync(int count = 20, CancellationToken ct = default);
     Task<int> GetFocusStreakDaysAsync(DateOnly today, CancellationToken ct = default);
 }
