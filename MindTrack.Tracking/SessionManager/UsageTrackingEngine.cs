@@ -35,9 +35,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private Task _evalChain = Task.CompletedTask;
     private UserSettings _settings = new();
     private ForegroundAppInfo? _latestForeground;
-    private DateTimeOffset _lastFlushUtc = DateTimeOffset.UtcNow;
-    private DateTimeOffset _lastReconcileUtc = DateTimeOffset.UtcNow;
-    private DateTimeOffset _lastHookRetryUtc = DateTimeOffset.MinValue;
+    private long _lastFlushMono = Stopwatch.GetTimestamp();
+    private long _lastReconcileMono = Stopwatch.GetTimestamp();
+    private long _lastHookRetryMono = Stopwatch.GetTimestamp();
     private TrackingState _reportedState = TrackingState.Stopped;
     private int _consecutiveFlushFailures;
     private bool _hadMediaOrControllerKeepAlive;
@@ -115,10 +115,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
             _systemEventMonitor.SessionLockChanged += OnSessionLockChanged;
             _systemEventMonitor.PowerStateChanged += OnPowerStateChanged;
 
+            var startMono = Stopwatch.GetTimestamp();
+            Volatile.Write(ref _lastFlushMono, startMono);
+            Volatile.Write(ref _lastReconcileMono, startMono);
+
             if (!_foregroundMonitor.TryStart(out var hookError))
             {
                 _hookFaulted = true;
-                _lastHookRetryUtc = DateTimeOffset.UtcNow;
+                Volatile.Write(ref _lastHookRetryMono, startMono);
                 MindTrackLogger.Warning("Tracking", "EngineStart", $"Primary foreground hook unavailable ({hookError}); using reconciliation fallback.");
             }
             else
@@ -313,7 +317,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 var sessions = items.Select(i => i.Snapshot).ToList();
                 await _usageRepository.PersistSessionsBatchAsync(sessions, ct).ConfigureAwait(false);
                 _accumulator.MarkFlushed(items);
-                _lastFlushUtc = DateTimeOffset.UtcNow;
+                Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
                 var hadFlushFailure = _consecutiveFlushFailures > 0;
                 _consecutiveFlushFailures = 0;
                 if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isOnBreak && !_isLocked && !_isSuspended)
@@ -607,47 +611,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
             try
             {
-                var now = DateTimeOffset.UtcNow;
-
-                if (!_foregroundMonitor.IsHookActive && !_hookFaulted)
-                {
-                    _hookFaulted = true;
-                    _lastHookRetryUtc = now;
-                    MindTrackLogger.Warning("Tracking", "HookMonitor", "Foreground hook reported inactive; switching to reconciliation recovery mode.");
-                }
-
-                if (_hookFaulted && now - _lastHookRetryUtc >= HookRecoveryRetryInterval)
-                {
-                    _lastHookRetryUtc = now;
-                    if (_foregroundMonitor.TryStart(out _))
-                    {
-                        _hookFaulted = false;
-                        MindTrackLogger.Info("Tracking", "HookRecovery", "Win32 foreground hook recovered.");
-                    }
-                }
-
-                var reconcileInterval = _foregroundMonitor.IsHookActive ? HealthyReconcileInterval : FallbackTickInterval;
-                ForegroundAppInfo? reconciledApp = null;
-                var hasReconciledApp = false;
-                if (now - _lastReconcileUtc >= reconcileInterval)
-                {
-                    _lastReconcileUtc = now;
-                    var current = _foregroundMonitor.GetCurrentForegroundApp();
-                    if (!ForegroundMatches(_latestForeground, current))
-                    {
-                        reconciledApp = current;
-                        hasReconciledApp = true;
-                        CurrentAppChanged?.Invoke(this, current);
-                    }
-                }
-
-                await EnqueueEvaluateCapturedAsync(
-                    now,
-                    Stopwatch.GetTimestamp(),
-                    hasReconciledApp,
-                    reconciledApp,
-                    flushImmediately: now - _lastFlushUtc >= FlushInterval,
-                    bypassStoppingCheck: false).ConfigureAwait(false);
+                await RunBackgroundStepAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -661,17 +625,61 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
     }
 
+    internal async Task RunBackgroundStepAsync(DateTimeOffset wallNow, long monoNow, CancellationToken ct = default)
+    {
+        if (!_foregroundMonitor.IsHookActive && !_hookFaulted)
+        {
+            _hookFaulted = true;
+            Volatile.Write(ref _lastHookRetryMono, monoNow);
+            MindTrackLogger.Warning("Tracking", "HookMonitor", "Foreground hook reported inactive; switching to reconciliation recovery mode.");
+        }
+
+        if (_hookFaulted && Stopwatch.GetElapsedTime(Volatile.Read(ref _lastHookRetryMono), monoNow) >= HookRecoveryRetryInterval)
+        {
+            Volatile.Write(ref _lastHookRetryMono, monoNow);
+            if (_foregroundMonitor.TryStart(out _))
+            {
+                _hookFaulted = false;
+                MindTrackLogger.Info("Tracking", "HookRecovery", "Win32 foreground hook recovered.");
+            }
+        }
+
+        var reconcileInterval = _foregroundMonitor.IsHookActive ? HealthyReconcileInterval : FallbackTickInterval;
+        ForegroundAppInfo? reconciledApp = null;
+        var hasReconciledApp = false;
+        if (Stopwatch.GetElapsedTime(Volatile.Read(ref _lastReconcileMono), monoNow) >= reconcileInterval)
+        {
+            Volatile.Write(ref _lastReconcileMono, monoNow);
+            var current = _foregroundMonitor.GetCurrentForegroundApp();
+            if (!ForegroundMatches(_latestForeground, current))
+            {
+                reconciledApp = current;
+                hasReconciledApp = true;
+                CurrentAppChanged?.Invoke(this, current);
+            }
+        }
+
+        var flushDue = Stopwatch.GetElapsedTime(Volatile.Read(ref _lastFlushMono), monoNow) >= FlushInterval;
+        await EnqueueEvaluateCapturedAsync(
+            wallNow,
+            monoNow,
+            hasReconciledApp,
+            reconciledApp,
+            flushImmediately: flushDue,
+            bypassStoppingCheck: false).ConfigureAwait(false);
+    }
+
     private void OnHookFaulted(object? sender, string reason)
     {
         _hookFaulted = true;
-        _lastHookRetryUtc = DateTimeOffset.UtcNow;
+        Volatile.Write(ref _lastHookRetryMono, Stopwatch.GetTimestamp());
         MindTrackLogger.Warning("Tracking", "HookFaulted", $"Foreground hook fault reported ({reason}); entering fallback recovery mode.");
         _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: false, bypassStoppingCheck: false);
     }
 
     private void OnForegroundChanged(object? sender, ForegroundAppInfo? app)
     {
-        _lastReconcileUtc = DateTimeOffset.UtcNow;
+        Volatile.Write(ref _lastReconcileMono, Stopwatch.GetTimestamp());
         CurrentAppChanged?.Invoke(this, app);
         _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: app, flushImmediately: false, bypassStoppingCheck: false);
     }
