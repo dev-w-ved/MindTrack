@@ -38,6 +38,7 @@ public partial class App : Application
     private MainViewModel? _activeViewModel;
     private bool _backendStarted;
     private bool _isShuttingDown;
+    private int _emergencyStopSignaled;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -448,7 +449,11 @@ public partial class App : Application
     {
         try
         {
-            await repo.PurgeHistoryOlderThanAsync(cutoff, ct).ConfigureAwait(false);
+            var result = await repo.PurgeHistoryOlderThanWithResultAsync(cutoff, ct).ConfigureAwait(false);
+            if (!result.Success)
+            {
+                MindTrackLogger.Warning("Database", "RetentionPurge", $"Data retention cleanup failed: {result.ErrorMessage}");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -469,7 +474,15 @@ public partial class App : Application
         try { _maintenanceCts?.Cancel(); } catch { /* Best-effort cancellation on logoff. */ }
         try
         {
-            Task.Run(() => StopBackendServicesAsync(_serviceProvider)).Wait(TimeSpan.FromSeconds(3));
+            var finished = Task.Run(() => StopBackendServicesWithResultAsync(_serviceProvider, TimeSpan.FromMilliseconds(2200)));
+            if (!finished.Wait(TimeSpan.FromSeconds(3)))
+            {
+                MindTrackLogger.Error("App", "SessionEnding", "Session-ending shutdown reached 3s OS timeout waiting for backend stop.");
+            }
+            else if (!finished.Result.DataPreserved)
+            {
+                MindTrackLogger.Error("App", "SessionEnding", $"Session-ending persistence failed without recovery journal: {finished.Result.TrackerResult?.ErrorMessage}");
+            }
         }
         catch (Exception ex)
         {
@@ -477,18 +490,52 @@ public partial class App : Application
         }
     }
 
+    internal sealed record ShutdownPersistenceResult(
+        bool PersistedToDatabase,
+        bool PreservedInJournal,
+        bool DataPreserved,
+        Core.Models.FlushResult? TrackerResult,
+        IReadOnlyList<string> ComponentErrors);
+
     internal static async Task StopBackendServicesAsync(IServiceProvider provider)
     {
-        // Flush and stop the usage tracker first so active screen time is saved before session-ending timeouts.
+        await StopBackendServicesWithResultAsync(provider).ConfigureAwait(false);
+    }
+
+    internal static async Task<ShutdownPersistenceResult> StopBackendServicesWithResultAsync(
+        IServiceProvider provider,
+        TimeSpan? trackerStopTimeout = null)
+    {
+        var errors = new List<string>();
+        Core.Models.FlushResult? trackerResult = null;
+        var dataPreserved = true;
+
+        // Flush and stop the usage tracker first using a bounded cancellation budget so OS shutdown
+        // still gives the recovery journal time to commit if SQLite is blocked.
         var tracker = provider.GetService<IUsageTracker>();
         if (tracker is not null)
         {
+            using var stopCts = trackerStopTimeout is TimeSpan timeout && timeout > TimeSpan.Zero
+                ? new CancellationTokenSource(timeout)
+                : new CancellationTokenSource();
             try
             {
-                await tracker.StopAsync().ConfigureAwait(false);
+                trackerResult = await tracker.StopWithResultAsync(stopCts.Token).ConfigureAwait(false);
+                if (!trackerResult.IsSuccess)
+                {
+                    dataPreserved = trackerResult.JournaledToDisk;
+                    MindTrackLogger.Error(
+                        "App",
+                        "ShutdownTracker",
+                        $"Tracker shutdown persistence reported {trackerResult.Status} (journaled={trackerResult.JournaledToDisk}): {trackerResult.ErrorMessage}");
+                    errors.Add($"Tracker:{trackerResult.Status}:{trackerResult.ErrorMessage}");
+                }
             }
             catch (Exception ex)
             {
+                trackerResult = tracker.LastFlushResult;
+                dataPreserved = trackerResult.IsSuccess || trackerResult.JournaledToDisk;
+                errors.Add($"TrackerException:{ex.Message}");
                 MindTrackLogger.Warning("App", "ShutdownTracker", "Failed stopping usage tracker cleanly on shutdown.", ex);
             }
         }
@@ -496,48 +543,98 @@ public partial class App : Application
         var focusManager = provider.GetService<IFocusManager>();
         if (focusManager is not null)
         {
-            await focusManager.StopFocusAsync(completed: false).ConfigureAwait(false);
-            await focusManager.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await focusManager.StopFocusAsync(completed: false).ConfigureAwait(false);
+                await focusManager.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"FocusManager:{ex.Message}");
+                MindTrackLogger.Warning("App", "ShutdownFocus", "Failed stopping focus manager cleanly on shutdown.", ex);
+            }
         }
 
         var browserBridge = provider.GetService<IBrowserBridgeService>();
         if (browserBridge is not null)
         {
-            await browserBridge.StopAsync().ConfigureAwait(false);
-            await browserBridge.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await browserBridge.StopAsync().ConfigureAwait(false);
+                await browserBridge.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"BrowserBridge:{ex.Message}");
+                MindTrackLogger.Warning("App", "ShutdownBridge", "Failed stopping browser bridge cleanly on shutdown.", ex);
+            }
         }
 
         var wellbeingMonitor = provider.GetService<IWellbeingMonitor>();
         if (wellbeingMonitor is not null)
         {
-            await wellbeingMonitor.StopAsync().ConfigureAwait(false);
-            await wellbeingMonitor.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await wellbeingMonitor.StopAsync().ConfigureAwait(false);
+                await wellbeingMonitor.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"WellbeingMonitor:{ex.Message}");
+                MindTrackLogger.Warning("App", "ShutdownWellbeing", "Failed stopping wellbeing monitor cleanly on shutdown.", ex);
+            }
         }
 
         if (tracker is not null)
         {
-            // Persist today's wellbeing score before exit when usage exists so daily score history is retained.
+            // Only attempt extra exit report SQLite writes when tracker persistence actually succeeded.
+            if (trackerResult is null || trackerResult.IsSuccess)
+            {
+                try
+                {
+                    var today = DateOnly.FromDateTime(DateTime.Now);
+                    var snapshot = await tracker.GetDashboardSnapshotAsync(today).ConfigureAwait(false);
+                    if (snapshot.TotalActiveSeconds > 0)
+                    {
+                        var orchestrator = provider.GetService<InsightsHubOrchestrator>();
+                        if (orchestrator is not null)
+                            await orchestrator.BuildHubReportAsync(today, snapshot).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MindTrackLogger.Warning("App", "ShutdownScore", "Best-effort wellbeing score persistence on exit failed.", ex);
+                }
+            }
+
             try
             {
-                var today = DateOnly.FromDateTime(DateTime.Now);
-                var snapshot = await tracker.GetDashboardSnapshotAsync(today).ConfigureAwait(false);
-                if (snapshot.TotalActiveSeconds > 0)
-                {
-                    var orchestrator = provider.GetService<InsightsHubOrchestrator>();
-                    if (orchestrator is not null)
-                        await orchestrator.BuildHubReportAsync(today, snapshot).ConfigureAwait(false);
-                }
+                await tracker.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                MindTrackLogger.Warning("App", "ShutdownScore", "Best-effort wellbeing score persistence on exit failed.", ex);
+                errors.Add($"TrackerDispose:{ex.Message}");
+                MindTrackLogger.Warning("App", "ShutdownTracker", "Failed disposing usage tracker cleanly on shutdown.", ex);
             }
-
-            await tracker.DisposeAsync().ConfigureAwait(false);
         }
 
         var eventHost = provider.GetService<Win32EventHost>();
-        eventHost?.Dispose();
+        if (eventHost is not null)
+        {
+            try
+            {
+                eventHost.Dispose();
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"Win32EventHost:{ex.Message}");
+                MindTrackLogger.Warning("App", "ShutdownEventHost", "Failed disposing Win32 event host cleanly on shutdown.", ex);
+            }
+        }
+
+        var persistedDb = trackerResult is null || trackerResult.IsSuccess;
+        var preservedJournal = trackerResult is { IsSuccess: false, JournaledToDisk: true };
+        return new ShutdownPersistenceResult(persistedDb, preservedJournal, dataPreserved, trackerResult, errors);
     }
 
     private async Task ShutdownApplicationAsync()
@@ -592,7 +689,14 @@ public partial class App : Application
             var tray = _serviceProvider.GetService<TrayIconService>();
             tray?.Dispose();
 
-            await StopBackendServicesAsync(_serviceProvider);
+            var shutdownRes = await StopBackendServicesWithResultAsync(_serviceProvider, TimeSpan.FromSeconds(6));
+            if (!shutdownRes.DataPreserved)
+            {
+                MindTrackLogger.Error(
+                    "App",
+                    "ShutdownDataLoss",
+                    $"Application shutdown exited without database flush OR recovery journal backup: {shutdownRes.TrackerResult?.ErrorMessage}");
+            }
 
             await _serviceProvider.DisposeAsync();
             _serviceProvider = null;
@@ -610,6 +714,24 @@ public partial class App : Application
         _singleInstanceMutex?.Dispose();
         _singleInstanceMutex = null;
         Shutdown(0);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        var provider = _serviceProvider;
+        if (_backendStarted && !_isShuttingDown && provider is not null &&
+            Interlocked.Exchange(ref _emergencyStopSignaled, 1) == 0)
+        {
+            try
+            {
+                Task.Run(() => StopBackendServicesWithResultAsync(provider, TimeSpan.FromSeconds(3))).Wait(TimeSpan.FromSeconds(4));
+            }
+            catch (Exception ex)
+            {
+                LogException("OnExitFallback", ex);
+            }
+        }
+        base.OnExit(e);
     }
 
     private void RegisterExceptionHandlers()
@@ -663,6 +785,20 @@ public partial class App : Application
         {
             if (args.ExceptionObject is Exception ex)
                 LogException("AppDomainUnhandledException", ex);
+
+            var provider = _serviceProvider;
+            if (args.IsTerminating && _backendStarted && !_isShuttingDown && provider is not null &&
+                Interlocked.Exchange(ref _emergencyStopSignaled, 1) == 0)
+            {
+                try
+                {
+                    Task.Run(() => StopBackendServicesWithResultAsync(provider, TimeSpan.FromMilliseconds(1500))).Wait(TimeSpan.FromSeconds(2));
+                }
+                catch (Exception emergencyEx)
+                {
+                    LogException("EmergencyShutdown", emergencyEx);
+                }
+            }
         };
 
         TaskScheduler.UnobservedTaskException += (_, args) =>

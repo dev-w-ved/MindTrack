@@ -8,10 +8,13 @@
     <Deterministic>true</Deterministic>
     <Company>MindTrack</Company>
     <Product>MindTrack</Product>
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
-    <InformationalVersion>0.1.0</InformationalVersion>
+    <MindTrackVersion Condition="'$(MindTrackVersion)' == ''">0.1.0</MindTrackVersion>
+    <Version Condition="'$(Version)' == ''">$(MindTrackVersion)</Version>
+    <_MindTrackNumericVersion>$([System.String]::Copy('$(Version)').Split('-')[0])</_MindTrackNumericVersion>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">$(_MindTrackNumericVersion).0</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">$(_MindTrackNumericVersion).0</FileVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Copyright>Copyright (c) 2026 MindTrack Contributors</Copyright>
   </PropertyGroup>
 </Project>

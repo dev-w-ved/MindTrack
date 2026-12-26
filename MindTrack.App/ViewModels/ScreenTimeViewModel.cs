@@ -64,6 +64,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private readonly AppIconService _iconService;
     private readonly ThemeService _themeService;
     private readonly EventHandler<AppThemeMode> _themeChangedHandler;
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private int _refreshGeneration;
 
     private AnalyticsReport? _currentReport;
     private string _selectedPreset = "7D";
@@ -103,8 +105,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private Axis[] _trendXAxes = [];
     private Axis[] _trendYAxes = [];
     private ISeries[] _categorySeries = [];
-    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1F, 0x25));
-    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF4, 0xF4, 0xF5));
+    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1C, 0x1E));
+    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF5, 0xF5, 0xF5));
 
     public ScreenTimeViewModel(
         IUsageRepository usageRepository,
@@ -215,18 +217,27 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
 
     public async Task RefreshAsync(bool flushPending)
     {
-        if (flushPending || !_hasLoadedOnce)
-            IsLoading = true;
-
+        var generation = Interlocked.Increment(ref _refreshGeneration);
+        await _refreshLock.WaitAsync();
         try
         {
-            HasError = false;
-            ErrorMessage = string.Empty;
+            if (generation != Volatile.Read(ref _refreshGeneration))
+                return;
 
-            if (flushPending)
+            if (flushPending || !_hasLoadedOnce)
+                IsLoading = true;
+
+            try
             {
-                await _tracker.FlushPendingAsync();
-            }
+                HasError = false;
+                ErrorMessage = string.Empty;
+
+                if (flushPending)
+                {
+                    await _tracker.FlushPendingAsync();
+                    if (generation != Volatile.Read(ref _refreshGeneration))
+                        return;
+                }
 
         var from = DateOnly.FromDateTime(FromDateTime.Date);
         var to = DateOnly.FromDateTime(ToDateTime.Date);
@@ -242,6 +253,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
             : $"{from:MMM d} – {to:MMM d, yyyy} ({(to.DayNumber - from.DayNumber + 1)} days)";
 
         var report = await _analyticsService.BuildReportAsync(from, to);
+        if (generation != Volatile.Read(ref _refreshGeneration))
+            return;
         _currentReport = report;
 
         ActiveTimeText = DurationFormatter.FormatCompact(report.TotalActiveSeconds);
@@ -302,7 +315,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                 Fill = new SolidColorPaint(GetCategoryColor(cat.Category)),
                 InnerRadius = 52,
                 AnimationsSpeed = TimeSpan.Zero,
-                ToolTipLabelFormatter = p => $"{cat.Category}: {DurationFormatter.FormatCompact(cat.ActiveSeconds)} ({cat.Percentage:0.#}%)"
+                ToolTipLabelFormatter = p => $"{DurationFormatter.FormatCompact(cat.ActiveSeconds)} ({cat.Percentage:0.#}%)"
             });
         }
         CategorySeries = [.. pieSeriesList];
@@ -356,16 +369,21 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
         }
         ApplySessionSorting();
         _hasLoadedOnce = true;
-        }
-        catch (Exception ex)
-        {
-            MindTrackLogger.Warning("ScreenTime", "Refresh", "Failed loading screen-time analytics.", ex);
-            HasError = true;
-            ErrorMessage = "Unable to load screen-time analytics. Please try again.";
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Warning("ScreenTime", "Refresh", "Failed loading screen-time analytics.", ex);
+                HasError = true;
+                ErrorMessage = "Unable to load screen-time analytics. Please try again.";
+            }
+            finally
+            {
+                IsLoading = false;
+            }
         }
         finally
         {
-            IsLoading = false;
+            _refreshLock.Release();
         }
     }
 
@@ -448,22 +466,19 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
             new ColumnSeries<double>
             {
                 Values = values,
-                Name = "Active Minutes",
-                Fill = new SolidColorPaint(new SKColor(0x8B, 0x7C, 0xFF)),
+                Name = "Active",
+                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
                 Rx = 4,
                 Ry = 4,
                 MaxBarWidth = values.Length <= 10 ? 28 : 16,
                 AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = p =>
-                {
-                    var idx = Math.Clamp((int)p.Index, 0, tooltipLabels.Length - 1);
-                    return $"{tooltipLabels[idx]} — {p.Coordinate.PrimaryValue:0.#} min active";
-                }
+                    DurationFormatter.FormatCompact((long)Math.Round(p.Coordinate.PrimaryValue * 60))
             }
         ];
 
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
 
         TrendXAxes =
         [
@@ -482,14 +497,14 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private void UpdateChartThemes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
         {
             StrokeThickness = 1
         };
 
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1F, 0x25) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF4, 0xF4, 0xF5) : new SKColor(0x14, 0x16, 0x1D));
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
 
         TrendYAxes =
         [
@@ -596,13 +611,13 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
 
     private static SKColor GetCategoryColor(AppCategory category) => category switch
     {
-        AppCategory.Productive => new SKColor(0x8B, 0x7C, 0xFF),
-        AppCategory.Entertainment => new SKColor(0xF5, 0xB8, 0x5B),
-        AppCategory.Social => new SKColor(0xF1, 0x6C, 0x75),
-        AppCategory.Communication => new SKColor(0x5A, 0xA9, 0xFF),
-        AppCategory.Education => new SKColor(0x54, 0xD6, 0xB5),
-        AppCategory.Gaming => new SKColor(0xD8, 0x75, 0xFF),
-        _ => new SKColor(0x5C, 0x61, 0x70)
+        AppCategory.Productive => new SKColor(0x64, 0x88, 0xF5),
+        AppCategory.Entertainment => new SKColor(0x74, 0x74, 0x7B),
+        AppCategory.Social => new SKColor(0xF5, 0x9E, 0x0B),
+        AppCategory.Communication => new SKColor(0x93, 0xC5, 0xFD),
+        AppCategory.Education => new SKColor(0x34, 0xD3, 0x99),
+        AppCategory.Gaming => new SKColor(0xEF, 0x44, 0x44),
+        _ => new SKColor(0x48, 0x48, 0x4F)
     };
 
     public void Dispose()

@@ -129,8 +129,8 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
     private ISeries[] _detailSeries;
     private Axis[] _detailXAxes = [];
     private Axis[] _detailYAxes = [];
-    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1F, 0x25));
-    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF4, 0xF4, 0xF5));
+    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1C, 0x1E));
+    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF5, 0xF5, 0xF5));
 
     public ApplicationsViewModel(
         IUsageRepository usageRepository,
@@ -152,18 +152,14 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
             new ColumnSeries<ObservableValue>
             {
                 Values = _detailValues,
-                Name = "Minutes",
-                Fill = new SolidColorPaint(new SKColor(0x54, 0xD6, 0xB5)),
-                Rx = 3,
-                Ry = 3,
+                Name = "Active",
+                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
+                Rx = 4,
+                Ry = 4,
                 MaxBarWidth = 14,
                 AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = point =>
-                {
-                    var idx = Math.Clamp((int)point.Index, 0, _detailLabels.Length - 1);
-                    var label = _detailLabels[idx] ?? string.Empty;
-                    return $"{label} — {point.Coordinate.PrimaryValue:0.#} min";
-                }
+                    DurationFormatter.FormatCompact((long)Math.Round(point.Coordinate.PrimaryValue * 60))
             }
         ];
 
@@ -401,14 +397,14 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
     private void RebuildDetailAxes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
         {
             StrokeThickness = 1
         };
 
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1F, 0x25) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF4, 0xF4, 0xF5) : new SKColor(0x14, 0x16, 0x1D));
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
 
         var axisLabels = _detailLabels
             .Select((lbl, idx) => idx == 0 || idx == 4 || idx == 9 || idx == _detailLabels.Length - 1 ? lbl : string.Empty)

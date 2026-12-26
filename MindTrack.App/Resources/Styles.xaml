@@ -12,8 +12,10 @@
     <sys:Double x:Key="FontSizeTitle">20</sys:Double>
     <sys:Double x:Key="FontSizeHero">28</sys:Double>
 
-    <!-- Unified Corner Radius -->
-    <CornerRadius x:Key="StandardCornerRadius">8</CornerRadius>
+    <!-- Corner Radii: Cards 12px, Controls 8px -->
+    <CornerRadius x:Key="CompactCornerRadius">8</CornerRadius>
+    <CornerRadius x:Key="StandardCornerRadius">12</CornerRadius>
+    <CornerRadius x:Key="PillCornerRadius">10</CornerRadius>
 
     <Style TargetType="{x:Type TextBlock}">
         <Setter Property="FontFamily" Value="{StaticResource BaseFontFamily}"/>
@@ -51,7 +53,7 @@
                 <ControlTemplate>
                     <Border BorderBrush="{DynamicResource FocusRingBrush}"
                             BorderThickness="2"
-                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            CornerRadius="{StaticResource CompactCornerRadius}"
                             Margin="-2"
                             SnapsToDevicePixels="True"/>
                 </ControlTemplate>
@@ -59,18 +61,36 @@
         </Setter>
     </Style>
 
-    <!-- Unified Card Container Style (CornerRadius=8, Padding=16) -->
+    <!-- Bento Primary Card Container (CornerRadius=12, 1px hairline border) -->
     <Style x:Key="SurfaceCardStyle" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="CornerRadius" Value="{StaticResource StandardCornerRadius}"/>
-        <Setter Property="Padding" Value="16"/>
+        <Setter Property="Padding" Value="18"/>
+    </Style>
+
+    <!-- Emphasized Bento Card Container (Thin highlighted border, zero shadow blur) -->
+    <Style x:Key="HeroSurfaceCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource SecondaryBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{StaticResource StandardCornerRadius}"/>
+        <Setter Property="Padding" Value="20"/>
+    </Style>
+
+    <!-- Secondary / Elevated Bento Row Container -->
+    <Style x:Key="ElevatedCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource SecondaryCardBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{StaticResource CompactCornerRadius}"/>
+        <Setter Property="Padding" Value="14,12"/>
     </Style>
 
     <!-- Primary Accent Button -->
     <Style x:Key="PrimaryButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="{DynamicResource PrimaryAccentBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource PrimaryActionGradientBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonForegroundBrush}"/>
         <Setter Property="FontFamily" Value="{StaticResource BaseFontFamily}"/>
         <Setter Property="FontSize" Value="{StaticResource FontSizeBody}"/>
@@ -85,7 +105,7 @@
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Root"
                             Background="{TemplateBinding Background}"
-                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            CornerRadius="{StaticResource CompactCornerRadius}"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
                             <ContentPresenter.Resources>
@@ -132,7 +152,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            CornerRadius="{StaticResource CompactCornerRadius}"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
@@ -169,7 +189,7 @@
                 <ControlTemplate TargetType="Button">
                     <Border x:Name="Root"
                             Background="{TemplateBinding Background}"
-                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            CornerRadius="{StaticResource CompactCornerRadius}"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
                             <ContentPresenter.Resources>
@@ -326,7 +346,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="{StaticResource StandardCornerRadius}">
+                            CornerRadius="{StaticResource CompactCornerRadius}">
                         <Grid>
                             <TextBlock x:Name="Watermark"
                                        Text="{TemplateBinding Tag}"
@@ -383,7 +403,7 @@
                                             Background="{DynamicResource CardElevatedBrush}"
                                             BorderBrush="{DynamicResource CardBorderBrush}"
                                             BorderThickness="1"
-                                            CornerRadius="{StaticResource StandardCornerRadius}"
+                                            CornerRadius="{StaticResource CompactCornerRadius}"
                                             Padding="12,8">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -430,7 +450,7 @@
                                     Background="{DynamicResource CardBackgroundBrush}"
                                     BorderBrush="{DynamicResource CardBorderBrush}"
                                     BorderThickness="1"
-                                    CornerRadius="{StaticResource StandardCornerRadius}"
+                                    CornerRadius="{StaticResource CompactCornerRadius}"
                                     Padding="4">
                                 <ScrollViewer SnapsToDevicePixels="True">
                                     <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
@@ -458,7 +478,7 @@
                             <ControlTemplate TargetType="ComboBoxItem">
                                 <Border x:Name="ItemBg"
                                         Background="Transparent"
-                                        CornerRadius="{StaticResource StandardCornerRadius}"
+                                        CornerRadius="{StaticResource CompactCornerRadius}"
                                         Padding="{TemplateBinding Padding}">
                                     <ContentPresenter/>
                                 </Border>
@@ -570,7 +590,7 @@
                 <ControlTemplate TargetType="ListViewItem">
                     <Border x:Name="RowBg"
                             Background="{TemplateBinding Background}"
-                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            CornerRadius="{StaticResource CompactCornerRadius}"
                             Padding="{TemplateBinding Padding}"
                             Margin="0,2">
                         <ContentPresenter VerticalAlignment="Center"/>
@@ -641,7 +661,7 @@
                 <ControlTemplate TargetType="{x:Type MenuItem}">
                     <Border x:Name="Bg"
                             Background="Transparent"
-                            CornerRadius="{StaticResource StandardCornerRadius}"
+                            CornerRadius="{StaticResource CompactCornerRadius}"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter ContentSource="Header"/>
                     </Border>
@@ -653,6 +673,102 @@
                             <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Reusable Pill / Segmented Tab Button -->
+    <Style x:Key="PillButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+        <Setter Property="Padding" Value="14,7"/>
+        <Setter Property="MinHeight" Value="34"/>
+        <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
+    </Style>
+
+    <!-- Sortable Table Column Header Button -->
+    <Style x:Key="SortHeaderButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+        <Setter Property="FontFamily" Value="{StaticResource BaseFontFamily}"/>
+        <Setter Property="FontSize" Value="{StaticResource FontSizeCaption}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="HorizontalContentAlignment" Value="Left"/>
+        <Setter Property="Padding" Value="4,6"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bg" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bg" Property="Background" Value="{DynamicResource HoverBackgroundBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Modern Slider Control -->
+    <Style x:Key="ModernSliderStyle" TargetType="Slider">
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusVisualStyle}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Slider">
+                    <Grid VerticalAlignment="Center">
+                        <Border Height="6"
+                                CornerRadius="3"
+                                Background="{DynamicResource TrackTrackBgBrush}"
+                                VerticalAlignment="Center"/>
+                        <Track x:Name="PART_Track">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                                    <RepeatButton.Template>
+                                        <ControlTemplate TargetType="RepeatButton">
+                                            <Border Height="6" CornerRadius="3" Background="{DynamicResource PrimaryAccentBrush}"/>
+                                        </ControlTemplate>
+                                    </RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                                    <RepeatButton.Template>
+                                        <ControlTemplate TargetType="RepeatButton">
+                                            <Border Height="6" Background="Transparent"/>
+                                        </ControlTemplate>
+                                    </RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Width="18" Height="18" Focusable="False">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border x:Name="ThumbCircle"
+                                                    Width="16" Height="16"
+                                                    CornerRadius="8"
+                                                    Background="{DynamicResource PrimaryAccentBrush}"
+                                                    BorderBrush="{DynamicResource PrimaryTextBrush}"
+                                                    BorderThickness="2"/>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="ThumbCircle" Property="Width" Value="18"/>
+                                                    <Setter TargetName="ThumbCircle" Property="Height" Value="18"/>
+                                                    <Setter TargetName="ThumbCircle" Property="CornerRadius" Value="9"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

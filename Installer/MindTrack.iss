@@ -1,10 +1,14 @@
 ; MindTrack Digital Wellbeing - Inno Setup 6 Installer Script
 #define MyAppName "MindTrack"
-#define MyAppVersion "0.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
 #define MyAppPublisher "MindTrack Contributors"
 #define MyAppURL "https://github.com/mindtrack/mindtrack"
 #define MyAppExeName "MindTrack.exe"
-#define SourceDir "Output\Portable\MindTrack"
+#ifndef SourceDir
+  #define SourceDir "Output\Portable\MindTrack"
+#endif
 
 [Setup]
 AppId={{8D62A4C7-5F31-49B6-9C18-7F9A3D610E22}

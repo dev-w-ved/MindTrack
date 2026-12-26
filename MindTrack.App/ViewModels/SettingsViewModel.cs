@@ -759,13 +759,15 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         ConfirmDeletePending = false;
         try
         {
-            await _usageRepository.DeleteAllUsageHistoryAsync(DeleteBackupsOnClear, DeleteLimitsOnClear);
+            var deleteResult = await _usageRepository.DeleteAllUsageHistoryWithResultAsync(DeleteBackupsOnClear, DeleteLimitsOnClear);
             await _settingsService.UpdateAsync(s => s.WebsiteHistoryGeneration++);
             await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
             await _wellbeingMonitor.ReloadRulesAsync();
-            StatusMessage = DeleteBackupsOnClear
-                ? "All usage history, app/site records, and backups were deleted."
-                : "All usage history and app/site records were cleared (saved backups preserved).";
+            StatusMessage = !deleteResult.Success
+                ? $"Database history cleared, but {deleteResult.FailedFiles.Count} backup/copy file(s) could not be deleted (in use). Check diagnostic logs."
+                : DeleteBackupsOnClear
+                    ? "All usage history, app/site records, and backups were deleted."
+                    : "All usage history and app/site records were cleared (saved backups preserved).";
             await LoadAsync();
         }
         catch (Exception ex)

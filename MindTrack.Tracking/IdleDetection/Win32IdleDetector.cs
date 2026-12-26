@@ -396,6 +396,33 @@ public sealed class Win32IdleDetector : IIdleDetector
 
     private static bool ProcessMatchesExecutableName(int pid, string targetExeName)
     {
+        if (pid <= 0 || string.IsNullOrWhiteSpace(targetExeName))
+            return false;
+
+        var handle = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (handle != IntPtr.Zero)
+        {
+            try
+            {
+                var buffer = new char[2048];
+                var size = (uint)buffer.Length;
+                if (NativeMethods.QueryFullProcessImageName(handle, 0, buffer, ref size) && size > 0)
+                {
+                    var fullPath = new string(buffer, 0, (int)size);
+                    var fileName = System.IO.Path.GetFileName(fullPath);
+                    return string.Equals(fileName, targetExeName, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                NativeMethods.CloseHandle(handle);
+            }
+        }
+
         try
         {
             using var proc = Process.GetProcessById(pid);

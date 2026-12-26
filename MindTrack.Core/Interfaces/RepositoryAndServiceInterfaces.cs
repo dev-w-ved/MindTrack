@@ -5,6 +5,7 @@ namespace MindTrack.Core.Interfaces;
 public interface IUsageRepository
 {
     string? RecoveryNotice => null;
+    string? DatabaseDirectory => null;
     Task InitializeAsync(CancellationToken ct = default);
     Task<AppRecord> UpsertApplicationAsync(
         string executableName,
@@ -26,9 +27,19 @@ public interface IUsageRepository
     Task<FocusSummarySnapshot> GetFocusSummaryRangeAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct = default);
     Task<string> CreateDatabaseBackupAsync(string destinationDirectory, CancellationToken ct = default);
     Task PurgeHistoryOlderThanAsync(DateOnly cutoffDate, CancellationToken ct = default);
+    async Task<RetentionPurgeResult> PurgeHistoryOlderThanWithResultAsync(DateOnly cutoffDate, CancellationToken ct = default)
+    {
+        await PurgeHistoryOlderThanAsync(cutoffDate, ct).ConfigureAwait(false);
+        return new RetentionPurgeResult(true, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
     Task DeleteAllUsageHistoryAsync(CancellationToken ct = default);
     Task DeleteAllUsageHistoryAsync(bool deleteBackups, bool deleteLimits, CancellationToken ct = default) =>
         DeleteAllUsageHistoryAsync(ct);
+    async Task<DeleteHistoryResult> DeleteAllUsageHistoryWithResultAsync(bool deleteBackups, bool deleteLimits, CancellationToken ct = default)
+    {
+        await DeleteAllUsageHistoryAsync(deleteBackups, deleteLimits, ct).ConfigureAwait(false);
+        return new DeleteHistoryResult(true, 0, Array.Empty<BackupDeletionFailure>());
+    }
     Task<bool> RestoreFromBackupAsync(string backupFilePath, CancellationToken ct = default) => Task.FromResult(false);
     Task<long> GetDatabaseSizeBytesAsync(CancellationToken ct = default);
 }
@@ -56,12 +67,18 @@ public interface IUsageTracker : IAsyncDisposable
     bool IsPaused { get; }
     bool IsOnBreak => false;
     DateTimeOffset? BreakEndsAtUtc => null;
+    FlushResult LastFlushResult => new(FlushStatus.Empty, 0, 0, null);
     event EventHandler<TrackingState>? TrackingStateChanged;
     event EventHandler<ForegroundAppInfo?>? CurrentAppChanged;
     event EventHandler? UsageDataFlushed;
 
     Task StartAsync(CancellationToken ct = default);
     Task StopAsync(CancellationToken ct = default);
+    async Task<FlushResult> StopWithResultAsync(CancellationToken ct = default)
+    {
+        await StopAsync(ct).ConfigureAwait(false);
+        return LastFlushResult;
+    }
     Task PauseAsync(CancellationToken ct = default);
     Task ResumeAsync(CancellationToken ct = default);
     Task PauseForMaintenanceAsync(CancellationToken ct = default) => PauseAsync(ct);
@@ -70,6 +87,11 @@ public interface IUsageTracker : IAsyncDisposable
     Task EndBreakAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task ResetTrackedStateAfterHistoryDeleteAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task FlushPendingAsync(CancellationToken ct = default);
+    async Task<FlushResult> FlushPendingWithResultAsync(CancellationToken ct = default)
+    {
+        await FlushPendingAsync(ct).ConfigureAwait(false);
+        return LastFlushResult;
+    }
     void ReloadSettings(UserSettings settings);
     void InvalidateAppCache();
     Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default);

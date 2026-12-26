@@ -4,14 +4,25 @@ using MindTrack.Core.Models;
 
 namespace MindTrack.Tracking.SessionManager;
 
+public enum GapClassification
+{
+    None = 0,
+    NormalElapsed = 1,
+    SchedulingDelay = 2,
+    ConfirmedSuspension = 3,
+    ConfirmedIdle = 4,
+    UnknownGap = 5
+}
+
 /// <summary>
 /// Deterministic state & time-slice engine that accounts for active vs idle durations,
 /// splits sessions cleanly across clock hours and midnight boundaries, supports monotonic duration clocks,
-/// and prevents negative or anomalous sleep-gap durations.
+/// distinguishes scheduling delays from system suspension, and prevents anomalous sleep-gap durations.
 /// </summary>
 public sealed class SessionTimeAccumulator
 {
-    public static readonly TimeSpan DefaultMaxStepGap = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan DefaultMaxStepGap = TimeSpan.FromSeconds(120);
+    public static readonly TimeSpan NormalTickBudget = TimeSpan.FromSeconds(15);
 
     private readonly object _sync = new();
     private readonly TimeZoneInfo? _explicitTimeZone;
@@ -26,6 +37,8 @@ public sealed class SessionTimeAccumulator
     private TrackingState _state = TrackingState.Stopped;
     private TimeSpan _residualActiveSpan;
     private TimeSpan _residualIdleSpan;
+    private TimeSpan _unattributedGapDuration;
+    private GapClassification _lastGapClassification = GapClassification.None;
 
     public SessionTimeAccumulator(TimeZoneInfo? timeZone = null, TimeSpan? maxStepGap = null)
     {
@@ -43,6 +56,16 @@ public sealed class SessionTimeAccumulator
     public AppRecord? CurrentApp
     {
         get { lock (_sync) return _currentApp; }
+    }
+
+    public GapClassification LastGapClassification
+    {
+        get { lock (_sync) return _lastGapClassification; }
+    }
+
+    public long UnattributedGapSeconds
+    {
+        get { lock (_sync) return (long)Math.Floor(_unattributedGapDuration.TotalSeconds); }
     }
 
     public void AdvanceTo(
@@ -71,6 +94,7 @@ public sealed class SessionTimeAccumulator
 
             var rawDelta = nowUtc - prevUtc;
             var effectiveEndUtc = rawDelta > _maxStepGap ? prevUtc + _maxStepGap : nowUtc;
+            RecordGapMetrics(rawDelta, _state);
 
             if (effectiveEndUtc > prevUtc && _currentApp is not null && IsCountingState(_state))
             {
@@ -110,6 +134,11 @@ public sealed class SessionTimeAccumulator
             _lastMonotonicTicks = monotonicTicks;
             _lastTickUtc = wallNowUtc;
 
+            if (elapsed > TimeSpan.Zero)
+            {
+                RecordGapMetrics(elapsed, _state);
+            }
+
             if (elapsed > TimeSpan.Zero && _currentApp is not null && IsCountingState(_state))
             {
                 var clamped = elapsed > _maxStepGap ? _maxStepGap : elapsed;
@@ -127,6 +156,7 @@ public sealed class SessionTimeAccumulator
         {
             _lastTickUtc = wallNowUtc;
             _lastMonotonicTicks = monotonicTicks;
+            _lastGapClassification = GapClassification.ConfirmedSuspension;
         }
     }
 
@@ -142,6 +172,35 @@ public sealed class SessionTimeAccumulator
             _lastMonotonicTicks = null;
             _residualActiveSpan = TimeSpan.Zero;
             _residualIdleSpan = TimeSpan.Zero;
+            _unattributedGapDuration = TimeSpan.Zero;
+            _lastGapClassification = GapClassification.None;
+        }
+    }
+
+    private void RecordGapMetrics(TimeSpan elapsed, TrackingState priorState)
+    {
+        if (priorState == TrackingState.Suspended)
+        {
+            _lastGapClassification = GapClassification.ConfirmedSuspension;
+            return;
+        }
+
+        if (elapsed > _maxStepGap)
+        {
+            _lastGapClassification = GapClassification.UnknownGap;
+            _unattributedGapDuration += elapsed - _maxStepGap;
+        }
+        else if (priorState == TrackingState.Idle)
+        {
+            _lastGapClassification = GapClassification.ConfirmedIdle;
+        }
+        else if (elapsed > NormalTickBudget)
+        {
+            _lastGapClassification = GapClassification.SchedulingDelay;
+        }
+        else
+        {
+            _lastGapClassification = GapClassification.NormalElapsed;
         }
     }
 
@@ -238,6 +297,81 @@ public sealed class SessionTimeAccumulator
             }
 
             return items;
+        }
+    }
+
+    /// <summary>
+    /// Non-destructively captures all unflushed slices plus any live in-progress active/idle tail up to
+    /// <paramref name="monotonicTicks"/> as closed Shutdown recovery snapshots. Used when clean _stateLock
+    /// closure cannot be guaranteed or when DB persistence fails/times out.
+    /// </summary>
+    public IReadOnlyList<UsageSession> SnapshotAllPendingIncludingLiveForRecovery(
+        DateTimeOffset wallNowUtc,
+        long monotonicTicks,
+        SessionEndReason endReason = SessionEndReason.Shutdown)
+    {
+        lock (_sync)
+        {
+            var snapshots = new List<UsageSession>();
+            foreach (var slice in _pendingSlices)
+            {
+                if (slice.NeedsFlush)
+                    snapshots.Add(slice.ToSessionSnapshot());
+            }
+
+            var liveDelta = TimeSpan.Zero;
+            if (_currentApp is not null && IsCountingState(_state))
+            {
+                if (_lastMonotonicTicks is long prevMono)
+                {
+                    var raw = Stopwatch.GetElapsedTime(prevMono, monotonicTicks);
+                    if (raw > TimeSpan.Zero)
+                        liveDelta = raw > _maxStepGap ? _maxStepGap : raw;
+                }
+                else if (_lastTickUtc is DateTimeOffset prevWall && wallNowUtc > prevWall)
+                {
+                    var raw = wallNowUtc - prevWall;
+                    liveDelta = raw > _maxStepGap ? _maxStepGap : raw;
+                }
+            }
+
+            if (_currentSlice is not null)
+            {
+                var tailSnap = _currentSlice.ToRecoveryTailSnapshot(
+                    liveDelta,
+                    _state == TrackingState.Active,
+                    _residualActiveSpan,
+                    _residualIdleSpan,
+                    wallNowUtc,
+                    endReason);
+                if (tailSnap is not null)
+                    snapshots.Add(tailSnap);
+            }
+            else if (_currentApp is not null && IsCountingState(_state) && liveDelta >= TimeSpan.FromSeconds(1))
+            {
+                var startUtc = wallNowUtc - liveDelta;
+                var localStart = TimeZoneInfo.ConvertTime(startUtc, CurrentTimeZone);
+                var secs = (int)Math.Floor(liveDelta.TotalSeconds);
+                snapshots.Add(new UsageSession
+                {
+                    SessionGroupId = _currentGroupId ?? Guid.NewGuid().ToString("N"),
+                    AppId = _currentApp.Id,
+                    ExecutableName = _currentApp.ExecutableName,
+                    DisplayName = _currentApp.DisplayName,
+                    ExecutablePath = _currentApp.ExecutablePath,
+                    Category = _currentApp.Category,
+                    StartUtc = startUtc,
+                    EndUtc = wallNowUtc,
+                    LocalDate = localStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    LocalHour = localStart.Hour,
+                    ActiveSeconds = _state == TrackingState.Active ? secs : 0,
+                    IdleSeconds = _state == TrackingState.Active ? 0 : secs,
+                    EndReason = endReason,
+                    AllowMetricOverwrite = false
+                });
+            }
+
+            return snapshots;
         }
     }
 
@@ -639,5 +773,42 @@ public sealed class SessionTimeAccumulator
             EndReason = EndReason,
             AllowMetricOverwrite = RequiresMetricOverwrite
         };
+
+        public UsageSession? ToRecoveryTailSnapshot(
+            TimeSpan liveDelta,
+            bool liveIsActive,
+            TimeSpan residualActive,
+            TimeSpan residualIdle,
+            DateTimeOffset wallNowUtc,
+            SessionEndReason shutdownReason)
+        {
+            var projActiveSpan = _activeSpan + residualActive + (liveIsActive ? liveDelta : TimeSpan.Zero);
+            var projIdleSpan = _idleSpan + residualIdle + (!liveIsActive ? liveDelta : TimeSpan.Zero);
+            var projActive = (int)Math.Floor(projActiveSpan.TotalSeconds);
+            var projIdle = (int)Math.Floor(projIdleSpan.TotalSeconds);
+
+            var hasDelta = projActive > CheckpointedActiveSeconds || projIdle > CheckpointedIdleSeconds || RequiresMetricOverwrite;
+            var needsClosureSave = !IsClosed && (projActive > 0 || projIdle > 0);
+            if (!hasDelta && !needsClosureSave)
+                return null;
+
+            return new UsageSession
+            {
+                SessionGroupId = SessionGroupId,
+                AppId = App.Id,
+                ExecutableName = App.ExecutableName,
+                DisplayName = App.DisplayName,
+                ExecutablePath = App.ExecutablePath,
+                Category = App.Category,
+                StartUtc = StartUtc,
+                EndUtc = wallNowUtc > EndUtc ? wallNowUtc : EndUtc,
+                LocalDate = LocalDate,
+                LocalHour = LocalHour,
+                ActiveSeconds = projActive,
+                IdleSeconds = projIdle,
+                EndReason = IsClosed ? EndReason : shutdownReason,
+                AllowMetricOverwrite = RequiresMetricOverwrite
+            };
+        }
     }
 }

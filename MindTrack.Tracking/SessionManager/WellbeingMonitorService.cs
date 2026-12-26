@@ -21,6 +21,7 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
     private readonly Func<DateTimeOffset> _utcNowProvider;
 
     private readonly SemaphoreSlim _sync = new(1, 1);
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly ConcurrentDictionary<long, int> _breakActiveSeconds = new();
     private readonly ConcurrentDictionary<long, DateTimeOffset> _snoozedUntilUtc = new();
 
@@ -66,35 +67,76 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public event EventHandler<ActiveBreakPrompt>? BreakDue;
     public event EventHandler<UsageLimitStatus>? LimitAlertTriggered;
+    internal bool HasActiveWorker => _started && _loopTask is { IsCompleted: false };
 
     public async Task StartAsync(CancellationToken ct = default)
     {
-        if (_started)
-            return;
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_started || _loopTask is not null)
+                return;
 
-        await ReloadRulesAsync(ct).ConfigureAwait(false);
-        _lastTickUtc = _utcNowProvider();
-        _cts = new CancellationTokenSource();
-        _loopTask = Task.Run(() => RunLoopAsync(_cts.Token));
-        _started = true;
+            await ReloadRulesAsync(ct).ConfigureAwait(false);
+            _lastTickUtc = _utcNowProvider();
+            _cts = new CancellationTokenSource();
+            var loopToken = _cts.Token;
+            _loopTask = Task.Run(() => RunLoopAsync(loopToken));
+            _started = true;
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        if (!_started)
+        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await StopWorkerUnsafeAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private async Task StopWorkerUnsafeAsync(CancellationToken ct)
+    {
+        if (!_started && _cts is null && _loopTask is null)
             return;
 
         _started = false;
-        if (_cts is not null)
+        var cts = _cts;
+        var loopTask = _loopTask;
+        _cts = null;
+        _loopTask = null;
+
+        if (cts is not null)
         {
-            await _cts.CancelAsync().ConfigureAwait(false);
-            if (_loopTask is not null)
-            {
-                try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
-            }
-            _cts.Dispose();
-            _cts = null;
+            try { await cts.CancelAsync().ConfigureAwait(false); } catch { /* ignore */ }
         }
+
+        if (loopTask is not null)
+        {
+            try
+            {
+                await loopTask.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Expected worker cancellation.
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                MindTrackLogger.Warning("Wellbeing", "ShutdownWorker", "Wellbeing monitor worker ended with unexpected exception.", ex);
+            }
+        }
+
+        cts?.Dispose();
     }
 
     public async Task ReloadRulesAsync(CancellationToken ct = default)
@@ -511,13 +553,34 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed))
             return;
 
-        await StopAsync().ConfigureAwait(false);
-        _disposed = true;
+        try
+        {
+            await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            await StopWorkerUnsafeAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+
         if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
             disposableSettings.Dispose();
         _sync.Dispose();
+        _lifecycleLock.Dispose();
     }
 }

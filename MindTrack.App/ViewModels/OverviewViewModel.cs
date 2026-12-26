@@ -22,10 +22,24 @@ public sealed class TopAppRowViewModel
     public string Initial => string.IsNullOrWhiteSpace(DisplayName) ? "?" : DisplayName[..1].ToUpperInvariant();
     public AppCategory Category { get; init; }
     public string CategoryLabel => Category.ToString();
+    public bool IsDistracting => Category is AppCategory.Entertainment or AppCategory.Social or AppCategory.Gaming;
+    public string ClassificationLabel => IsDistracting ? "Distracting" : Category is AppCategory.Productive or AppCategory.Education ? "Productive" : "Neutral";
+    public string SubtitleText => string.Equals(CategoryLabel, ClassificationLabel, StringComparison.OrdinalIgnoreCase)
+        ? CategoryLabel
+        : $"{CategoryLabel} • {ClassificationLabel}";
     public string TimeSpentText { get; init; } = "0m";
     public string PercentageText { get; init; } = "0%";
     public double PercentageValue { get; init; }
     public string ComparisonText { get; init; } = "—";
+}
+
+public sealed class RecentActivityRowViewModel
+{
+    public string DisplayName { get; init; } = string.Empty;
+    public ImageSource? Icon { get; init; }
+    public string Initial => string.IsNullOrWhiteSpace(DisplayName) ? "?" : DisplayName[..1].ToUpperInvariant();
+    public string TimeRangeText { get; init; } = string.Empty;
+    public string DurationText { get; init; } = "0m";
 }
 
 public sealed class OverviewViewModel : ObservableObject
@@ -34,13 +48,26 @@ public sealed class OverviewViewModel : ObservableObject
     private readonly IWebsiteRepository _websiteRepository;
     private readonly AppIconService _iconService;
     private readonly ThemeService _themeService;
+    private readonly IUsageRepository? _usageRepository;
+    private readonly IBreaksRepository? _breaksRepository;
+    private readonly IWellbeingMonitor? _wellbeingMonitor;
     private readonly ObservableValue[] _hourlyValues;
+    private readonly ObservableValue[] _weeklyValues;
+    private readonly string[] _weeklyTooltipDates;
+    private string[] _weeklyAxisLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Today"];
     private readonly EventHandler<AppThemeMode> _themeChangedHandler;
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private int _refreshGeneration;
 
     private string _dateSubtitle = DateTime.Now.ToString("dddd, MMM d");
     private string _activeScreenTimeText = "0m";
     private string _elapsedScreenTimeText = "0m elapsed";
     private string _idleTimeText = "0m idle";
+    private string _idleDurationText = "0m";
+    private string _idleShareSubtitle = "0% of elapsed";
+    private string _breaksTodayText = "0 taken";
+    private string _breaksSubtitle = "Break reminders ready";
+    private string _productiveShareSubtitle = "0% constructive • 0m distracting";
     private string _yesterdayTotalText = "No data yesterday";
     private string _yesterdayDeltaText = "First day tracking";
     private string _dailyGoalText = "Goal: 6h";
@@ -79,19 +106,34 @@ public sealed class OverviewViewModel : ObservableObject
     private ISeries[] _hourlySeries = [];
     private Axis[] _xAxes = [];
     private Axis[] _yAxes = [];
-    private SolidColorPaint _tooltipBackgroundPaint = new(new SKColor(0x1C, 0x1F, 0x25));
-    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF4, 0xF4, 0xF5));
+    private ISeries[] _weeklySeries = [];
+    private Axis[] _weeklyXAxes = [];
+    private Axis[] _weeklyYAxes = [];
+    private bool _hasWeeklyActivity;
+    private bool _hasRecentActivity;
+    private bool _isHourlyTrendSelected = true;
+    private string _weeklyTotalText = "0m this week";
+    private string _weeklyAverageText = "0m / day avg";
+    private string _trackingStateBadgeText = "Stopped";
+    private SolidColorPaint _tooltipBackgroundPaint = new(new SKColor(0x1C, 0x1C, 0x1E));
+    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF5, 0xF5, 0xF5));
 
     public OverviewViewModel(
         IUsageTracker tracker,
         IWebsiteRepository websiteRepository,
         AppIconService iconService,
-        ThemeService themeService)
+        ThemeService themeService,
+        IUsageRepository? usageRepository = null,
+        IBreaksRepository? breaksRepository = null,
+        IWellbeingMonitor? wellbeingMonitor = null)
     {
         _tracker = tracker;
         _websiteRepository = websiteRepository;
         _iconService = iconService;
         _themeService = themeService;
+        _usageRepository = usageRepository;
+        _breaksRepository = breaksRepository;
+        _wellbeingMonitor = wellbeingMonitor;
 
         _hourlyValues = Enumerable.Range(0, 24).Select(_ => new ObservableValue(0)).ToArray();
         _hourlySeries =
@@ -99,17 +141,32 @@ public sealed class OverviewViewModel : ObservableObject
             new ColumnSeries<ObservableValue>
             {
                 Values = _hourlyValues,
-                Name = "Active Minutes",
-                Fill = new SolidColorPaint(new SKColor(0x8B, 0x7C, 0xFF)),
+                Name = "Active",
+                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
                 Rx = 4,
                 Ry = 4,
-                MaxBarWidth = 18,
+                MaxBarWidth = 16,
                 AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = point =>
-                {
-                    var hour = Math.Clamp((int)point.Index, 0, 23);
-                    return $"{hour:00}:00 — {point.Coordinate.PrimaryValue:0.#} min active";
-                }
+                    DurationFormatter.FormatCompact((long)Math.Round(point.Coordinate.PrimaryValue * 60))
+            }
+        ];
+
+        _weeklyValues = Enumerable.Range(0, 7).Select(_ => new ObservableValue(0)).ToArray();
+        _weeklyTooltipDates = new string[7];
+        _weeklySeries =
+        [
+            new ColumnSeries<ObservableValue>
+            {
+                Values = _weeklyValues,
+                Name = "Active",
+                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
+                Rx = 4,
+                Ry = 4,
+                MaxBarWidth = 26,
+                AnimationsSpeed = TimeSpan.Zero,
+                YToolTipLabelFormatter = point =>
+                    DurationFormatter.FormatCompact((long)Math.Round(point.Coordinate.PrimaryValue * 60))
             }
         ];
 
@@ -117,9 +174,15 @@ public sealed class OverviewViewModel : ObservableObject
         StartFocusCommand = new RelayCommand(() => NavigateRequested?.Invoke(NavPage.Focus));
         ViewApplicationsCommand = new RelayCommand(() => NavigateRequested?.Invoke(NavPage.Applications));
         ViewWebsitesCommand = new RelayCommand(() => NavigateRequested?.Invoke(NavPage.Websites));
+        ViewAnalyticsCommand = new RelayCommand(() => NavigateRequested?.Invoke(NavPage.ScreenTime));
         OpenGoalModalCommand = new RelayCommand(() => OpenGoalModalRequested?.Invoke());
         TakeBreakCommand = new RelayCommand(() => OpenBreakModalRequested?.Invoke());
         TogglePauseCommand = new AsyncRelayCommand(TogglePauseAsync);
+        SelectTrendModeCommand = new RelayCommand(param =>
+        {
+            if (param is string mode)
+                IsHourlyTrendSelected = !string.Equals(mode, "Weekly", StringComparison.OrdinalIgnoreCase);
+        });
 
         _themeChangedHandler = (_, _) => RebuildChartAxes();
         _themeService.ThemeChanged += _themeChangedHandler;
@@ -136,15 +199,32 @@ public sealed class OverviewViewModel : ObservableObject
     public event Action? OpenBreakModalRequested;
 
     public ObservableCollection<TopAppRowViewModel> TopApplications { get; } = [];
+    public ObservableCollection<RecentActivityRowViewModel> RecentActivity { get; } = [];
     public ObservableCollection<SmartInsightItem> SmartInsights { get; } = [];
 
     public RelayCommand StartFocusCommand { get; }
     public RelayCommand ViewApplicationsCommand { get; }
     public RelayCommand ViewWebsitesCommand { get; }
+    public RelayCommand ViewAnalyticsCommand { get; }
     public RelayCommand OpenGoalModalCommand { get; }
     public RelayCommand TakeBreakCommand { get; }
+    public RelayCommand SelectTrendModeCommand { get; }
     public AsyncRelayCommand RefreshCommand { get; }
     public AsyncRelayCommand TogglePauseCommand { get; }
+
+    public bool IsHourlyTrendSelected
+    {
+        get => _isHourlyTrendSelected;
+        private set
+        {
+            if (SetProperty(ref _isHourlyTrendSelected, value))
+                OnPropertyChanged(nameof(IsWeeklyTrendSelected));
+        }
+    }
+
+    public bool IsWeeklyTrendSelected => !IsHourlyTrendSelected;
+    public bool HasRecentActivity { get => _hasRecentActivity; private set => SetProperty(ref _hasRecentActivity, value); }
+    public string TrackingStateBadgeText { get => _trackingStateBadgeText; private set => SetProperty(ref _trackingStateBadgeText, value); }
 
     public string DateSubtitle { get => _dateSubtitle; private set => SetProperty(ref _dateSubtitle, value); }
     public string ActiveScreenTimeText { get => _activeScreenTimeText; private set => SetProperty(ref _activeScreenTimeText, value); }
@@ -215,21 +295,41 @@ public sealed class OverviewViewModel : ObservableObject
     public ISeries[] HourlySeries { get => _hourlySeries; private set => SetProperty(ref _hourlySeries, value); }
     public Axis[] XAxes { get => _xAxes; private set => SetProperty(ref _xAxes, value); }
     public Axis[] YAxes { get => _yAxes; private set => SetProperty(ref _yAxes, value); }
+    public ISeries[] WeeklySeries { get => _weeklySeries; private set => SetProperty(ref _weeklySeries, value); }
+    public Axis[] WeeklyXAxes { get => _weeklyXAxes; private set => SetProperty(ref _weeklyXAxes, value); }
+    public Axis[] WeeklyYAxes { get => _weeklyYAxes; private set => SetProperty(ref _weeklyYAxes, value); }
+    public bool HasWeeklyActivity { get => _hasWeeklyActivity; private set => SetProperty(ref _hasWeeklyActivity, value); }
+    public string WeeklyTotalText { get => _weeklyTotalText; private set => SetProperty(ref _weeklyTotalText, value); }
+    public string WeeklyAverageText { get => _weeklyAverageText; private set => SetProperty(ref _weeklyAverageText, value); }
+    public string IdleDurationText { get => _idleDurationText; private set => SetProperty(ref _idleDurationText, value); }
+    public string IdleShareSubtitle { get => _idleShareSubtitle; private set => SetProperty(ref _idleShareSubtitle, value); }
+    public string BreaksTodayText { get => _breaksTodayText; private set => SetProperty(ref _breaksTodayText, value); }
+    public string BreaksSubtitle { get => _breaksSubtitle; private set => SetProperty(ref _breaksSubtitle, value); }
+    public string ProductiveShareSubtitle { get => _productiveShareSubtitle; private set => SetProperty(ref _productiveShareSubtitle, value); }
     public SolidColorPaint TooltipBackgroundPaint { get => _tooltipBackgroundPaint; private set => SetProperty(ref _tooltipBackgroundPaint, value); }
     public SolidColorPaint TooltipTextPaint { get => _tooltipTextPaint; private set => SetProperty(ref _tooltipTextPaint, value); }
 
     public async Task RefreshAsync()
     {
-        if (!_hasLoadedOnce)
-            IsLoading = true;
-
+        var generation = Interlocked.Increment(ref _refreshGeneration);
+        await _refreshLock.WaitAsync();
         try
         {
-            HasError = false;
-            ErrorMessage = string.Empty;
+            if (generation != Volatile.Read(ref _refreshGeneration))
+                return;
 
-            var today = DateOnly.FromDateTime(DateTime.Now);
-            var snapshot = await _tracker.GetDashboardSnapshotAsync(today);
+            if (!_hasLoadedOnce)
+                IsLoading = true;
+
+            try
+            {
+                HasError = false;
+                ErrorMessage = string.Empty;
+
+                var today = DateOnly.FromDateTime(DateTime.Now);
+                var snapshot = await _tracker.GetDashboardSnapshotAsync(today);
+                if (generation != Volatile.Read(ref _refreshGeneration))
+                    return;
 
         DateSubtitle = DateTime.Now.ToString("dddd, MMM d");
         TrackingState = snapshot.TrackingState;
@@ -245,13 +345,33 @@ public sealed class OverviewViewModel : ObservableObject
             TrackingState.Error => "Tracking error — check diagnostic logs",
             TrackingState.Unknown => "Idle signal unavailable — active clock paused",
             TrackingState.Active when snapshot.CurrentForegroundApp is not null =>
-                $"Tracking {snapshot.CurrentForegroundApp.DisplayName}",
+                snapshot.CurrentForegroundApp.DisplayName,
             _ => "Monitoring active window..."
+        };
+
+        TrackingStateBadgeText = snapshot.TrackingState switch
+        {
+            TrackingState.Active => "Tracking Active",
+            TrackingState.Idle => "User Idle",
+            TrackingState.Paused => _tracker.IsOnBreak ? "On Break" : "Paused",
+            TrackingState.Locked => "Locked",
+            TrackingState.Suspended => "Suspended",
+            TrackingState.Recovering => "Recovering",
+            TrackingState.Error => "Error",
+            TrackingState.Unknown => "Unavailable",
+            _ => "Stopped"
         };
 
         ActiveScreenTimeText = DurationFormatter.FormatCompact(snapshot.TotalActiveSeconds);
         ElapsedScreenTimeText = $"{DurationFormatter.FormatCompact(snapshot.TotalElapsedSeconds)} elapsed";
         IdleTimeText = $"{DurationFormatter.FormatCompact(snapshot.TotalIdleSeconds)} idle";
+        IdleDurationText = DurationFormatter.FormatCompact(snapshot.TotalIdleSeconds);
+        var idleShare = snapshot.TotalElapsedSeconds > 0
+            ? Math.Round(snapshot.TotalIdleSeconds * 100.0 / snapshot.TotalElapsedSeconds)
+            : 0;
+        IdleShareSubtitle = snapshot.TotalElapsedSeconds > 0
+            ? $"{idleShare:0}% of {DurationFormatter.FormatCompact(snapshot.TotalElapsedSeconds)} elapsed"
+            : "No idle periods recorded";
 
         if (snapshot.HasYesterdayData)
         {
@@ -271,7 +391,7 @@ public sealed class OverviewViewModel : ObservableObject
 
         var brushKey = rawPct >= 100.0
             ? "DangerBrush"
-            : rawPct >= 85.0 ? "WarningBrush" : "PrimaryAccentBrush";
+            : rawPct >= 85.0 ? "WarningBrush" : "SecondaryAccentBrush";
         GoalProgressBrush = Application.Current?.TryFindResource(brushKey) as Brush ?? Brushes.MediumPurple;
 
         // Category breakdown bar (4 visual summary groups covering all 7 categories)
@@ -298,6 +418,10 @@ public sealed class OverviewViewModel : ObservableObject
         }
 
         ProductiveSummaryText = DurationFormatter.FormatCompact(prod);
+        var prodShare = sum > 0 ? Math.Round(prod * 100.0 / sum) : 0;
+        ProductiveShareSubtitle = sum > 0
+            ? $"{prodShare:0}% constructive • {DurationFormatter.FormatCompact(ent + soc)} distracting"
+            : "Start working to see balance";
         EntertainmentSummaryText = DurationFormatter.FormatCompact(ent);
         SocialSummaryText = DurationFormatter.FormatCompact(soc);
         NeutralSummaryText = DurationFormatter.FormatCompact(neu);
@@ -379,31 +503,163 @@ public sealed class OverviewViewModel : ObservableObject
             }
         }
 
+        // Update Weekly 7-Day Screen-Time Chart & Break Stats
+        await RefreshWeeklyAndBreaksAsync(today, snapshot);
+
             _hasLoadedOnce = true;
-        }
-        catch (Exception ex)
-        {
-            MindTrackLogger.Warning("Overview", "Refresh", "Failed refreshing overview dashboard.", ex);
-            HasError = true;
-            ErrorMessage = "Unable to load today's screen-time summary. Please try again.";
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Warning("Overview", "Refresh", "Failed refreshing overview dashboard.", ex);
+                HasError = true;
+                ErrorMessage = "Unable to load today's screen-time summary. Please try again.";
+            }
+            finally
+            {
+                IsLoading = false;
+            }
         }
         finally
         {
-            IsLoading = false;
+            _refreshLock.Release();
+        }
+    }
+
+    private async Task RefreshWeeklyAndBreaksAsync(DateOnly today, DashboardSnapshot snapshot)
+    {
+        try
+        {
+            var weekStart = today.AddDays(-6);
+            var byDate = new Dictionary<DateOnly, long>();
+            if (_usageRepository is not null)
+            {
+                var rows = await _usageRepository.GetUsageRangeAsync(weekStart, today);
+                foreach (var row in rows)
+                {
+                    if (DateOnly.TryParse(row.LocalDate, out var d))
+                    {
+                        byDate[d] = byDate.GetValueOrDefault(d) + row.TotalActiveSeconds;
+                    }
+                }
+            }
+            byDate[today] = Math.Max(byDate.GetValueOrDefault(today), snapshot.TotalActiveSeconds);
+
+            long weekTotalSeconds = 0;
+            var axisChanged = false;
+            for (var i = 0; i < 7; i++)
+            {
+                var day = weekStart.AddDays(i);
+                var secs = byDate.GetValueOrDefault(day);
+                weekTotalSeconds += secs;
+                var mins = Math.Round(secs / 60.0, 1);
+                if (!Equals(_weeklyValues[i].Value, mins))
+                    _weeklyValues[i].Value = mins;
+
+                _weeklyTooltipDates[i] = day.ToString("ddd, MMM d");
+                var lbl = day == today ? "Today" : day.ToString("ddd");
+                if (_weeklyAxisLabels[i] != lbl)
+                {
+                    _weeklyAxisLabels[i] = lbl;
+                    axisChanged = true;
+                }
+            }
+
+            HasWeeklyActivity = weekTotalSeconds > 0;
+            WeeklyTotalText = $"{DurationFormatter.FormatCompact(weekTotalSeconds)} this week";
+            WeeklyAverageText = $"{DurationFormatter.FormatCompact(weekTotalSeconds / 7)} / day avg";
+
+            if (axisChanged || _weeklyXAxes.Length == 0)
+                RebuildWeeklyAxesOnly();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Overview", "WeeklyChart", "Failed loading weekly overview trend.", ex);
+        }
+
+        try
+        {
+            if (_usageRepository is not null)
+            {
+                var sessionsToday = await _usageRepository.GetSessionsForDateAsync(today);
+                RecentActivity.Clear();
+                foreach (var s in sessionsToday.Where(x => x.ActiveSeconds > 0).OrderByDescending(x => x.EndUtc).Take(5))
+                {
+                    var localStart = s.StartUtc.ToLocalTime().ToString("HH:mm");
+                    var localEnd = s.EndUtc.ToLocalTime().ToString("HH:mm");
+                    RecentActivity.Add(new RecentActivityRowViewModel
+                    {
+                        DisplayName = s.DisplayName,
+                        Icon = _iconService.GetIcon(s.ExecutablePath),
+                        TimeRangeText = $"{localStart} – {localEnd}",
+                        DurationText = DurationFormatter.FormatCompact(s.ActiveSeconds)
+                    });
+                }
+                HasRecentActivity = RecentActivity.Count > 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Overview", "RecentActivity", "Failed loading recent activity sessions.", ex);
+        }
+
+        try
+        {
+            var todayKey = today.ToString("yyyy-MM-dd");
+            var completedToday = 0;
+            var totalPromptsToday = 0;
+            if (_breaksRepository is not null)
+            {
+                var history = await _breaksRepository.GetRecentBreakHistoryAsync(40);
+                foreach (var item in history)
+                {
+                    if (string.Equals(item.LocalDate, todayKey, StringComparison.Ordinal))
+                    {
+                        totalPromptsToday++;
+                        if (item.ActionTaken == BreakActionTaken.Completed)
+                            completedToday++;
+                    }
+                }
+            }
+
+            BreaksTodayText = totalPromptsToday > 0
+                ? $"{completedToday} / {totalPromptsToday}"
+                : $"{completedToday} taken";
+
+            if (_wellbeingMonitor is not null)
+            {
+                var remainingMap = _wellbeingMonitor.GetBreakSecondsRemainingSnapshot();
+                if (remainingMap.Count > 0)
+                {
+                    var minSecs = remainingMap.Values.Where(s => s >= 0).DefaultIfEmpty(0).Min();
+                    BreaksSubtitle = minSecs > 0
+                        ? $"Next break in {DurationFormatter.FormatCompact(minSecs)}"
+                        : "Break reminder due";
+                }
+                else
+                {
+                    BreaksSubtitle = "Break reminders ready";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Overview", "BreakSummary", "Failed loading break statistics for overview.", ex);
         }
     }
 
     private void RebuildChartAxes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
         {
             StrokeThickness = 1
         };
 
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1F, 0x25) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF4, 0xF4, 0xF5) : new SKColor(0x14, 0x16, 0x1D));
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
+
+        RebuildWeeklyAxesOnly();
 
         var labels = Enumerable.Range(0, 24)
             .Select(h => h % 4 == 0 ? $"{h:00}:00" : string.Empty)
@@ -431,6 +687,41 @@ public sealed class OverviewViewModel : ObservableObject
                 LabelsPaint = labelPaint,
                 TextSize = 12,
                 Labeler = val => $"{val:0}m",
+                SeparatorsPaint = gridPaint
+            }
+        ];
+    }
+
+    private void RebuildWeeklyAxesOnly()
+    {
+        var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
+        {
+            StrokeThickness = 1
+        };
+
+        WeeklyXAxes =
+        [
+            new Axis
+            {
+                Labels = _weeklyAxisLabels.ToArray(),
+                LabelsPaint = labelPaint,
+                TextSize = 12,
+                ForceStepToMin = true,
+                MinStep = 1,
+                SeparatorsPaint = null
+            }
+        ];
+
+        WeeklyYAxes =
+        [
+            new Axis
+            {
+                MinLimit = 0,
+                LabelsPaint = labelPaint,
+                TextSize = 12,
+                Labeler = val => val >= 60 ? $"{val / 60.0:0.#}h" : $"{val:0}m",
                 SeparatorsPaint = gridPaint
             }
         ];

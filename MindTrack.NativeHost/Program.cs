@@ -50,7 +50,6 @@ internal static class Program
         private readonly SemaphoreSlim _sendLock = new(1, 1);
         private NamedPipeClientStream? _pipe;
         private StreamWriter? _writer;
-        private StreamReader? _reader;
 
         public PersistentPipeBridgeClient(string pipeName)
         {
@@ -73,7 +72,7 @@ internal static class Program
 
                         await EnsureConnectedAsync(callCts.Token).ConfigureAwait(false);
                         await _writer!.WriteLineAsync(cleanJson.AsMemory(), callCts.Token).ConfigureAwait(false);
-                        var response = await _reader!.ReadLineAsync(callCts.Token).ConfigureAwait(false);
+                        var response = await ReadBoundedResponseLineAsync(_pipe!, MaxMessageBytes, callCts.Token).ConfigureAwait(false);
 
                         if (string.IsNullOrWhiteSpace(response))
                         {
@@ -118,7 +117,7 @@ internal static class Program
 
         private async Task EnsureConnectedAsync(CancellationToken ct)
         {
-            if (_pipe is { IsConnected: true } && _writer is not null && _reader is not null)
+            if (_pipe is { IsConnected: true } && _writer is not null)
                 return;
 
             await ResetPipeAsync().ConfigureAwait(false);
@@ -132,18 +131,39 @@ internal static class Program
 
             _pipe = pipe;
             _writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            _reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+        }
+
+        private static async Task<string?> ReadBoundedResponseLineAsync(Stream stream, int maxBytes, CancellationToken ct)
+        {
+            using var ms = new MemoryStream();
+            var single = new byte[1];
+            while (true)
+            {
+                var read = await stream.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
+                if (read == 0)
+                    return ms.Length == 0 ? null : Encoding.UTF8.GetString(ms.ToArray());
+
+                var b = single[0];
+                if (b == '\n')
+                    break;
+                if (b == '\r')
+                    continue;
+                if (ms.Length >= maxBytes)
+                    return null;
+
+                ms.WriteByte(b);
+            }
+
+            return Encoding.UTF8.GetString(ms.ToArray());
         }
 
         private async Task ResetPipeAsync()
         {
-            try { _reader?.Dispose(); } catch { }
             try { _writer?.Dispose(); } catch { }
             if (_pipe is not null)
             {
                 try { await _pipe.DisposeAsync().ConfigureAwait(false); } catch { }
             }
-            _reader = null;
             _writer = null;
             _pipe = null;
         }

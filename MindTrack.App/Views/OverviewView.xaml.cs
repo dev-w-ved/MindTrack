@@ -5,7 +5,8 @@ namespace MindTrack.App.Views;
 
 public partial class OverviewView : UserControl
 {
-    private bool? _isCompact;
+    private bool? _isCompactTop;
+    private bool? _isCompactSplit;
 
     public OverviewView()
     {
@@ -15,13 +16,51 @@ public partial class OverviewView : UserControl
 
     private void OnOverviewSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        var compact = e.NewSize.Width < 740;
-        if (_isCompact == compact)
-            return;
+        var w = e.NewSize.Width;
 
-        _isCompact = compact;
-        ApplyResponsiveLayout(HeroGrid, HeroRightCard, HeroSpacerColumn, HeroSpacerRow, compact, 1.2);
-        ApplyResponsiveLayout(FocusInsightsGrid, InsightsRightCard, FocusSpacerColumn, FocusSpacerRow, compact, 1.2);
+        var compactTop = w < 880;
+        if (_isCompactTop != compactTop)
+        {
+            _isCompactTop = compactTop;
+            if (compactTop)
+            {
+                BentoTopGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+                TopSpacer1.Width = new GridLength(0);
+                BentoTopGrid.ColumnDefinitions[2].Width = new GridLength(0);
+                TopSpacer2.Width = new GridLength(0);
+                BentoTopGrid.ColumnDefinitions[4].Width = new GridLength(0);
+                TopSpacerRow1.Height = new GridLength(12);
+                TopSpacerRow2.Height = new GridLength(12);
+
+                Grid.SetColumn(ActiveUsageCard, 0);
+                Grid.SetRow(ActiveUsageCard, 2);
+                Grid.SetColumn(FocusSummaryCard, 0);
+                Grid.SetRow(FocusSummaryCard, 4);
+            }
+            else
+            {
+                BentoTopGrid.ColumnDefinitions[0].Width = new GridLength(1.35, GridUnitType.Star);
+                TopSpacer1.Width = new GridLength(12);
+                BentoTopGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+                TopSpacer2.Width = new GridLength(12);
+                BentoTopGrid.ColumnDefinitions[4].Width = new GridLength(1, GridUnitType.Star);
+                TopSpacerRow1.Height = new GridLength(0);
+                TopSpacerRow2.Height = new GridLength(0);
+
+                Grid.SetColumn(ActiveUsageCard, 2);
+                Grid.SetRow(ActiveUsageCard, 0);
+                Grid.SetColumn(FocusSummaryCard, 4);
+                Grid.SetRow(FocusSummaryCard, 0);
+            }
+        }
+
+        var compactSplit = w < 760;
+        if (_isCompactSplit != compactSplit)
+        {
+            _isCompactSplit = compactSplit;
+            ApplyResponsiveLayout(BentoMiddleGrid, AppUsageCard, MiddleSpacerCol, MiddleSpacerRow, compactSplit, 1.25);
+            ApplyResponsiveLayout(BentoBottomGrid, InsightsQuickCard, BottomSpacerCol, BottomSpacerRow, compactSplit, 1.25);
+        }
     }
 
     private static void ApplyResponsiveLayout(
@@ -44,7 +83,7 @@ public partial class OverviewView : UserControl
         else
         {
             grid.ColumnDefinitions[0].Width = new GridLength(leftWeight, GridUnitType.Star);
-            spacerCol.Width = new GridLength(16);
+            spacerCol.Width = new GridLength(12);
             grid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
             spacerRow.Height = new GridLength(0);
             Grid.SetColumn(rightCard, 2);

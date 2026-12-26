@@ -37,6 +37,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             ThemeService.ApplyWindowChromeTheme(this, _themeService.CurrentTheme);
+            UpdateMaximizedMargin();
         };
 
         IsVisibleChanged += (_, _) =>
@@ -46,6 +47,7 @@ public partial class MainWindow : Window
 
         StateChanged += (_, _) =>
         {
+            UpdateMaximizedMargin();
             _viewModel.SetWindowActive(IsVisible && WindowState != WindowState.Minimized);
         };
 
@@ -84,6 +86,23 @@ public partial class MainWindow : Window
         WindowState = WindowState == WindowState.Maximized
             ? WindowState.Normal
             : WindowState.Maximized;
+    }
+
+    private void UpdateMaximizedMargin()
+    {
+        if (WindowState == WindowState.Maximized)
+        {
+            var border = SystemParameters.WindowResizeBorderThickness;
+            RootLayoutGrid.Margin = new Thickness(
+                Math.Max(7, border.Left),
+                Math.Max(7, border.Top),
+                Math.Max(7, border.Right),
+                Math.Max(7, border.Bottom));
+        }
+        else
+        {
+            RootLayoutGrid.Margin = new Thickness(0);
+        }
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();

@@ -24,8 +24,8 @@ public sealed class ThemeService
             return;
 
         var uri = mode == AppThemeMode.Dark
-            ? new Uri("Themes/DarkTheme.xaml", UriKind.Relative)
-            : new Uri("Themes/LightTheme.xaml", UriKind.Relative);
+            ? new Uri("/MindTrack;component/Themes/DarkTheme.xaml", UriKind.Relative)
+            : new Uri("/MindTrack;component/Themes/LightTheme.xaml", UriKind.Relative);
 
         var merged = app.Resources.MergedDictionaries;
         var existingTheme = merged.FirstOrDefault(d =>

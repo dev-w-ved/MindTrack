@@ -1,7 +1,8 @@
 <UserControl x:Class="MindTrack.App.Views.LimitsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:conv="clr-namespace:MindTrack.App.Converters">
+             xmlns:conv="clr-namespace:MindTrack.App.Converters"
+             xmlns:controls="clr-namespace:MindTrack.App.Controls">
     <UserControl.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
@@ -10,16 +11,15 @@
 
         <Style x:Key="LimitBarStyle" TargetType="ProgressBar">
             <Setter Property="Height" Value="8"/>
-            <Setter Property="Minimum" Value="0"/>
             <Setter Property="Maximum" Value="100"/>
             <Setter Property="Background" Value="{DynamicResource TrackTrackBgBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ProgressBar">
-                        <Grid>
-                            <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="4"/>
+                        <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="4">
                             <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="4"/>
-                        </Grid>
+                        </Border>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -27,81 +27,29 @@
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,16,24,24">
+        <StackPanel Margin="24,18,24,24">
+
             <!-- Header -->
-            <Grid Margin="0,0,0,16">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+            <controls:PageHeaderBar Title="Usage Limits"
+                                    Subtitle="Set daily time budgets with 75%, 90%, and 100% advisory alerts plus extra-time grants (use Focus Mode Strict Shield for hard blocking).">
+                <controls:PageHeaderBar.ActionContent>
+                    <Button Style="{StaticResource IconButtonStyle}" Command="{Binding RefreshCommand}" ToolTip="Refresh limits" AutomationProperties.Name="Refresh Usage Limits">
+                        <Path Data="{StaticResource IconRefresh}" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform"/>
+                    </Button>
+                </controls:PageHeaderBar.ActionContent>
+            </controls:PageHeaderBar>
 
-                <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                    <TextBlock Text="Usage Limits" Style="{StaticResource PageTitleStyle}"/>
-                    <TextBlock Text="Set daily time budgets with 75%, 90%, and 100% advisory alerts plus extra-time grants (use Focus Mode Strict Shield for hard blocking)."
-                               FontSize="{StaticResource FontSizeCaption}"
-                               Foreground="{DynamicResource SecondaryTextBrush}"
-                               TextWrapping="Wrap"
-                               TextTrimming="None"
-                               Margin="0,4,0,0"/>
-                </StackPanel>
+            <controls:StateFeedbackBar IsLoading="{Binding IsLoading}"
+                                       HasError="{Binding HasError}"
+                                       ErrorMessage="{Binding ErrorMessage}"
+                                       StatusMessage="{Binding StatusMessage}"
+                                       RetryCommand="{Binding RefreshCommand}"
+                                       LoadingLabel="Loading Usage Limits"/>
 
-                <Button Grid.Column="1"
-                        Style="{StaticResource SecondaryButtonStyle}"
-                        Content="Refresh"
-                        VerticalAlignment="Center"
-                        Command="{Binding RefreshCommand}"
-                        AutomationProperties.Name="Refresh Usage Limits"/>
-            </Grid>
-
-            <!-- Loading State -->
-            <ProgressBar Style="{StaticResource LoadingBarStyle}"
-                         Margin="0,0,0,12"
-                         AutomationProperties.Name="Loading Usage Limits"
-                         Visibility="{Binding IsLoading, Converter={StaticResource BoolToVis}}"/>
-
-            <!-- Error State -->
-            <Border Style="{StaticResource ErrorBannerStyle}"
-                    Margin="0,0,0,16"
-                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0"
-                               Text="{Binding ErrorMessage}"
-                               FontSize="{StaticResource FontSizeBody}"
-                               Foreground="{DynamicResource DangerTextBrush}"
-                               TextWrapping="Wrap"
-                               TextTrimming="None"
-                               VerticalAlignment="Center"
-                               Margin="0,0,12,0"/>
-                    <Button Grid.Column="1"
-                            Style="{StaticResource SecondaryButtonStyle}"
-                            Content="Retry"
-                            Command="{Binding RefreshCommand}"
-                            AutomationProperties.Name="Retry Loading Usage Limits"/>
-                </Grid>
-            </Border>
-
-            <!-- Status Banner -->
-            <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
-                    BorderBrush="{DynamicResource PrimaryAccentBrush}"
-                    BorderThickness="1"
-                    CornerRadius="{StaticResource StandardCornerRadius}"
-                    Padding="12,8"
-                    Margin="0,0,0,16"
-                    Visibility="{Binding StatusMessage, Converter={StaticResource NotNullToVis}}">
-                <TextBlock Text="{Binding StatusMessage}"
-                           FontSize="{StaticResource FontSizeCaption}"
-                           TextWrapping="Wrap"
-                           TextTrimming="None"/>
-            </Border>
-
-            <!-- Create Limit Card -->
-            <Border Style="{StaticResource SurfaceCardStyle}" Margin="0,0,0,16">
+            <!-- Add Daily Limit -->
+            <Border Style="{StaticResource HeroSurfaceCardStyle}" Margin="0,0,0,16">
                 <StackPanel>
-                    <Grid Margin="0,0,0,12">
+                    <Grid Margin="0,0,0,14">
                         <TextBlock Text="ADD DAILY LIMIT" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center"/>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <CheckBox Style="{StaticResource SwitchCheckBoxStyle}"
@@ -152,14 +100,16 @@
                 </StackPanel>
             </Border>
 
-            <!-- Configured Limits List (Simple Rows: Toggle, Progress, Edit) -->
+            <!-- Configured Limits List -->
             <Border Style="{StaticResource SurfaceCardStyle}" Padding="0">
                 <StackPanel>
-                    <TextBlock Text="CONFIGURED LIMITS" Style="{StaticResource SectionHeadingStyle}" Margin="16,16,16,8"/>
+                    <Border BorderBrush="{DynamicResource SubtleDividerBrush}" BorderThickness="0,0,0,1" Padding="18,14">
+                        <TextBlock Text="CONFIGURED LIMITS" Style="{StaticResource SectionHeadingStyle}"/>
+                    </Border>
 
-                    <TextBlock Text="No usage limits configured yet. Add an application or website limit above."
+                    <TextBlock Text="No daily usage limits configured yet. Pick an app or website above to add one."
                                HorizontalAlignment="Center"
-                               Margin="16,24,16,24"
+                               Margin="16,24,16,28"
                                FontSize="{StaticResource FontSizeBody}"
                                Foreground="{DynamicResource MutedTextBrush}"
                                TextWrapping="Wrap"
@@ -169,11 +119,11 @@
                     <ListView ItemsSource="{Binding Limits}"
                               Background="Transparent"
                               BorderThickness="0"
-                              Padding="8,0,8,8"
+                              Padding="8,6,8,8"
                               ItemContainerStyle="{StaticResource ModernListViewItemStyle}"
                               VirtualizingStackPanel.IsVirtualizing="True"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                              AutomationProperties.Name="Configured Usage Limits"
+                              AutomationProperties.Name="Configured Usage Limits List"
                               Visibility="{Binding HasLimits, Converter={StaticResource BoolToVis}}">
                         <ListView.ItemTemplate>
                             <DataTemplate>
@@ -181,14 +131,14 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="1.2*"/>
-                                        <ColumnDefinition Width="1.5*"/>
+                                        <ColumnDefinition Width="1.4*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <Border Grid.Column="0" Width="32" Height="32" CornerRadius="{StaticResource StandardCornerRadius}" Background="{DynamicResource CardElevatedBrush}" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <Border Grid.Column="0" Width="34" Height="34" CornerRadius="{StaticResource CompactCornerRadius}" Background="{DynamicResource CardElevatedBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Center">
                                         <Grid>
                                             <Image Source="{Binding Icon}" Width="20" Height="20" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
-                                            <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                            <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
                                         </Grid>
                                     </Border>
 
@@ -199,7 +149,7 @@
 
                                     <!-- Progress -->
                                     <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,16,0">
-                                        <Grid Margin="0,0,0,4">
+                                        <Grid Margin="0,0,0,5">
                                             <WrapPanel>
                                                 <TextBlock Text="{Binding UsedText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold"/>
                                                 <TextBlock Text="{Binding LimitText, StringFormat=' / {0}'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>

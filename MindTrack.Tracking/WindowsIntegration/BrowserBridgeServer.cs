@@ -19,6 +19,30 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     public const string DefaultPinnedExtensionId = "lhhbeldiebmhccdjinllhfbbdeehoche";
     public const int MaxMessageBytes = 64 * 1024;
     private const int MaxConcurrentClients = 16;
+    private static readonly TimeSpan DefaultIdleClientTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan DefaultLineReadTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultMaxConnectionLifetime = TimeSpan.FromHours(1);
+    private static readonly HashSet<string> AllowedMessageTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "heartbeat",
+        "ping",
+        "status",
+        "set_enabled"
+    };
+    private static readonly HashSet<string> AllowedPropertyNames = new(StringComparer.Ordinal)
+    {
+        "type",
+        "domain",
+        "browser",
+        "observedAtUtc",
+        "activeSeconds",
+        "visitDelta",
+        "enabled",
+        "historyGeneration"
+    };
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(IntPtr pipe, out uint clientProcessId);
 
     private const string DefaultChromeNativeHostsKey = @"Software\Google\Chrome\NativeMessagingHosts\" + NativeHostName;
     private const string DefaultEdgeNativeHostsKey = @"Software\Microsoft\Edge\NativeMessagingHosts\" + NativeHostName;
@@ -38,6 +62,9 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     private readonly string _nativeHostExePath;
     private readonly string _manifestDirectory;
     private readonly IRegistryValueStore _registry;
+    private readonly TimeSpan _idleClientTimeout;
+    private readonly TimeSpan _lineReadTimeout;
+    private readonly TimeSpan _maxConnectionLifetime;
     private readonly object _statusSync = new();
     private readonly SemaphoreSlim _clientGate = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
@@ -85,7 +112,10 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         string? edgeKeyPathOverride,
         string? nativeHostExePathOverride,
         string? manifestDirectoryOverride,
-        IRegistryValueStore? registryOverride = null)
+        IRegistryValueStore? registryOverride = null,
+        TimeSpan? idleClientTimeoutOverride = null,
+        TimeSpan? lineReadTimeoutOverride = null,
+        TimeSpan? maxConnectionLifetimeOverride = null)
     {
         _websiteRepository = websiteRepository;
         _settingsRepository = settingsRepository;
@@ -116,6 +146,9 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             ? ResolveDefaultManifestDirectory()
             : manifestDirectoryOverride;
         _registry = registryOverride ?? CurrentUserRegistryStore.Instance;
+        _idleClientTimeout = idleClientTimeoutOverride ?? DefaultIdleClientTimeout;
+        _lineReadTimeout = lineReadTimeoutOverride ?? DefaultLineReadTimeout;
+        _maxConnectionLifetime = maxConnectionLifetimeOverride ?? DefaultMaxConnectionLifetime;
 
         _status = new BrowserBridgeStatus(
             IsConnected: false,
@@ -267,27 +300,72 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
         try
         {
-            using var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 8 });
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 return JsonSerializer.Serialize(new { ok = false, reason = "invalid_payload_type" });
 
             var root = doc.RootElement;
-            if (root.TryGetProperty("type", out var tProp) && tProp.ValueKind == JsonValueKind.String)
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (!AllowedPropertyNames.Contains(prop.Name))
+                    return JsonSerializer.Serialize(new { ok = false, reason = "unexpected_property" });
+            }
+
+            if (root.TryGetProperty("type", out var tProp))
+            {
+                if (tProp.ValueKind != JsonValueKind.String)
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_type" });
                 type = tProp.GetString();
-            if (root.TryGetProperty("domain", out var dProp) && dProp.ValueKind == JsonValueKind.String)
+            }
+
+            if (root.TryGetProperty("domain", out var dProp))
+            {
+                if (dProp.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_domain" });
                 rawDomain = dProp.GetString();
-            if (root.TryGetProperty("browser", out var bProp) && bProp.ValueKind == JsonValueKind.String)
+            }
+
+            if (root.TryGetProperty("browser", out var bProp))
+            {
+                if (bProp.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_browser" });
                 browserName = bProp.GetString();
-            if (root.TryGetProperty("observedAtUtc", out var obsProp) && obsProp.ValueKind == JsonValueKind.String)
+            }
+
+            if (root.TryGetProperty("observedAtUtc", out var obsProp))
+            {
+                if (obsProp.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_timestamp" });
                 observedAtUtcRaw = obsProp.GetString();
-            if (root.TryGetProperty("activeSeconds", out var sProp) && sProp.TryGetInt32(out var sVal))
+            }
+
+            if (root.TryGetProperty("activeSeconds", out var sProp))
+            {
+                if (sProp.ValueKind != JsonValueKind.Number || !sProp.TryGetInt32(out var sVal) || sVal < 0 || sVal > 86400)
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_active_seconds" });
                 activeSeconds = sVal;
-            if (root.TryGetProperty("visitDelta", out var vProp) && vProp.TryGetInt32(out var vVal))
+            }
+
+            if (root.TryGetProperty("visitDelta", out var vProp))
+            {
+                if (vProp.ValueKind != JsonValueKind.Number || !vProp.TryGetInt32(out var vVal) || vVal < 0 || vVal > 100)
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_visit_delta" });
                 visitDelta = vVal;
-            if (root.TryGetProperty("enabled", out var enProp) && enProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            }
+
+            if (root.TryGetProperty("enabled", out var enProp))
+            {
+                if (enProp.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_enabled" });
                 setEnabledValue = enProp.GetBoolean();
-            if (root.TryGetProperty("historyGeneration", out var hgProp) && hgProp.TryGetInt64(out var hgVal))
+            }
+
+            if (root.TryGetProperty("historyGeneration", out var hgProp))
+            {
+                if (hgProp.ValueKind != JsonValueKind.Number || !hgProp.TryGetInt64(out var hgVal) || hgVal < 0)
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_history_generation" });
                 clientHistoryGeneration = hgVal;
+            }
         }
         catch (JsonException ex)
         {
@@ -297,6 +375,19 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
         if (string.IsNullOrWhiteSpace(type))
             return JsonSerializer.Serialize(new { ok = false, reason = "missing_type" });
+
+        if (!AllowedMessageTypes.Contains(type))
+            return JsonSerializer.Serialize(new { ok = false, reason = "unsupported_type" });
+
+        if (string.Equals(type, "set_enabled", StringComparison.OrdinalIgnoreCase) && !setEnabledValue.HasValue)
+            return JsonSerializer.Serialize(new { ok = false, reason = "missing_enabled" });
+
+        if (!string.IsNullOrWhiteSpace(rawDomain) && rawDomain.Length > 2048)
+            return JsonSerializer.Serialize(new { ok = false, reason = "invalid_domain" });
+
+        var normalizedDomain = WebsiteCategorizer.NormalizeDomain(rawDomain ?? string.Empty);
+        if (!string.IsNullOrWhiteSpace(rawDomain) && string.IsNullOrWhiteSpace(normalizedDomain))
+            return JsonSerializer.Serialize(new { ok = false, reason = "invalid_domain" });
 
         var nowUtc = DateTimeOffset.UtcNow;
         var attributedUtc = nowUtc;
@@ -322,7 +413,6 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
         }
 
-        var normalizedDomain = WebsiteCategorizer.NormalizeDomain(rawDomain ?? string.Empty);
         var trackingAllowed = settings.WebsiteTrackingEnabled && !_usageTracker.IsPaused && !_usageTracker.IsOnBreak;
         var staleHistoryGeneration = clientHistoryGeneration.HasValue && clientHistoryGeneration.Value < settings.WebsiteHistoryGeneration;
         var isHeartbeat = string.Equals(type, "heartbeat", StringComparison.OrdinalIgnoreCase);
@@ -500,25 +590,55 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
     private async Task HandleClientConnectionAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
+        // Trust boundary note:
+        // The named pipe DACL allows only the current interactive Windows user SID (+ AppContainer SID if applicable).
+        // Any same-user process shares that OS security boundary, so executable-name checks alone cannot stop same-user
+        // spoofing; security therefore relies on user-SID isolation, strict JSON schema validation, slot caps, and
+        // aggressive idle/partial-line timeouts below.
+        uint clientPid = 0;
+        try
+        {
+            if (pipe.SafePipeHandle is { IsInvalid: false, IsClosed: false })
+                GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out clientPid);
+        }
+        catch
+        {
+            clientPid = 0;
+        }
+
+        using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        connCts.CancelAfter(_maxConnectionLifetime);
+        var connToken = connCts.Token;
+
         await using (pipe)
         {
             try
             {
                 using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
 
-                while (!ct.IsCancellationRequested && pipe.IsConnected)
+                while (!connToken.IsCancellationRequested && pipe.IsConnected)
                 {
-                    var line = await ReadBoundedLineAsync(pipe, MaxMessageBytes, ct).ConfigureAwait(false);
+                    var (line, timedOut) = await ReadBoundedLineAsync(
+                        pipe,
+                        MaxMessageBytes,
+                        _idleClientTimeout,
+                        _lineReadTimeout,
+                        connToken).ConfigureAwait(false);
+                    if (timedOut)
+                    {
+                        MindTrackLogger.Warning("BrowserBridge", "PipeTimeout", $"Disconnected stalled/idle pipe client (pid={clientPid}).");
+                        break;
+                    }
                     if (line is null)
                         break;
 
-                    var response = await ProcessIncomingMessageJsonAsync(line, ct).ConfigureAwait(false);
-                    await writer.WriteLineAsync(response).ConfigureAwait(false);
+                    var response = await ProcessIncomingMessageJsonAsync(line, connToken).ConfigureAwait(false);
+                    await writer.WriteLineAsync(response.AsMemory(), connToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
             {
-                // Expected during shutdown.
+                // Expected during shutdown or connection lifetime expiry.
             }
             catch (IOException)
             {
@@ -531,32 +651,60 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         }
     }
 
-    private static async Task<string?> ReadBoundedLineAsync(Stream stream, int maxBytes, CancellationToken ct)
+    private static async Task<(string? Line, bool TimedOut)> ReadBoundedLineAsync(
+        Stream stream,
+        int maxBytes,
+        TimeSpan idleTimeout,
+        TimeSpan lineTimeout,
+        CancellationToken ct)
     {
         using var ms = new MemoryStream();
         var single = new byte[1];
-        while (true)
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var hasStartedLine = false;
+
+        try
         {
-            var read = await stream.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
-            if (read == 0)
-                return ms.Length == 0 ? null : Encoding.UTF8.GetString(ms.ToArray());
+            timeoutCts.CancelAfter(idleTimeout);
 
-            var b = single[0];
-            if (b == '\n')
-                break;
-            if (b == '\r')
-                continue;
-
-            if (ms.Length >= maxBytes)
+            while (true)
             {
-                MindTrackLogger.Warning("BrowserBridge", "PipeRead", $"Rejected oversized pipe message exceeding {maxBytes} bytes.");
-                return null;
+                var read = await stream.ReadAsync(single.AsMemory(0, 1), timeoutCts.Token).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    // EOF cleanly closed before newline. Discard incomplete lines rather than executing truncated JSON.
+                    if (ms.Length > 0)
+                        return (null, false);
+                    return (null, false);
+                }
+
+                if (!hasStartedLine)
+                {
+                    hasStartedLine = true;
+                    timeoutCts.CancelAfter(lineTimeout);
+                }
+
+                var b = single[0];
+                if (b == '\n')
+                    break;
+                if (b == '\r')
+                    continue;
+
+                if (ms.Length >= maxBytes)
+                {
+                    MindTrackLogger.Warning("BrowserBridge", "PipeRead", $"Rejected oversized pipe message exceeding {maxBytes} bytes.");
+                    return (null, false);
+                }
+
+                ms.WriteByte(b);
             }
 
-            ms.WriteByte(b);
+            return (Encoding.UTF8.GetString(ms.ToArray()), false);
         }
-
-        return Encoding.UTF8.GetString(ms.ToArray());
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (null, true);
+        }
     }
 
     private static PipeSecurity CreateCurrentUserPipeSecurity()

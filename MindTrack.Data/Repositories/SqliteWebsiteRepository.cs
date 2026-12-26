@@ -297,10 +297,13 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
 
             if (deleteBackups && Directory.Exists(_connectionFactory.BackupDirectory))
             {
-                foreach (var backupFile in Directory.GetFiles(_connectionFactory.BackupDirectory, "mindtrack-backup-*.db"))
+                foreach (var pattern in new[] { "mindtrack-backup-*.db*", "mindtrack-pre-restore-*.db*", ".mindtrack-backup-*.tmp", "mindtrack-pre-restore-*.tmp" })
                 {
-                    try { File.Delete(backupFile); }
-                    catch (Exception ex) { MindTrackLogger.Warning("Database", "ClearWebsiteBackups", $"Failed removing backup '{Path.GetFileName(backupFile)}'.", ex); }
+                    foreach (var backupFile in Directory.GetFiles(_connectionFactory.BackupDirectory, pattern))
+                    {
+                        try { File.Delete(backupFile); }
+                        catch (Exception ex) { MindTrackLogger.Warning("Database", "ClearWebsiteBackups", $"Failed removing backup '{Path.GetFileName(backupFile)}'.", ex); }
+                    }
                 }
             }
         }

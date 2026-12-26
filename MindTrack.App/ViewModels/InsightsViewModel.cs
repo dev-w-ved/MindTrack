@@ -72,8 +72,8 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
     private ISeries[] _trendSeries = [];
     private Axis[] _trendXAxes = [];
     private Axis[] _trendYAxes = [];
-    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1F, 0x25));
-    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF4, 0xF4, 0xF5));
+    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1C, 0x1E));
+    private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF5, 0xF5, 0xF5));
 
     public InsightsViewModel(
         IUsageTracker tracker,
@@ -272,18 +272,14 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
             new LineSeries<ObservableValue>
             {
                 Values = vals,
-                Name = "Wellbeing Score",
-                Stroke = new SolidColorPaint(new SKColor(0x54, 0xD6, 0xB5), 2.5f),
-                Fill = new SolidColorPaint(new SKColor(0x54, 0xD6, 0xB5, 36)),
+                Name = "Score",
+                Stroke = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5), 2.2f),
+                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5, 28)),
                 GeometrySize = 6,
-                GeometryStroke = new SolidColorPaint(new SKColor(0x54, 0xD6, 0xB5), 2f),
+                GeometryFill = new SolidColorPaint(new SKColor(0xF5, 0xF5, 0xF5)),
+                GeometryStroke = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5), 2f),
                 AnimationsSpeed = TimeSpan.Zero,
-                YToolTipLabelFormatter = p =>
-                {
-                    var idx = Math.Clamp((int)p.Index, 0, Math.Max(0, labels.Length - 1));
-                    var lbl = labels.Length > 0 ? labels[idx] : "";
-                    return $"{lbl}: {p.Coordinate.PrimaryValue:0} / 100";
-                }
+                YToolTipLabelFormatter = p => $"{p.Coordinate.PrimaryValue:0} / 100"
             }
         ];
         RebuildAxes(labels);
@@ -360,29 +356,36 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
     private void RebuildAxes(string[] labels)
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xB4, 0xB7, 0xC2) : new SKColor(0x50, 0x56, 0x64));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x28, 0x2D, 0x38) : new SKColor(0xE2, 0xE5, 0xEE))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
         {
             StrokeThickness = 1
         };
 
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1F, 0x25) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF4, 0xF4, 0xF5) : new SKColor(0x14, 0x16, 0x1D));
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
 
-        var step = Math.Max(1, labels.Length / 5);
         var axisLabels = new string[labels.Length];
-        var lastIdx = -100;
-        for (var i = 0; i < labels.Length; i++)
+        if (labels.Length <= 8)
         {
-            var isLast = i == labels.Length - 1;
-            if ((i % step == 0 && (!isLast || i - lastIdx >= Math.Max(2, step))) || (isLast && i - lastIdx >= 2))
+            Array.Copy(labels, axisLabels, labels.Length);
+        }
+        else
+        {
+            var step = Math.Max(1, labels.Length / 5);
+            var lastIdx = -100;
+            for (var i = 0; i < labels.Length; i++)
             {
-                axisLabels[i] = labels[i];
-                lastIdx = i;
-            }
-            else
-            {
-                axisLabels[i] = string.Empty;
+                var isLast = i == labels.Length - 1;
+                if ((i % step == 0 && (!isLast || i - lastIdx >= Math.Max(2, step))) || (isLast && i - lastIdx >= 2))
+                {
+                    axisLabels[i] = labels[i];
+                    lastIdx = i;
+                }
+                else
+                {
+                    axisLabels[i] = string.Empty;
+                }
             }
         }
 

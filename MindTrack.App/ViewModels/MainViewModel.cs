@@ -24,6 +24,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly EventHandler<ActiveBreakPrompt> _breakDueHandler;
     private readonly EventHandler<UserSettings> _settingsChangedHandler;
 
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly CancellationTokenSource _lifecycleCts = new();
+    private long _refreshGeneration;
+
     private NavPage _activePage = NavPage.Overview;
     private object? _currentViewModel;
     private bool _isSidebarCollapsed;
@@ -93,10 +97,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         NavItems =
         [
             new(NavPage.Overview, "Overview", "IconOverview"),
-            new(NavPage.ScreenTime, "Screen Time", "IconScreenTime"),
+            new(NavPage.ScreenTime, "Analytics", "IconScreenTime"),
             new(NavPage.Applications, "Applications", "IconApplications"),
             new(NavPage.Websites, "Websites", "IconWebsites"),
-            new(NavPage.Focus, "Focus", "IconFocus"),
+            new(NavPage.Focus, "Focus Sessions", "IconFocus"),
             new(NavPage.Limits, "Limits", "IconLimits"),
             new(NavPage.Breaks, "Breaks", "IconBreaks"),
             new(NavPage.Insights, "Insights", "IconInsights"),
@@ -132,7 +136,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             try
             {
-                await RefreshVisibleViewAsync(forceOverviewRefresh: false);
+                await RefreshVisibleViewAsync(forceOverviewRefresh: false, isPeriodicTick: true);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when shutting down or superseded.
             }
             catch (Exception ex)
             {
@@ -415,36 +423,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task RefreshPageOnNavigateAsync(NavPage page)
     {
-        switch (page)
-        {
-            case NavPage.Applications:
-                await Applications.RefreshAsync();
-                break;
-            case NavPage.Websites:
-                await Websites.RefreshAsync();
-                break;
-            case NavPage.ScreenTime:
-                await ScreenTime.RefreshAsync();
-                break;
-            case NavPage.Focus:
-                await Focus.LoadAsync();
-                break;
-            case NavPage.Limits:
-                await Limits.RefreshAsync();
-                break;
-            case NavPage.Breaks:
-                await Breaks.RefreshAsync();
-                break;
-            case NavPage.Insights:
-                await Insights.RefreshAsync();
-                break;
-            case NavPage.Settings:
-                await Settings.LoadAsync();
-                break;
-            default:
-                await RefreshVisibleViewAsync();
-                break;
-        }
+        await RunSingleFlightRefreshAsync(page, forceOverviewRefresh: true, isPeriodicTick: false, isExplicitNavigate: true).ConfigureAwait(true);
     }
 
     public void OpenGoalModal()
@@ -539,40 +518,135 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IsDarkTheme = updated.ThemeMode == AppThemeMode.Dark;
     }
 
-    private async Task RefreshVisibleViewAsync(bool forceOverviewRefresh = true)
+    private async Task RefreshVisibleViewAsync(bool forceOverviewRefresh = true, bool isPeriodicTick = false)
     {
-        if (IsBreakModalOpen && !_tracker.IsOnBreak)
+        await RunSingleFlightRefreshAsync(_activePage, forceOverviewRefresh, isPeriodicTick).ConfigureAwait(true);
+    }
+
+    internal Task RunRefreshTickForTestAsync(bool isPeriodicTick = true, bool forceOverviewRefresh = false) =>
+        RunSingleFlightRefreshAsync(_activePage, forceOverviewRefresh, isPeriodicTick);
+
+    private async Task RunSingleFlightRefreshAsync(NavPage page, bool forceOverviewRefresh, bool isPeriodicTick, bool isExplicitNavigate = false)
+    {
+        if (_disposed || _lifecycleCts.IsCancellationRequested)
+            return;
+
+        var acquired = false;
+        long generation;
+        try
         {
-            _breakTimer?.Stop();
-            _breakTimer = null;
-            IsBreakModalOpen = false;
+            if (isPeriodicTick)
+            {
+                acquired = await _refreshLock.WaitAsync(0, _lifecycleCts.Token).ConfigureAwait(true);
+                if (!acquired)
+                    return;
+                generation = Volatile.Read(ref _refreshGeneration);
+            }
+            else
+            {
+                generation = Interlocked.Increment(ref _refreshGeneration);
+                await _refreshLock.WaitAsync(_lifecycleCts.Token).ConfigureAwait(true);
+                acquired = true;
+                if (_disposed || _lifecycleCts.IsCancellationRequested || Volatile.Read(ref _refreshGeneration) != generation)
+                    return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
         }
 
-        var isTrackingActive = _tracker.CurrentState == TrackingState.Active;
-        switch (_activePage)
+        try
         {
-            case NavPage.Overview:
-                if (isTrackingActive || forceOverviewRefresh)
-                    await Overview.RefreshAsync();
-                break;
-            case NavPage.ScreenTime:
-                if (isTrackingActive && !ScreenTime.IsCustomRange && ScreenTime.ToDateTime.Date == DateTime.Today)
-                    await ScreenTime.RefreshWithoutFlushAsync();
-                break;
-            case NavPage.Breaks:
-                if (isTrackingActive)
-                    await Breaks.RefreshAsync();
-                break;
-            case NavPage.Websites:
-                if (isTrackingActive)
-                    await Websites.RefreshAsync();
-                break;
-            case NavPage.Insights:
-                break;
-        }
+            if (_disposed || _lifecycleCts.IsCancellationRequested)
+                return;
 
-        UpdateTrackingStatus(_tracker.CurrentState);
-        await UpdateTrayStatusAsync();
+            if (IsBreakModalOpen && !_tracker.IsOnBreak)
+            {
+                _breakTimer?.Stop();
+                _breakTimer = null;
+                IsBreakModalOpen = false;
+            }
+
+            if (isExplicitNavigate)
+            {
+                switch (page)
+                {
+                    case NavPage.Applications:
+                        await Applications.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Websites:
+                        await Websites.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.ScreenTime:
+                        await ScreenTime.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Focus:
+                        await Focus.LoadAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Limits:
+                        await Limits.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Breaks:
+                        await Breaks.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Insights:
+                        await Insights.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Settings:
+                        await Settings.LoadAsync().ConfigureAwait(true);
+                        break;
+                    default:
+                        await Overview.RefreshAsync().ConfigureAwait(true);
+                        break;
+                }
+            }
+            else
+            {
+                var isTrackingActive = _tracker.CurrentState == TrackingState.Active;
+                switch (page)
+                {
+                    case NavPage.Overview:
+                        if (isTrackingActive || forceOverviewRefresh)
+                            await Overview.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.ScreenTime:
+                        if (isTrackingActive && !ScreenTime.IsCustomRange && ScreenTime.ToDateTime.Date == DateTime.Today)
+                            await ScreenTime.RefreshWithoutFlushAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Breaks:
+                        if (isTrackingActive)
+                            await Breaks.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Websites:
+                        if (isTrackingActive)
+                            await Websites.RefreshAsync().ConfigureAwait(true);
+                        break;
+                    case NavPage.Insights:
+                        break;
+                }
+            }
+
+            if (_disposed || _lifecycleCts.IsCancellationRequested)
+                return;
+
+            if (!isPeriodicTick && Volatile.Read(ref _refreshGeneration) != generation)
+                return;
+
+            UpdateTrackingStatus(_tracker.CurrentState);
+            await UpdateTrayStatusAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            if (acquired)
+            {
+                try { _refreshLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
     }
 
     private void UpdateTrackingStatus(TrackingState state)
@@ -654,6 +728,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return;
 
         _disposed = true;
+        _lifecycleCts.Cancel();
         _uiRefreshTimer.Stop();
         _breakTimer?.Stop();
         _tracker.TrackingStateChanged -= _trackingStateHandler;
@@ -668,5 +743,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Limits.Dispose();
         Insights.Dispose();
         Settings.Dispose();
+        _lifecycleCts.Dispose();
     }
 }

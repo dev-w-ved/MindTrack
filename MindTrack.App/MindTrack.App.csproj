@@ -33,10 +33,10 @@
     <Copy SourceFiles="@(_NativeHostFiles)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 
-  <Target Name="PublishNativeHostOutput" AfterTargets="Publish" Condition="'$(DesignTimeBuild)' != 'true'">
+  <Target Name="PublishNativeHostOutput" AfterTargets="Publish" Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipNativeHostPublish)' != 'true'">
     <PropertyGroup>
       <_NativeHostPublishStage>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)nativehost-publish\'))</_NativeHostPublishStage>
-      <_NativeHostPublishProps>Configuration=$(Configuration);PublishDir=$(_NativeHostPublishStage)</_NativeHostPublishProps>
+      <_NativeHostPublishProps>Configuration=$(Configuration);PublishDir=$(_NativeHostPublishStage);Version=$(Version);AssemblyVersion=$(AssemblyVersion);FileVersion=$(FileVersion);InformationalVersion=$(InformationalVersion)</_NativeHostPublishProps>
       <_NativeHostPublishProps Condition="'$(RuntimeIdentifier)' != ''">$(_NativeHostPublishProps);RuntimeIdentifier=$(RuntimeIdentifier)</_NativeHostPublishProps>
       <_NativeHostPublishProps Condition="'$(SelfContained)' != ''">$(_NativeHostPublishProps);SelfContained=$(SelfContained)</_NativeHostPublishProps>
     </PropertyGroup>
@@ -45,12 +45,11 @@
              Targets="Publish"
              Properties="$(_NativeHostPublishProps)" />
     <ItemGroup>
-      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.exe" />
-      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.dll" />
-      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.deps.json" />
-      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)MindTrack.NativeHost.runtimeconfig.json" />
+      <_PublishedNativeHostFiles Include="$(_NativeHostPublishStage)**\*" Exclude="$(_NativeHostPublishStage)**\*.pdb" />
     </ItemGroup>
-    <Copy SourceFiles="@(_PublishedNativeHostFiles)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_PublishedNativeHostFiles)"
+          DestinationFiles="@(_PublishedNativeHostFiles->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
   </Target>
 
   <ItemGroup>

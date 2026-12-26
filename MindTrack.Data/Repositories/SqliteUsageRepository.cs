@@ -14,6 +14,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
     public string? RecoveryNotice { get; private set; }
+    public string? DatabaseDirectory => Path.GetDirectoryName(_connectionFactory.DatabasePath);
 
     public SqliteUsageRepository(SqliteConnectionFactory connectionFactory)
     {
@@ -729,6 +730,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 }
 
                 File.Move(tempPath, destPath, overwrite: true);
+                DeleteSidecarsBestEffort(tempPath);
             }
             catch
             {
@@ -736,6 +738,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 {
                     if (File.Exists(tempPath))
                         File.Delete(tempPath);
+                    DeleteSidecarsBestEffort(tempPath);
                 }
                 catch (Exception cleanupEx)
                 {
@@ -753,6 +756,25 @@ public sealed class SqliteUsageRepository : IUsageRepository
         PruneOldBackups(destinationDirectory, "mindtrack-pre-restore-*.db", keepCount: 5);
 
         return destPath;
+    }
+
+    private static void DeleteSidecarsBestEffort(string baseDbPath)
+    {
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+        {
+            var sidecar = baseDbPath + suffix;
+            if (!File.Exists(sidecar))
+                continue;
+
+            try
+            {
+                File.Delete(sidecar);
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Warning("Database", "RestoreCleanup", $"Failed deleting sidecar '{Path.GetFileName(sidecar)}'.", ex);
+            }
+        }
     }
 
     private static void PruneOldBackups(string directory, string searchPattern, int keepCount)
@@ -775,7 +797,24 @@ public sealed class SqliteUsageRepository : IUsageRepository
 
     public async Task PurgeHistoryOlderThanAsync(DateOnly cutoffDate, CancellationToken ct = default)
     {
+        var result = await PurgeHistoryOlderThanInternalAsync(cutoffDate, throwOnError: true, ct).ConfigureAwait(false);
+        if (!result.Success)
+            throw new InvalidOperationException(result.ErrorMessage ?? "Retention purge failed.");
+    }
+
+    public Task<RetentionPurgeResult> PurgeHistoryOlderThanWithResultAsync(DateOnly cutoffDate, CancellationToken ct = default) =>
+        PurgeHistoryOlderThanInternalAsync(cutoffDate, throwOnError: false, ct);
+
+    private async Task<RetentionPurgeResult> PurgeHistoryOlderThanInternalAsync(DateOnly cutoffDate, bool throwOnError, CancellationToken ct)
+    {
         var cutoffStr = cutoffDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var cutoffLocalMidnight = cutoffDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+        var tz = TimeZoneInfo.Local;
+        if (tz.IsInvalidTime(cutoffLocalMidnight))
+            cutoffLocalMidnight = cutoffLocalMidnight.AddHours(1);
+        var cutoffUtcStr = new DateTimeOffset(cutoffLocalMidnight, tz.GetUtcOffset(cutoffLocalMidnight))
+            .ToUniversalTime()
+            .ToString("O");
 
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -784,60 +823,70 @@ public sealed class SqliteUsageRepository : IUsageRepository
             await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             try
             {
-                await using (var cmd1 = conn.CreateCommand())
+                async Task<int> ExecDeleteAsync(string sql, string paramName, string paramValue)
                 {
-                    cmd1.Transaction = transaction;
-                    cmd1.CommandText = "DELETE FROM UsageSessions WHERE LocalDate < $cutoff;";
-                    cmd1.Parameters.AddWithValue("$cutoff", cutoffStr);
-                    await cmd1.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    await using var cmd = conn.CreateCommand();
+                    cmd.Transaction = transaction;
+                    cmd.CommandText = sql;
+                    cmd.Parameters.AddWithValue(paramName, paramValue);
+                    return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
-                await using (var cmd2 = conn.CreateCommand())
-                {
-                    cmd2.Transaction = transaction;
-                    cmd2.CommandText = "DELETE FROM DailyUsage WHERE LocalDate < $cutoff;";
-                    cmd2.Parameters.AddWithValue("$cutoff", cutoffStr);
-                    await cmd2.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
+                var usageSessions = await ExecDeleteAsync("DELETE FROM UsageSessions WHERE LocalDate < $cutoff;", "$cutoff", cutoffStr).ConfigureAwait(false);
+                var dailyUsage = await ExecDeleteAsync("DELETE FROM DailyUsage WHERE LocalDate < $cutoff;", "$cutoff", cutoffStr).ConfigureAwait(false);
+                var websiteSessions = await ExecDeleteAsync("DELETE FROM WebsiteSessions WHERE LocalDate < $cutoff;", "$cutoff", cutoffStr).ConfigureAwait(false);
+                var dailyWebsites = await ExecDeleteAsync("DELETE FROM DailyWebsiteUsage WHERE LocalDate < $cutoff;", "$cutoff", cutoffStr).ConfigureAwait(false);
+                var focusSessions = await ExecDeleteAsync("DELETE FROM FocusSessions WHERE LocalDate < $cutoff;", "$cutoff", cutoffStr).ConfigureAwait(false);
+                var breakHistory = await ExecDeleteAsync("DELETE FROM BreakHistory WHERE LocalDate < $cutoff;", "$cutoff", cutoffStr).ConfigureAwait(false);
+                var wellbeingScores = await ExecDeleteAsync("DELETE FROM DailyWellbeingScores WHERE LocalDate < $cutoff;", "$cutoff", cutoffStr).ConfigureAwait(false);
 
-                await using (var cmd3 = conn.CreateCommand())
-                {
-                    cmd3.Transaction = transaction;
-                    cmd3.CommandText = "DELETE FROM WebsiteSessions WHERE LocalDate < $cutoff;";
-                    cmd3.Parameters.AddWithValue("$cutoff", cutoffStr);
-                    await cmd3.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
+                var orphanedApps = await ExecDeleteAsync(
+                    """
+                    DELETE FROM Applications
+                    WHERE LastSeenUtc < $cutoffUtc
+                      AND NOT EXISTS (SELECT 1 FROM UsageSessions u WHERE u.AppId = Applications.Id)
+                      AND NOT EXISTS (SELECT 1 FROM DailyUsage d WHERE d.AppId = Applications.Id);
+                    """,
+                    "$cutoffUtc",
+                    cutoffUtcStr).ConfigureAwait(false);
 
-                await using (var cmd4 = conn.CreateCommand())
-                {
-                    cmd4.Transaction = transaction;
-                    cmd4.CommandText = "DELETE FROM DailyWebsiteUsage WHERE LocalDate < $cutoff;";
-                    cmd4.Parameters.AddWithValue("$cutoff", cutoffStr);
-                    await cmd4.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
-
-                await using (var cmd5 = conn.CreateCommand())
-                {
-                    cmd5.Transaction = transaction;
-                    cmd5.CommandText = "DELETE FROM BreakHistory WHERE LocalDate < $cutoff;";
-                    cmd5.Parameters.AddWithValue("$cutoff", cutoffStr);
-                    await cmd5.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
-
-                await using (var cmd6 = conn.CreateCommand())
-                {
-                    cmd6.Transaction = transaction;
-                    cmd6.CommandText = "DELETE FROM DailyWellbeingScores WHERE LocalDate < $cutoff;";
-                    cmd6.Parameters.AddWithValue("$cutoff", cutoffStr);
-                    await cmd6.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
+                var orphanedWebsites = await ExecDeleteAsync(
+                    """
+                    DELETE FROM Websites
+                    WHERE LastSeenUtc < $cutoffUtc
+                      AND NOT EXISTS (SELECT 1 FROM WebsiteSessions w WHERE w.WebsiteId = Websites.Id)
+                      AND NOT EXISTS (SELECT 1 FROM DailyWebsiteUsage dw WHERE dw.WebsiteId = Websites.Id);
+                    """,
+                    "$cutoffUtc",
+                    cutoffUtcStr).ConfigureAwait(false);
 
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
+
+                return new RetentionPurgeResult(
+                    Success: true,
+                    UsageSessionsDeleted: usageSessions,
+                    DailyUsageDeleted: dailyUsage,
+                    WebsiteSessionsDeleted: websiteSessions,
+                    DailyWebsiteUsageDeleted: dailyWebsites,
+                    FocusSessionsDeleted: focusSessions,
+                    BreakHistoryDeleted: breakHistory,
+                    WellbeingScoresDeleted: wellbeingScores,
+                    OrphanedAppsDeleted: orphanedApps,
+                    OrphanedWebsitesDeleted: orphanedWebsites);
             }
-            catch
+            catch (OperationCanceledException)
             {
-                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
+            }
+            catch (Exception ex)
+            {
+                try { await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { /* rollback best effort */ }
+                MindTrackLogger.Error("Database", "RetentionPurge", "Transactional retention purge failed; rolled back.", ex);
+                if (throwOnError)
+                    throw;
+
+                return new RetentionPurgeResult(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, ex.Message);
             }
         }
         finally
@@ -851,6 +900,18 @@ public sealed class SqliteUsageRepository : IUsageRepository
 
     public async Task DeleteAllUsageHistoryAsync(bool deleteBackups, bool deleteLimits, CancellationToken ct = default)
     {
+        var result = await DeleteAllUsageHistoryWithResultAsync(deleteBackups, deleteLimits, ct).ConfigureAwait(false);
+        if (!result.Success && !string.IsNullOrWhiteSpace(result.ErrorMessage))
+        {
+            throw new InvalidOperationException(result.ErrorMessage);
+        }
+    }
+
+    public async Task<DeleteHistoryResult> DeleteAllUsageHistoryWithResultAsync(bool deleteBackups, bool deleteLimits, CancellationToken ct = default)
+    {
+        var deletedCount = 0;
+        var failures = new List<BackupDeletionFailure>();
+
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -881,7 +942,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
             }
             catch
             {
-                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
 
@@ -895,27 +956,72 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 await vacuumCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
+            // Close active SQLite connection and clear pools before removing any managed copy/journal files.
+            await conn.CloseAsync().ConfigureAwait(false);
             SqliteConnection.ClearAllPools();
 
+            void TryDeletePattern(string dir, string pattern, string category)
+            {
+                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                    return;
+
+                foreach (var file in Directory.GetFiles(dir, pattern))
+                {
+                    try
+                    {
+                        File.Delete(file);
+                        deletedCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        MindTrackLogger.Warning("Database", category, $"Failed removing '{Path.GetFileName(file)}'.", ex);
+                        failures.Add(new BackupDeletionFailure(file, ex.Message));
+                    }
+                }
+            }
+
             var dbDir = Path.GetDirectoryName(_connectionFactory.DatabasePath);
+            var dbFileName = Path.GetFileName(_connectionFactory.DatabasePath);
             var dbBase = Path.GetFileNameWithoutExtension(_connectionFactory.DatabasePath);
             if (!string.IsNullOrWhiteSpace(dbDir) && Directory.Exists(dbDir))
             {
-                foreach (var corruptFile in Directory.GetFiles(dbDir, $"{dbBase}.corrupt.*"))
+                TryDeletePattern(dbDir, $"{dbBase}.corrupt.*", "DeleteCorrupt");
+                TryDeletePattern(dbDir, $"{dbFileName}.restore-stage-*.tmp", "DeleteTempRestore");
+                TryDeletePattern(dbDir, $"{dbFileName}.restore-prev-*.tmp", "DeleteTempRestore");
+                TryDeletePattern(dbDir, "pending-sessions.journal.json", "DeleteRecoveryJournal");
+                TryDeletePattern(dbDir, "pending-sessions.journal.prev.json", "DeleteRecoveryJournal");
+                TryDeletePattern(dbDir, ".pending-sessions.manifest.*", "DeleteRecoveryJournal");
+                TryDeletePattern(dbDir, "pending-sessions.journal.*.json", "DeleteRecoveryJournal");
+                TryDeletePattern(dbDir, "pending-sessions.journal*.tmp*", "DeleteRecoveryJournal");
+                TryDeletePattern(dbDir, "pending-sessions.corrupt.*.json", "DeleteRecoveryJournal");
+
+                foreach (var dirPattern in new[] { "pending-sessions.gen.*", "pending-sessions.staging.*" })
                 {
-                    try { File.Delete(corruptFile); }
-                    catch (Exception ex) { MindTrackLogger.Warning("Database", "DeleteCorrupt", $"Failed removing '{Path.GetFileName(corruptFile)}'.", ex); }
+                    foreach (var subDir in Directory.GetDirectories(dbDir, dirPattern))
+                    {
+                        try
+                        {
+                            Directory.Delete(subDir, recursive: true);
+                            deletedCount++;
+                        }
+                        catch (Exception ex)
+                        {
+                            MindTrackLogger.Warning("Database", "DeleteRecoveryJournal", $"Failed removing '{Path.GetFileName(subDir)}'.", ex);
+                            failures.Add(new BackupDeletionFailure(subDir, ex.Message));
+                        }
+                    }
                 }
             }
 
             if (deleteBackups && Directory.Exists(_connectionFactory.BackupDirectory))
             {
-                foreach (var backupFile in Directory.GetFiles(_connectionFactory.BackupDirectory, "mindtrack-backup-*.db"))
-                {
-                    try { File.Delete(backupFile); }
-                    catch (Exception ex) { MindTrackLogger.Warning("Database", "DeleteBackups", $"Failed removing backup '{Path.GetFileName(backupFile)}'.", ex); }
-                }
+                TryDeletePattern(_connectionFactory.BackupDirectory, "mindtrack-backup-*.db*", "DeleteBackups");
+                TryDeletePattern(_connectionFactory.BackupDirectory, "mindtrack-pre-restore-*.db*", "DeletePreRestoreBackups");
+                TryDeletePattern(_connectionFactory.BackupDirectory, ".mindtrack-backup-*.tmp*", "DeleteBackupTemps");
+                TryDeletePattern(_connectionFactory.BackupDirectory, "mindtrack-pre-restore-*.tmp*", "DeleteBackupTemps");
             }
+
+            return new DeleteHistoryResult(failures.Count == 0, deletedCount, failures);
         }
         finally
         {
@@ -964,6 +1070,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                             sourceConn.BackupDatabase(destConn);
                         }
                         File.Move(preStagePath, preRestorePath, overwrite: true);
+                        DeleteSidecarsBestEffort(preStagePath);
                     }
                     else
                     {
@@ -973,6 +1080,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 catch
                 {
                     try { if (File.Exists(preStagePath)) File.Delete(preStagePath); } catch { /* ignore */ }
+                    DeleteSidecarsBestEffort(preStagePath);
                     throw;
                 }
             }
@@ -987,16 +1095,25 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 if (!await IsSqliteFileHealthyAsync(stagedPath, ct).ConfigureAwait(false))
                     return false;
 
-                SqliteConnection.ClearAllPools();
-
-                foreach (var sidecar in new[] { dbPath + "-wal", dbPath + "-shm" })
+                if (File.Exists(dbPath))
                 {
-                    if (File.Exists(sidecar))
+                    try
                     {
-                        try { File.Delete(sidecar); }
-                        catch (Exception ex) { MindTrackLogger.Warning("Database", "RestoreCleanup", $"Failed deleting sidecar '{Path.GetFileName(sidecar)}'.", ex); }
+                        await using var checkpointConn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+                        await using var checkpointCmd = checkpointConn.CreateCommand();
+                        checkpointCmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                        await checkpointCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Live DB may be corrupt or locked; proceed with pool clear and sidecar cleanup.
                     }
                 }
+
+                SqliteConnection.ClearAllPools();
+
+                DeleteSidecarsBestEffort(stagedPath);
+                DeleteSidecarsBestEffort(dbPath);
 
                 var replacedExisting = File.Exists(dbPath);
                 if (replacedExisting)
@@ -1019,6 +1136,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     {
                         try { File.Delete(rollbackPath); } catch { /* best-effort cleanup */ }
                     }
+                    DeleteSidecarsBestEffort(rollbackPath);
                     PruneOldBackups(_connectionFactory.BackupDirectory, "mindtrack-pre-restore-*.db", keepCount: 5);
                     return true;
                 }
@@ -1030,10 +1148,8 @@ public sealed class SqliteUsageRepository : IUsageRepository
                         try
                         {
                             File.Move(rollbackPath, dbPath, overwrite: true);
-                            foreach (var sidecar in new[] { dbPath + "-wal", dbPath + "-shm" })
-                            {
-                                if (File.Exists(sidecar)) File.Delete(sidecar);
-                            }
+                            DeleteSidecarsBestEffort(dbPath);
+                            DeleteSidecarsBestEffort(rollbackPath);
                         }
                         catch (Exception rbEx)
                         {
@@ -1046,6 +1162,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
             finally
             {
                 try { if (File.Exists(stagedPath)) File.Delete(stagedPath); } catch { /* ignore */ }
+                DeleteSidecarsBestEffort(stagedPath);
             }
         }
         finally

@@ -40,7 +40,8 @@ public sealed class FocusSessionManager : IFocusManager
     private int _lastCheckpointCompletedSeconds;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
-    private bool _disposed;
+    private int _disposeSignaled;
+    private volatile bool _disposed;
 
     public FocusSessionManager(
         IForegroundMonitor foregroundMonitor,
@@ -616,7 +617,7 @@ public sealed class FocusSessionManager : IFocusManager
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposeSignaled, 1) != 0)
             return;
 
         _disposed = true;
@@ -626,9 +627,26 @@ public sealed class FocusSessionManager : IFocusManager
             _systemEventMonitor.SessionLockChanged -= OnSessionLockChanged;
             _systemEventMonitor.PowerStateChanged -= OnPowerStateChanged;
         }
-        await StopFocusAsync(completed: false).ConfigureAwait(false);
+
+        try
+        {
+            await StopFocusAsync(completed: false).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Lifecycle lock already torn down concurrently.
+        }
+
         if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
             disposableSettings.Dispose();
-        _lifecycleLock.Dispose();
+
+        try
+        {
+            _lifecycleLock.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed.
+        }
     }
 }

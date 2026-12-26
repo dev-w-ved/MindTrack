@@ -28,8 +28,14 @@ public static partial class MindTrackLogger
     [GeneratedRegex(@"\b[A-Za-z]:\\Users\\[^\\/\s""']+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex UserProfilePathRegex();
 
-    [GeneratedRegex(@"(?i)\b(password|passwd|secret|token|api[_-]?key)\s*=\s*[^\s;,&""']+")]
+    [GeneratedRegex(@"\\\\[^\\/\s""']+\\[^\\/\s""']+", RegexOptions.Compiled)]
+    private static partial Regex UncPathRegex();
+
+    [GeneratedRegex(@"(?i)\b(password|passwd|secret|token|api[_-]?key|objective)\s*=\s*[^\s;,&""']+")]
     private static partial Regex SecretPairRegex();
+
+    [GeneratedRegex(@"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*")]
+    private static partial Regex BearerTokenRegex();
 
     public static string LogDirectory
     {
@@ -63,7 +69,9 @@ public static partial class MindTrackLogger
         singleLine = UrlStripRegex().Replace(singleLine, "[redacted-url]");
         singleLine = FileUriStripRegex().Replace(singleLine, "[redacted-file-uri]");
         singleLine = UserProfilePathRegex().Replace(singleLine, @"[redacted-user-dir]");
+        singleLine = UncPathRegex().Replace(singleLine, "[redacted-unc-path]");
         singleLine = SecretPairRegex().Replace(singleLine, "$1=[redacted]");
+        singleLine = BearerTokenRegex().Replace(singleLine, "Bearer [redacted]");
         return singleLine;
     }
 

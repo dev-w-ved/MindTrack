@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Diagnostics;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
@@ -13,6 +14,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private static readonly TimeSpan HealthyReconcileInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan HookRecoveryRetryInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DefaultFlushRetryBaseDelay = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan DefaultShutdownDeadline = TimeSpan.FromSeconds(5);
+    private const int MaxFlushRetryAttempts = 3;
 
     private readonly IForegroundMonitor _foregroundMonitor;
     private readonly IIdleDetector _idleDetector;
@@ -23,24 +27,35 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private readonly ISettingsService _settingsService;
     private readonly bool _ownsSettingsService;
     private readonly IInsightsService _insightsService;
+    private readonly SessionRecoveryJournal? _recoveryJournal;
+    private readonly TimeSpan _flushRetryBaseDelay;
+    private readonly TimeSpan _shutdownDeadline;
     private readonly SessionTimeAccumulator _accumulator = new();
     private readonly ConcurrentDictionary<string, AppRecord> _appCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _stateLock = new(1, 1);
     private readonly SemaphoreSlim _flushLock = new(1, 1);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly object _evalChainSync = new();
+    private readonly object _stopSync = new();
 
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _evalCancelCts;
     private Task? _loopTask;
     private Task _evalChain = Task.CompletedTask;
+    private Task<FlushResult>? _inFlightStopTask;
+    private Task? _disposeTask;
     private UserSettings _settings = new();
     private ForegroundAppInfo? _latestForeground;
     private long _lastFlushMono = Stopwatch.GetTimestamp();
     private long _lastReconcileMono = Stopwatch.GetTimestamp();
     private long _lastHookRetryMono = Stopwatch.GetTimestamp();
     private TrackingState _reportedState = TrackingState.Stopped;
+    private FlushResult _lastFlushResult = new(FlushStatus.Empty, 0, 0, null);
     private int _consecutiveFlushFailures;
     private bool _hadMediaOrControllerKeepAlive;
+    private bool _startupJournalPending;
+    private bool _runtimeJournalActive;
+    private (int Count, long TotalActiveSeconds, long TotalIdleSeconds, DateTimeOffset MaxEndUtc) _lastJournalSignature;
     private volatile bool _hookFaulted;
     private volatile bool _isLocked;
     private volatile bool _isSuspended;
@@ -49,10 +64,12 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private DateTimeOffset? _breakEndsAtUtc;
     private volatile bool _stopping;
     private bool _started;
+    private bool _hasEverStarted;
     private bool _resourcesAttached;
     private bool _foregroundStarted;
     private bool _systemMonitorStartedSeparately;
-    private bool _disposed;
+    private volatile bool _backgroundWorkUnsafeToDispose;
+    private volatile bool _disposed;
 
     public UsageTrackingEngine(
         IForegroundMonitor foregroundMonitor,
@@ -62,7 +79,10 @@ public sealed class UsageTrackingEngine : IUsageTracker
         ISettingsRepository settingsRepository,
         IInsightsService insightsService,
         ISettingsService? settingsService = null,
-        IWebsiteRepository? websiteRepository = null)
+        IWebsiteRepository? websiteRepository = null,
+        string? recoveryDirectory = null,
+        TimeSpan? flushRetryBaseDelay = null,
+        TimeSpan? shutdownDeadline = null)
     {
         _foregroundMonitor = foregroundMonitor;
         _idleDetector = idleDetector;
@@ -71,6 +91,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
         _settingsRepository = settingsRepository;
         _insightsService = insightsService;
         _websiteRepository = websiteRepository;
+        _flushRetryBaseDelay = flushRetryBaseDelay ?? DefaultFlushRetryBaseDelay;
+        _shutdownDeadline = shutdownDeadline is TimeSpan sd && sd > TimeSpan.Zero ? sd : DefaultShutdownDeadline;
+        var resolvedRecoveryDir = !string.IsNullOrWhiteSpace(recoveryDirectory)
+            ? recoveryDirectory
+            : usageRepository.DatabaseDirectory;
+        _recoveryJournal = !string.IsNullOrWhiteSpace(resolvedRecoveryDir)
+            ? new SessionRecoveryJournal(resolvedRecoveryDir)
+            : null;
         if (settingsService is not null)
         {
             _settingsService = settingsService;
@@ -87,6 +115,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
     public bool IsPaused => _isPaused;
     public bool IsOnBreak => _isOnBreak;
     public DateTimeOffset? BreakEndsAtUtc => _isOnBreak ? _breakEndsAtUtc : null;
+    public FlushResult LastFlushResult => _lastFlushResult;
+    internal SemaphoreSlim StateLockForTest => _stateLock;
+    internal bool UnsafeBackgroundWorkActiveForTest => _backgroundWorkUnsafeToDispose;
 
     public event EventHandler<TrackingState>? TrackingStateChanged;
     public event EventHandler<ForegroundAppInfo?>? CurrentAppChanged;
@@ -101,6 +132,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 return;
 
             _stopping = false;
+            lock (_stopSync)
+            {
+                _inFlightStopTask = null;
+            }
+            _backgroundWorkUnsafeToDispose = false;
             var sameMonitorInstance = ReferenceEquals(_foregroundMonitor, _systemEventMonitor);
             try
             {
@@ -114,6 +150,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 {
                     _appCache[app.ExecutableName] = app;
                 }
+
+                await ReplayRecoveryJournalAsync(ct).ConfigureAwait(false);
 
                 _settingsService.SettingsChanged += OnSettingsChanged;
                 _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
@@ -146,11 +184,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 }
 
                 _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
+                _evalCancelCts?.Dispose();
+                _evalCancelCts = new CancellationTokenSource();
                 await EvaluateStateAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), ct).ConfigureAwait(false);
 
                 _cts = new CancellationTokenSource();
                 _loopTask = Task.Run(() => RunBackgroundLoopAsync(_cts.Token));
                 _started = true;
+                _hasEverStarted = true;
             }
             catch (Exception ex)
             {
@@ -180,6 +221,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
             _cts.Dispose();
             _cts = null;
         }
+        _evalCancelCts?.Cancel();
+        _evalCancelCts?.Dispose();
+        _evalCancelCts = null;
         _loopTask = null;
 
         DetachTrackingEventsUnsafe();
@@ -218,13 +262,76 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        await StopWithResultAsync(ct).ConfigureAwait(false);
+    }
+
+    public Task<FlushResult> StopWithResultAsync(CancellationToken ct = default)
+    {
+        lock (_stopSync)
+        {
+            if (_inFlightStopTask is not null && !_inFlightStopTask.IsCompleted)
+            {
+                return JoinInFlightStopAsync(_inFlightStopTask, ct);
+            }
+
+            if (_disposed && !_hasEverStarted)
+                return Task.FromResult(_lastFlushResult);
+
+            var task = ExecuteStopWithDeadlineAsync(ct);
+            _inFlightStopTask = task;
+            return task;
+        }
+    }
+
+    private async Task<FlushResult> JoinInFlightStopAsync(Task<FlushResult> existingStopTask, CancellationToken ct)
+    {
+        try
+        {
+            if (ct.CanBeCanceled)
+                return await existingStopTask.WaitAsync(ct).ConfigureAwait(false);
+            return await existingStopTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new FlushResult(FlushStatus.Canceled, 0, 0, "Concurrent stop wait canceled while shutdown remained in progress.");
+        }
+    }
+
+    private async Task<FlushResult> ExecuteStopWithDeadlineAsync(CancellationToken ct)
+    {
+        var startMono = Stopwatch.GetTimestamp();
+        TimeSpan RemainingBudget()
+        {
+            var rem = _shutdownDeadline - Stopwatch.GetElapsedTime(startMono);
+            return rem > TimeSpan.Zero ? rem : TimeSpan.Zero;
+        }
+
+        var lifecycleBudget = RemainingBudget();
+        var acquiredLifecycle = await _lifecycleLock.WaitAsync(lifecycleBudget, CancellationToken.None).ConfigureAwait(false);
+        if (!acquiredLifecycle)
+        {
+            _backgroundWorkUnsafeToDispose = true;
+            var recoverySnapshots = _accumulator.SnapshotAllPendingIncludingLiveForRecovery(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp());
+            var lockTimeout = new FlushResult(FlushStatus.TimedOut, 0, 0, "Timed out waiting for lifecycle lock during shutdown.");
+            if (recoverySnapshots.Count > 0)
+                lockTimeout = PersistRuntimeFailureJournal(recoverySnapshots, lockTimeout);
+
+            LogShutdownFailureAndDataLossRisk(lockTimeout, recoverySnapshots.Count);
+            _lastFlushResult = lockTimeout;
+            UpdateReportedState(TrackingState.Error);
+            return lockTimeout;
+        }
+
         try
         {
             if (!_started && !_resourcesAttached && !_foregroundStarted && !_systemMonitorStartedSeparately && _loopTask is null && _cts is null)
             {
-                UpdateReportedState(TrackingState.Stopped);
-                return;
+                if (!_hasEverStarted)
+                {
+                    UpdateReportedState(TrackingState.Stopped);
+                    _lastFlushResult = new FlushResult(FlushStatus.Empty, 0, 0, null);
+                }
+                return _lastFlushResult;
             }
 
             var wasStarted = _started;
@@ -232,16 +339,17 @@ public sealed class UsageTrackingEngine : IUsageTracker
             _started = false;
             DetachTrackingEventsUnsafe();
 
-            if (_cts is not null)
+            var loopCts = _cts;
+            var loopTask = _loopTask;
+            var evalCancelCts = _evalCancelCts;
+
+            if (loopCts is not null)
             {
-                await _cts.CancelAsync().ConfigureAwait(false);
-                if (_loopTask is not null)
-                {
-                    try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
-                    _loopTask = null;
-                }
-                _cts.Dispose();
-                _cts = null;
+                try { await loopCts.CancelAsync().ConfigureAwait(false); } catch { /* Best-effort cancellation. */ }
+            }
+            if (evalCancelCts is not null)
+            {
+                try { await evalCancelCts.CancelAsync().ConfigureAwait(false); } catch { /* Best-effort cancellation. */ }
             }
 
             Task pendingEval;
@@ -249,13 +357,81 @@ public sealed class UsageTrackingEngine : IUsageTracker
             {
                 pendingEval = _evalChain;
             }
-            try { await pendingEval.ConfigureAwait(false); } catch (Exception ex) { MindTrackLogger.Warning("Tracking", "ShutdownEval", "Pending evaluation task faulted during shutdown.", ex); }
+
+            // Reserve dedicated budget so closure/flush/journaling always execute even if loop or eval stalls.
+            var minPersistReserve = TimeSpan.FromMilliseconds(Math.Clamp(_shutdownDeadline.TotalMilliseconds * 0.35, 60, 1500));
+            var remBeforeSettle = RemainingBudget();
+            var settleBudget = remBeforeSettle > minPersistReserve ? remBeforeSettle - minPersistReserve : TimeSpan.Zero;
+
+            var settleStart = Stopwatch.GetTimestamp();
+            var loopOutcome = await WaitForBackgroundTaskAsync(loopTask, settleBudget, ct).ConfigureAwait(false);
+            if (loopOutcome == BackgroundWaitOutcome.Completed)
+            {
+                try { loopCts?.Dispose(); } catch { /* ignore */ }
+                _cts = null;
+                _loopTask = null;
+            }
+            else
+            {
+                _backgroundWorkUnsafeToDispose = true;
+            }
+
+            var settleUsed = Stopwatch.GetElapsedTime(settleStart);
+            var evalBudget = settleBudget > settleUsed ? settleBudget - settleUsed : TimeSpan.Zero;
+            var evalOutcome = await WaitForBackgroundTaskAsync(pendingEval, evalBudget, ct).ConfigureAwait(false);
+            if (evalOutcome == BackgroundWaitOutcome.Completed)
+            {
+                try { evalCancelCts?.Dispose(); } catch { /* ignore */ }
+                _evalCancelCts = null;
+            }
+            else
+            {
+                _backgroundWorkUnsafeToDispose = true;
+            }
 
             StopMonitorsUnsafe(forceStopForeground: wasStarted);
 
+            var flushResult = new FlushResult(FlushStatus.Empty, 0, 0, null);
             if (wasStarted)
             {
-                await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+                var remAfterMonitors = RemainingBudget();
+                var stateWaitBudget = remAfterMonitors > minPersistReserve
+                    ? remAfterMonitors - (minPersistReserve / 2)
+                    : TimeSpan.FromMilliseconds(Math.Min(150, Math.Max(20, remAfterMonitors.TotalMilliseconds / 2)));
+
+                // Always allow fast state lock wait regardless of external CancellationToken so clean closure is attempted.
+                var acquiredStateLock = await _stateLock.WaitAsync(stateWaitBudget, CancellationToken.None).ConfigureAwait(false);
+                if (!acquiredStateLock)
+                    _backgroundWorkUnsafeToDispose = true;
+
+                if (!acquiredStateLock || evalOutcome != BackgroundWaitOutcome.Completed)
+                {
+                    if (acquiredStateLock)
+                        _stateLock.Release();
+
+                    var incompleteReason = !acquiredStateLock
+                        ? "Timed out waiting for _stateLock during shutdown; final active-session closure could not be guaranteed."
+                        : "Background evaluation did not finish before shutdown deadline; final active-session closure could not be guaranteed.";
+
+                    var recoverySnapshots = _accumulator.SnapshotAllPendingIncludingLiveForRecovery(
+                        DateTimeOffset.UtcNow,
+                        Stopwatch.GetTimestamp(),
+                        SessionEndReason.Shutdown);
+
+                    var incompleteStatus = (evalOutcome == BackgroundWaitOutcome.Canceled && ct.IsCancellationRequested && acquiredStateLock)
+                        ? FlushStatus.Canceled
+                        : FlushStatus.IncompleteClosure;
+
+                    flushResult = new FlushResult(incompleteStatus, 0, 0, incompleteReason, JournaledToDisk: false);
+                    if (recoverySnapshots.Count > 0)
+                        flushResult = PersistRuntimeFailureJournal(recoverySnapshots, flushResult);
+
+                    LogShutdownFailureAndDataLossRisk(flushResult, recoverySnapshots.Count);
+                    _lastFlushResult = flushResult;
+                    UpdateReportedState(TrackingState.Error);
+                    return flushResult;
+                }
+
                 try
                 {
                     _accumulator.ForceCloseCurrent(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), SessionEndReason.Shutdown);
@@ -265,13 +441,131 @@ public sealed class UsageTrackingEngine : IUsageTracker
                     _stateLock.Release();
                 }
 
-                await FlushPendingAsync(ct).ConfigureAwait(false);
+                var flushBudget = RemainingBudget();
+                if (flushBudget < TimeSpan.FromMilliseconds(25))
+                    flushBudget = TimeSpan.FromMilliseconds(25);
+
+                flushResult = await FlushPendingWithDeadlineAsync(flushBudget, ct).ConfigureAwait(false);
+                if (!flushResult.IsSuccess)
+                {
+                    var remaining = _accumulator.SnapshotAllPendingIncludingLiveForRecovery(
+                        DateTimeOffset.UtcNow,
+                        Stopwatch.GetTimestamp(),
+                        SessionEndReason.Shutdown);
+
+                    if (!flushResult.JournaledToDisk &&
+                        flushResult.Status is FlushStatus.Canceled or FlushStatus.TimedOut &&
+                        remaining.Count > 0)
+                    {
+                        flushResult = PersistRuntimeFailureJournal(remaining, flushResult);
+                    }
+
+                    LogShutdownFailureAndDataLossRisk(flushResult, remaining.Count);
+                    _lastFlushResult = flushResult;
+                    UpdateReportedState(TrackingState.Error);
+                    return flushResult;
+                }
             }
+
+            if (loopOutcome != BackgroundWaitOutcome.Completed)
+            {
+                var unclosedMsg = loopOutcome == BackgroundWaitOutcome.Canceled
+                    ? "Background tracking loop was canceled before terminating cleanly."
+                    : "Background tracking loop exceeded the shutdown deadline.";
+                flushResult = new FlushResult(
+                    loopOutcome == BackgroundWaitOutcome.Canceled ? FlushStatus.Canceled : FlushStatus.TimedOut,
+                    flushResult.PersistedCount,
+                    flushResult.AttemptCount,
+                    unclosedMsg,
+                    flushResult.JournaledToDisk);
+                _lastFlushResult = flushResult;
+                UpdateReportedState(TrackingState.Error);
+                return flushResult;
+            }
+
+            _lastFlushResult = flushResult;
             UpdateReportedState(TrackingState.Stopped);
+            return flushResult;
         }
         finally
         {
             _lifecycleLock.Release();
+        }
+    }
+
+    private static void LogShutdownFailureAndDataLossRisk(FlushResult result, int pendingSliceCount)
+    {
+        if (result.JournaledToDisk)
+        {
+            MindTrackLogger.Error(
+                "Tracking",
+                "ShutdownPersistence",
+                $"Shutdown finished with {result.Status} ({result.ErrorMessage}); preserved {pendingSliceCount} pending session slice(s) in durable recovery journal.");
+        }
+        else if (pendingSliceCount > 0)
+        {
+            MindTrackLogger.Error(
+                "Tracking",
+                "ShutdownDataLossRisk",
+                $"CRITICAL DATA LOSS RISK: Shutdown database persistence ({result.Status}: {result.ErrorMessage}) AND recovery journaling both failed; {pendingSliceCount} pending slice(s) could not be saved to disk.");
+        }
+        else
+        {
+            MindTrackLogger.Error(
+                "Tracking",
+                "ShutdownPersistence",
+                $"Shutdown completed with explicit failure {result.Status}: {result.ErrorMessage}");
+        }
+    }
+
+    private enum BackgroundWaitOutcome { Completed, TimedOut, Canceled }
+
+    private static async Task<BackgroundWaitOutcome> WaitForBackgroundTaskAsync(
+        Task? task,
+        TimeSpan timeout,
+        CancellationToken callerCt)
+    {
+        if (task is null || task.IsCompleted)
+            return BackgroundWaitOutcome.Completed;
+
+        // If caller token is already canceled, give already-signaled loop cancellation a brief 50ms grace window
+        // so normal tasks exit cleanly rather than reporting false timeouts.
+        var effectiveWait = callerCt.IsCancellationRequested
+            ? (timeout < TimeSpan.FromMilliseconds(50) ? timeout : TimeSpan.FromMilliseconds(50))
+            : timeout;
+
+        if (effectiveWait <= TimeSpan.Zero)
+            return callerCt.IsCancellationRequested ? BackgroundWaitOutcome.Canceled : BackgroundWaitOutcome.TimedOut;
+
+        try
+        {
+            if (callerCt.IsCancellationRequested)
+            {
+                await task.WaitAsync(effectiveWait).ConfigureAwait(false);
+                return BackgroundWaitOutcome.Completed;
+            }
+
+            using var timeoutCts = new CancellationTokenSource(effectiveWait);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, callerCt);
+            await task.WaitAsync(linked.Token).ConfigureAwait(false);
+            return BackgroundWaitOutcome.Completed;
+        }
+        catch (TimeoutException)
+        {
+            return task.IsCompleted ? BackgroundWaitOutcome.Completed : BackgroundWaitOutcome.Canceled;
+        }
+        catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+        {
+            return task.IsCompleted ? BackgroundWaitOutcome.Completed : BackgroundWaitOutcome.Canceled;
+        }
+        catch (OperationCanceledException)
+        {
+            return task.IsCompleted ? BackgroundWaitOutcome.Completed : BackgroundWaitOutcome.TimedOut;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Tracking", "ShutdownWait", "Background tracking task faulted while draining for shutdown.", ex);
+            return BackgroundWaitOutcome.Completed;
         }
     }
 
@@ -378,51 +672,403 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     public async Task FlushPendingAsync(CancellationToken ct = default)
     {
-        await _flushLock.WaitAsync(ct).ConfigureAwait(false);
+        var result = await FlushPendingWithResultAsync(ct).ConfigureAwait(false);
+        if (result.Status == FlushStatus.Canceled && ct.IsCancellationRequested)
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
+    public Task<FlushResult> FlushPendingWithResultAsync(CancellationToken ct = default) =>
+        FlushPendingWithDeadlineAsync(TimeSpan.MaxValue, ct);
+
+    private async Task<FlushResult> FlushPendingWithDeadlineAsync(TimeSpan timeoutBudget, CancellationToken callerCt)
+    {
+        if (callerCt.IsCancellationRequested)
+        {
+            var canceled = new FlushResult(FlushStatus.Canceled, 0, 0, "Cancellation requested.");
+            _lastFlushResult = canceled;
+            return canceled;
+        }
+
+        if (timeoutBudget <= TimeSpan.Zero)
+        {
+            var timedOut = new FlushResult(FlushStatus.TimedOut, 0, 0, "Shutdown persistence deadline exceeded before flush.");
+            _lastFlushResult = timedOut;
+            return timedOut;
+        }
+
+        var hasTimeout = timeoutBudget != TimeSpan.MaxValue;
+        using var deadlineCts = hasTimeout ? new CancellationTokenSource(timeoutBudget) : null;
+        using var linkedCts = hasTimeout
+            ? CancellationTokenSource.CreateLinkedTokenSource(callerCt, deadlineCts!.Token)
+            : null;
+        var effectiveCt = linkedCts?.Token ?? callerCt;
+        var flushStartMono = Stopwatch.GetTimestamp();
+
+        TimeSpan RemainingFlushBudget()
+        {
+            if (!hasTimeout) return TimeSpan.MaxValue;
+            var rem = timeoutBudget - Stopwatch.GetElapsedTime(flushStartMono);
+            return rem > TimeSpan.Zero ? rem : TimeSpan.Zero;
+        }
+
         try
         {
+            await _flushLock.WaitAsync(effectiveCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+        {
+            var canceled = new FlushResult(FlushStatus.Canceled, 0, 0, "Flush lock wait canceled.");
+            _lastFlushResult = canceled;
+            return canceled;
+        }
+        catch (OperationCanceledException)
+        {
+            _backgroundWorkUnsafeToDispose = true;
+            var timedOut = new FlushResult(FlushStatus.TimedOut, 0, 0, "Timed out waiting for active flush lock during shutdown.");
+            _lastFlushResult = timedOut;
+            return timedOut;
+        }
+
+        try
+        {
+            if (_startupJournalPending)
+            {
+                try
+                {
+                    await ReplayRecoveryJournalAsync(effectiveCt).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+                {
+                    var canceled = new FlushResult(FlushStatus.Canceled, 0, 0, "Recovery journal replay canceled.");
+                    _lastFlushResult = canceled;
+                    return canceled;
+                }
+                catch (OperationCanceledException)
+                {
+                    var timedOut = new FlushResult(FlushStatus.TimedOut, 0, 0, "Recovery journal replay timed out.");
+                    _lastFlushResult = timedOut;
+                    return timedOut;
+                }
+            }
+
             var items = _accumulator.SnapshotForFlush();
             if (items.Count == 0)
-                return;
+            {
+                var empty = new FlushResult(FlushStatus.Empty, 0, 0, null);
+                _lastFlushResult = empty;
+                return empty;
+            }
 
-            try
+            var sessions = items.Select(i => i.Snapshot).ToList();
+            Exception? lastException = null;
+            var isTransient = true;
+
+            for (var attempt = 1; attempt <= MaxFlushRetryAttempts; attempt++)
             {
-                var sessions = items.Select(i => i.Snapshot).ToList();
-                await _usageRepository.PersistSessionsBatchAsync(sessions, ct).ConfigureAwait(false);
-                _accumulator.MarkFlushed(items);
-                Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
-                var hadFlushFailure = _consecutiveFlushFailures > 0;
-                _consecutiveFlushFailures = 0;
-                if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isOnBreak && !_isLocked && !_isSuspended)
+                try
                 {
-                    var fg = _latestForeground;
-                    var eval = _idleDetector.EvaluateIdle(
-                        TimeSpan.FromSeconds(Math.Max(15, _settings.IdleThresholdSeconds)),
-                        _settings.KeepActiveDuringMedia,
-                        fg?.ProcessId ?? 0,
-                        fg?.ExecutableName);
-                    var recoveryState = eval.MeasurementUnavailable
-                        ? TrackingState.Unknown
-                        : (eval.IsIdle ? TrackingState.Idle : TrackingState.Active);
-                    UpdateReportedState(recoveryState);
+                    effectiveCt.ThrowIfCancellationRequested();
+                    var persistTask = _usageRepository.PersistSessionsBatchAsync(sessions, effectiveCt);
+                    if (hasTimeout)
+                    {
+                        var stepRem = RemainingFlushBudget();
+                        if (stepRem <= TimeSpan.Zero)
+                            throw new TimeoutException("Shutdown persistence deadline expired.");
+                        await persistTask.WaitAsync(stepRem, callerCt).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await persistTask.ConfigureAwait(false);
+                    }
+
+                    _accumulator.MarkFlushed(items);
+                    Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
+                    if (_runtimeJournalActive && !_startupJournalPending)
+                    {
+                        _recoveryJournal?.RemoveAfterConfirmedPersist();
+                        _runtimeJournalActive = false;
+                        _lastJournalSignature = default;
+                    }
+                    var hadFlushFailure = _consecutiveFlushFailures > 0;
+                    _consecutiveFlushFailures = 0;
+
+                    if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isOnBreak && !_isLocked && !_isSuspended)
+                    {
+                        var fg = _latestForeground;
+                        var eval = _idleDetector.EvaluateIdle(
+                            TimeSpan.FromSeconds(Math.Max(15, _settings.IdleThresholdSeconds)),
+                            _settings.KeepActiveDuringMedia,
+                            fg?.ProcessId ?? 0,
+                            fg?.ExecutableName);
+                        var recoveryState = eval.MeasurementUnavailable
+                            ? TrackingState.Unknown
+                            : (eval.IsIdle ? TrackingState.Idle : TrackingState.Active);
+                        UpdateReportedState(recoveryState);
+                    }
+
+                    var okResult = new FlushResult(FlushStatus.Persisted, sessions.Count, attempt, null);
+                    _lastFlushResult = okResult;
+                    UsageDataFlushed?.Invoke(this, EventArgs.Empty);
+                    return okResult;
                 }
-                UsageDataFlushed?.Invoke(this, EventArgs.Empty);
+                catch (TimeoutException)
+                {
+                    _backgroundWorkUnsafeToDispose = true;
+                    var timedOut = new FlushResult(FlushStatus.TimedOut, 0, attempt, "Database persistence timed out past shutdown deadline.");
+                    timedOut = PersistRuntimeFailureJournal(sessions, timedOut);
+                    _lastFlushResult = timedOut;
+                    return timedOut;
+                }
+                catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+                {
+                    var canceled = new FlushResult(FlushStatus.Canceled, 0, attempt, "Flush canceled.");
+                    _lastFlushResult = canceled;
+                    return canceled;
+                }
+                catch (OperationCanceledException)
+                {
+                    var timedOut = new FlushResult(FlushStatus.TimedOut, 0, attempt, "Database persistence timed out past shutdown deadline.");
+                    timedOut = PersistRuntimeFailureJournal(sessions, timedOut);
+                    _lastFlushResult = timedOut;
+                    return timedOut;
+                }
+                catch (Exception ex)
+                {
+                    lastException = ex;
+                    isTransient = IsTransientPersistenceException(ex);
+                    MindTrackLogger.Error(
+                        "Tracking",
+                        "DatabaseFlush",
+                        $"Batch flush failed on attempt {attempt}/{MaxFlushRetryAttempts} ({(isTransient ? "transient" : "permanent")}).",
+                        ex);
+
+                    if (!isTransient || attempt >= MaxFlushRetryAttempts)
+                    {
+                        _consecutiveFlushFailures++;
+                        var failStatus = isTransient ? FlushStatus.TransientFailure : FlushStatus.PermanentFailure;
+                        UpdateReportedState(!isTransient || _consecutiveFlushFailures >= 3 ? TrackingState.Error : TrackingState.Recovering);
+                        var failResult = new FlushResult(failStatus, 0, attempt, ex.Message);
+                        failResult = PersistRuntimeFailureJournal(sessions, failResult);
+                        _lastFlushResult = failResult;
+                        return failResult;
+                    }
+
+                    UpdateReportedState(TrackingState.Recovering);
+                    if (_flushRetryBaseDelay > TimeSpan.Zero)
+                    {
+                        var rawDelayMs = Math.Min(2000, _flushRetryBaseDelay.TotalMilliseconds * (1 << (attempt - 1)));
+                        var delaySpan = TimeSpan.FromMilliseconds(rawDelayMs);
+                        if (hasTimeout)
+                        {
+                            var rem = RemainingFlushBudget();
+                            if (rem <= TimeSpan.Zero)
+                            {
+                                var timedOut = new FlushResult(FlushStatus.TimedOut, 0, attempt, "Shutdown deadline reached before retry.");
+                                timedOut = PersistRuntimeFailureJournal(sessions, timedOut);
+                                _lastFlushResult = timedOut;
+                                return timedOut;
+                            }
+                            if (delaySpan > rem)
+                                delaySpan = rem;
+                        }
+
+                        try
+                        {
+                            await Task.Delay(delaySpan, effectiveCt).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+                        {
+                            var canceled = new FlushResult(FlushStatus.Canceled, 0, attempt, "Flush retry canceled.");
+                            _lastFlushResult = canceled;
+                            return canceled;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            var timedOut = new FlushResult(FlushStatus.TimedOut, 0, attempt, "Shutdown deadline reached during retry backoff.");
+                            timedOut = PersistRuntimeFailureJournal(sessions, timedOut);
+                            _lastFlushResult = timedOut;
+                            return timedOut;
+                        }
+                    }
+                }
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _consecutiveFlushFailures++;
-                MindTrackLogger.Error("Tracking", "DatabaseFlush", $"Batch flush failed (attempt #{_consecutiveFlushFailures}).", ex);
-                UpdateReportedState(_consecutiveFlushFailures >= 3 ? TrackingState.Error : TrackingState.Recovering);
-            }
+
+            var fallbackFail = new FlushResult(
+                isTransient ? FlushStatus.TransientFailure : FlushStatus.PermanentFailure,
+                0,
+                MaxFlushRetryAttempts,
+                lastException?.Message ?? "Flush failed.");
+            fallbackFail = PersistRuntimeFailureJournal(sessions, fallbackFail);
+            _lastFlushResult = fallbackFail;
+            return fallbackFail;
         }
         finally
         {
             _flushLock.Release();
         }
+    }
+
+    private FlushResult PersistRuntimeFailureJournal(IReadOnlyList<UsageSession> sessions, FlushResult baseResult)
+    {
+        if (sessions.Count == 0 || _recoveryJournal is null)
+            return baseResult with { JournaledToDisk = false };
+
+        var maxEndUtc = sessions.Max(s => s.EndUtc);
+        var signature = (
+            sessions.Count,
+            sessions.Sum(s => (long)s.ActiveSeconds),
+            sessions.Sum(s => (long)s.IdleSeconds),
+            maxEndUtc);
+
+        if (_runtimeJournalActive && !_startupJournalPending && signature == _lastJournalSignature && _recoveryJournal.Exists)
+        {
+            return baseResult with { JournaledToDisk = true };
+        }
+
+        // Generation-based journal safely merges any committed prior generation with these pending slices
+        // while keeping the prior generation intact if staging, promotion, or manifest commit fails.
+        var writeResult = _recoveryJournal.TryWriteAtomicWithResult(sessions);
+        if (writeResult.Success)
+        {
+            _runtimeJournalActive = true;
+            _lastJournalSignature = signature;
+            MindTrackLogger.Warning(
+                "Tracking",
+                "RuntimeJournal",
+                $"Database flush failed; preserved {writeResult.SavedEntries} session slice(s) in recovery journal.");
+            return baseResult with { JournaledToDisk = true };
+        }
+
+        var detail = writeResult.ErrorMessage ?? "Recovery journal write failed.";
+        MindTrackLogger.Error("Tracking", "RuntimeJournal", $"Database flush failed and recovery journal write failed: {detail}");
+        return baseResult with
+        {
+            JournaledToDisk = false,
+            ErrorMessage = string.IsNullOrWhiteSpace(baseResult.ErrorMessage)
+                ? detail
+                : $"{baseResult.ErrorMessage} (Journal: {detail})"
+        };
+    }
+
+    private async Task ReplayRecoveryJournalAsync(CancellationToken ct)
+    {
+        if (_recoveryJournal is null || !_recoveryJournal.Exists)
+        {
+            _startupJournalPending = false;
+            return;
+        }
+
+        _startupJournalPending = true;
+        var (entries, preservedInvalid) = _recoveryJournal.LoadForRecovery();
+        if (entries.Count == 0)
+        {
+            _startupJournalPending = _recoveryJournal.Exists;
+            if (preservedInvalid)
+                MindTrackLogger.Warning("Tracking", "RecoveryReplay", "Recovery journal contained no valid entries; corrupt file preserved.");
+            return;
+        }
+
+        try
+        {
+            var resolvedByExe = new Dictionary<string, AppRecord>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
+            {
+                if (!resolvedByExe.ContainsKey(entry.ExecutableName))
+                {
+                    if (_appCache.TryGetValue(entry.ExecutableName, out var cached))
+                    {
+                        resolvedByExe[entry.ExecutableName] = cached;
+                    }
+                    else
+                    {
+                        var cat = entry.Category != AppCategory.Neutral
+                            ? entry.Category
+                            : AppCategorizer.GetDefaultCategory(entry.ExecutableName);
+                        var app = await _usageRepository.UpsertApplicationAsync(
+                            entry.ExecutableName,
+                            entry.DisplayName,
+                            entry.ExecutablePath,
+                            cat,
+                            entry.EndUtc,
+                            ct).ConfigureAwait(false);
+                        _appCache[app.ExecutableName] = app;
+                        resolvedByExe[entry.ExecutableName] = app;
+                    }
+                }
+            }
+
+            var sessions = entries
+                .Where(e => resolvedByExe.ContainsKey(e.ExecutableName))
+                .Select(e =>
+                {
+                    var app = resolvedByExe[e.ExecutableName];
+                    return new UsageSession
+                    {
+                        SessionGroupId = e.SessionGroupId,
+                        AppId = app.Id,
+                        ExecutableName = app.ExecutableName,
+                        DisplayName = app.DisplayName,
+                        ExecutablePath = app.ExecutablePath,
+                        Category = app.Category,
+                        StartUtc = e.StartUtc,
+                        EndUtc = e.EndUtc,
+                        LocalDate = e.LocalDate,
+                        LocalHour = e.LocalHour,
+                        ActiveSeconds = e.ActiveSeconds,
+                        IdleSeconds = e.IdleSeconds,
+                        EndReason = e.EndReason,
+                        AllowMetricOverwrite = e.AllowMetricOverwrite
+                    };
+                })
+                .ToList();
+
+            if (sessions.Count > 0)
+            {
+                await _usageRepository.PersistSessionsBatchAsync(sessions, ct).ConfigureAwait(false);
+                _recoveryJournal.RemoveAfterConfirmedPersist();
+                _startupJournalPending = false;
+                MindTrackLogger.Info("Tracking", "RecoveryReplay", $"Recovered {sessions.Count} session slice(s) from recovery journal.");
+            }
+            else
+            {
+                _startupJournalPending = _recoveryJournal.Exists;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Tracking", "RecoveryReplay", "Failed replaying shutdown recovery journal; journal preserved on disk.", ex);
+        }
+    }
+
+    private static bool IsTransientPersistenceException(Exception ex)
+    {
+        if (ex is DbException dbEx)
+        {
+            var codeProp = dbEx.GetType().GetProperty("SqliteErrorCode");
+            var sqliteCode = codeProp?.GetValue(dbEx) is int c ? c : dbEx.ErrorCode;
+            // SQLITE_FULL (13), SQLITE_READONLY (8), SQLITE_CORRUPT (11), SQLITE_CANTOPEN (14), SQLITE_AUTH (23), SQLITE_NOTADB (26) are permanent.
+            return sqliteCode is not (8 or 11 or 13 or 14 or 23 or 26);
+        }
+
+        if (ex is IOException ioEx)
+        {
+            const int hrDiskFull = unchecked((int)0x80070070);
+            const int hrHandleDiskFull = unchecked((int)0x80070027);
+            if (ioEx.HResult == hrDiskFull || ioEx.HResult == hrHandleDiskFull)
+                return false;
+            return true;
+        }
+
+        if (ex is UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            return false;
+
+        return true;
     }
 
     public async Task<DashboardSnapshot> GetDashboardSnapshotAsync(DateOnly date, CancellationToken ct = default)
@@ -820,10 +1466,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
             if (hasAppOverride)
                 _latestForeground = appOverride;
 
-            var requiresAdjustmentFlush = await EvaluateStateAsync(wallNowUtc, monotonicTicks, CancellationToken.None).ConfigureAwait(false);
+            var evalCt = _evalCancelCts?.Token ?? CancellationToken.None;
+            var requiresAdjustmentFlush = await EvaluateStateAsync(wallNowUtc, monotonicTicks, evalCt).ConfigureAwait(false);
             if ((flushImmediately || requiresAdjustmentFlush) && !_stopping && !_disposed)
             {
-                await FlushPendingAsync(CancellationToken.None).ConfigureAwait(false);
+                await FlushPendingAsync(evalCt).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -1002,19 +1649,38 @@ public sealed class UsageTrackingEngine : IUsageTracker
                string.Equals(a.ExecutableName, b.ExecutableName, StringComparison.OrdinalIgnoreCase);
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
+    {
+        Task disposeTask;
+        lock (_stopSync)
+        {
+            if (_disposeTask is not null)
+                return new ValueTask(_disposeTask);
+
+            disposeTask = DisposeCoreAsync();
+            _disposeTask = disposeTask;
+        }
+        return new ValueTask(disposeTask);
+    }
+
+    private async Task DisposeCoreAsync()
     {
         if (_disposed)
             return;
 
-        await StopAsync().ConfigureAwait(false);
+        await StopWithResultAsync().ConfigureAwait(false);
         _disposed = true;
         if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
         {
             disposableSettings.Dispose();
         }
-        _flushLock.Dispose();
-        _stateLock.Dispose();
-        _lifecycleLock.Dispose();
+
+        // Only dispose synchronization primitives when no timed-out background tasks remain in flight.
+        if (!_backgroundWorkUnsafeToDispose)
+        {
+            _flushLock.Dispose();
+            _stateLock.Dispose();
+            _lifecycleLock.Dispose();
+        }
     }
 }

@@ -125,7 +125,7 @@ public sealed class WindowProcessResolver
 
         try
         {
-            var buffer = new char[1024];
+            var buffer = new char[2048];
             var size = (uint)buffer.Length;
             if (NativeMethods.QueryFullProcessImageName(handle, 0, buffer, ref size) && size > 0)
             {

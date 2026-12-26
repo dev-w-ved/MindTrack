@@ -294,7 +294,10 @@ public sealed class Win32EventHost : IForegroundMonitor, ISystemEventMonitor
 
                 if (hook == IntPtr.Zero)
                 {
-                    _initError = "SetWinEventHook(EVENT_SYSTEM_FOREGROUND) returned NULL.";
+                    var err = Marshal.GetLastWin32Error();
+                    _initError = err != 0
+                        ? $"SetWinEventHook(EVENT_SYSTEM_FOREGROUND) returned NULL: {new Win32Exception(err).Message} (0x{err:X})"
+                        : "SetWinEventHook(EVENT_SYSTEM_FOREGROUND) returned NULL.";
                     return;
                 }
                 _winEventHook = hook;

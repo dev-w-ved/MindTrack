@@ -44,5 +44,14 @@ Desktop.ini
 
 # IDE and temporary files
 .vscode/
+.idea/
+*.DotSettings.user
 *.tmp
 *.bak
+*.old
+*.cache
+
+# Local development configuration and secrets
+appsettings.Development.json
+appsettings.*.local.json
+*.secrets.json
