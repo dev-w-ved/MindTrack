@@ -33,7 +33,9 @@ public sealed class RemediationRegressionTests : IDisposable
     public void SessionTimeAccumulator_BackwardMonotonicAndUwpJournalRoundTrip_PreserveIdentityAndTiming()
     {
         var acc = new SessionTimeAccumulator();
-        var t0 = DateTimeOffset.UtcNow;
+        // Pin inside a single local hour (xx:10:00) so +25s never flakes at top-of-hour boundaries.
+        var nowLocal = DateTimeOffset.Now;
+        var t0 = new DateTimeOffset(nowLocal.Year, nowLocal.Month, nowLocal.Day, 12, 10, 0, nowLocal.Offset);
         var mono0 = Stopwatch.GetTimestamp();
         var uwpApp = new AppRecord
         {

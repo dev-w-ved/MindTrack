@@ -58,13 +58,13 @@
     </Window.Resources>
 
     <Grid x:Name="RootLayoutGrid">
-        <Grid>
+        <Grid IsEnabled="{Binding IsShellInteractive}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="{Binding SidebarWidth}"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Collapsible Midnight Navy Navigation Rail -->
+            <!-- Collapsible Navigation Rail -->
             <Border Grid.Column="0"
                     Background="{DynamicResource SidebarBackgroundBrush}"
                     BorderBrush="{DynamicResource SubtleDividerBrush}"
@@ -372,6 +372,7 @@
 
         <!-- Daily Goal Editor Modal -->
         <Grid Background="{DynamicResource ModalScrimBrush}"
+              KeyboardNavigation.TabNavigation="Cycle"
               AutomationProperties.Name="Daily Goal Editor Dialog"
               Visibility="{Binding IsGoalModalOpen, Converter={StaticResource BoolToVis}}">
             <Border Style="{StaticResource HeroSurfaceCardStyle}"
@@ -411,11 +412,13 @@
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource SecondaryButtonStyle}"
                                 Content="Cancel"
+                                IsCancel="True"
                                 Command="{Binding CloseGoalModalCommand}"
                                 AutomationProperties.Name="Cancel Goal Changes"
                                 Margin="0,0,8,0"/>
                         <Button Style="{StaticResource PrimaryButtonStyle}"
                                 Content="Save Goal"
+                                IsDefault="True"
                                 Command="{Binding SaveGoalCommand}"
                                 AutomationProperties.Name="Save Daily Goal"/>
                     </StackPanel>
@@ -425,6 +428,7 @@
 
         <!-- Mindful Break Countdown Overlay -->
         <Grid Background="{DynamicResource ModalScrimBrush}"
+              KeyboardNavigation.TabNavigation="Cycle"
               AutomationProperties.Name="Mindful Break Countdown Overlay"
               Visibility="{Binding IsBreakModalOpen, Converter={StaticResource BoolToVis}}">
             <Border Style="{StaticResource HeroSurfaceCardStyle}"
@@ -514,6 +518,7 @@
 
         <!-- First-Run Privacy Notice & Tracking Consent Modal -->
         <Grid Background="{DynamicResource StrongModalScrimBrush}"
+              KeyboardNavigation.TabNavigation="Cycle"
               AutomationProperties.Name="Welcome and Privacy Consent Dialog"
               Visibility="{Binding IsOnboardingOpen, Converter={StaticResource BoolToVis}}">
             <Border Style="{StaticResource HeroSurfaceCardStyle}"
@@ -525,7 +530,7 @@
                     Padding="24">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
-                        <Image Source="pack://application:,,,/MindTrack;component/Assets/Branding/tyme-logo-dark.png"
+                        <Image Source="{DynamicResource TymeLogoImage}"
                                Height="92"
                                HorizontalAlignment="Left"
                                Stretch="Uniform"

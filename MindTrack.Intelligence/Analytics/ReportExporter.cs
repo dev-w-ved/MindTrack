@@ -51,7 +51,10 @@ public static class ReportExporter
 
     private static async Task WriteFileAtomicallyAsync(string targetPath, byte[] bytes, CancellationToken ct)
     {
-        var dir = Path.GetDirectoryName(targetPath) ?? ".";
+        var dir = Path.GetDirectoryName(targetPath);
+        if (string.IsNullOrWhiteSpace(dir))
+            dir = ".";
+        Directory.CreateDirectory(dir);
         var tmpPath = Path.Combine(dir, $".export-{Guid.NewGuid():N}.tmp");
         try
         {
@@ -261,7 +264,10 @@ public static class ReportExporter
             WriteAscii(ms,
                 $"trailer\n<< /Size {objects.Count + 1} /Root 1 0 R >>\nstartxref\n{xrefOffset}\n%%EOF\n");
 
-            var dir = Path.GetDirectoryName(filePath) ?? ".";
+            var dir = Path.GetDirectoryName(filePath);
+            if (string.IsNullOrWhiteSpace(dir))
+                dir = ".";
+            Directory.CreateDirectory(dir);
             var tmpPath = Path.Combine(dir, $".pdf-export-{Guid.NewGuid():N}.tmp");
             try
             {

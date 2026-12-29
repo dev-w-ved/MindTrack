@@ -17,7 +17,7 @@ TYME is a Windows digital wellbeing application that helps you understand and ma
 - **SQLite Persistence**:
   - Local-first database at `%LocalAppData%\MindTrack\mindtrack.db` using `Microsoft.Data.Sqlite` in WAL mode, with versioned `SchemaMigrations`, indexed tables (`Applications`, `UsageSessions`, `DailyUsage`, `FocusSessions`, `UserSettings`), CSV export, and online SQLite backup.
 - **Modern WPF UI & System Tray Integration**:
-  - Default Dark theme (`#101114` / `#15171B` / `#1C1F25` / `#8B7CFF` / `#54D6B5`) and Light theme with live runtime switching.
+  - Obsidian Dark theme (`#101010` / `#141414` / `#171717` with `#C4F06A` Electric Lime accent) and Warm Stone Light theme (`#F7F7F7` / `#FFFFFF` with `#4D7C0F` Botanical Lime accent) with live runtime switching.
   - Collapsible left sidebar with 9 sections (`Overview`, `Screen Time`, `Applications`, `Websites`, `Focus`, `Limits`, `Breaks`, `Insights`, `Settings`).
   - Overview dashboard with Today's Active vs Elapsed Screen Time, Yesterday comparison, Daily Goal progress, Usage Summary segmented bar, Top 5 Most Used Applications with real extracted icons, LiveCharts2 hourly activity graph, data-backed Smart Insights, and Quick Actions.
   - Lightweight Win32 `Shell_NotifyIconW` system tray integration (`Open TYME`, `View Today's Screen Time`, `Start Focus Mode`, `Pause/Resume Tracking`, `Exit Application`).
@@ -59,11 +59,14 @@ TYME is a Windows digital wellbeing application that helps you understand and ma
 ## Supported Systems & Release Packaging
 
 - **Supported Operating Systems**: Windows 10 (version 1809+) and Windows 11 (x64). Responsive layout supporting displays from 1366×768 up to 2560×1440 across standard Windows DPI scaling (100%–200%).
-- **Version & Code Signing**: Single source-of-truth version (`0.1.0`) is defined in [Directory.Build.props](Directory.Build.props) (`MindTrackVersion`) and propagated automatically to all assemblies, `MindTrack.NativeHost`, the portable ZIP, manifest JSON, and `MindTrack.iss`. To sign release artifacts in CI or a release environment without storing secrets in the repo, provision `MINDTRACK_SIGN_CERT_THUMBPRINT` (Windows Cert Store) or `MINDTRACK_SIGN_PFX_PATH` + `MINDTRACK_SIGN_PFX_PASSWORD` and pass `-RequireSigning`.
+- **Version & Code Signing**: Single source-of-truth version (`0.1.0`) is defined in [Directory.Build.props](Directory.Build.props) (`MindTrackVersion`) and propagated automatically to all assemblies, `MindTrack.NativeHost`, the portable ZIP, manifest JSON, and `MindTrack.iss`. Production releases in [Installer/Build-Release.ps1](Installer/Build-Release.ps1) **require** valid Authenticode signing credentials via `MINDTRACK_SIGN_CERT_THUMBPRINT` (Windows Cert Store) or `MINDTRACK_SIGN_PFX_PATH` + `MINDTRACK_SIGN_PFX_PASSWORD` and verify both signature chain and expected signer certificate identity. For local development/testing only, pass `-AllowUnsignedDevelopmentBuild` (which clearly marks artifacts and manifests as `UNSIGNED-DEV` and never runs if signing credentials fail).
 
 ```powershell
-# Run tests, build Portable ZIP + SHA-256 manifest (plus Inno Setup .exe if Inno Setup 6 is installed)
+# Production release (Authenticode certificate required; fails if missing or invalid)
 powershell -ExecutionPolicy Bypass -File .\Installer\Build-Release.ps1 -Version 0.1.0
+
+# Development-only unsigned build (explicit opt-in; outputs are tagged UNSIGNED-DEV)
+powershell -ExecutionPolicy Bypass -File .\Installer\Build-Release.ps1 -Version 0.1.0 -AllowUnsignedDevelopmentBuild
 ```
 
 ## Troubleshooting & Known Limitations

@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -13,23 +15,80 @@ internal static class Program
 
     private static async Task Main(string[] args)
     {
-        if (args.Length > 0)
+        if (args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]))
         {
-            var first = args[0];
-            if (!string.IsNullOrWhiteSpace(first) &&
-                (!first.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
-                 !first.EndsWith("/", StringComparison.Ordinal) ||
-                 first.Length != "chrome-extension://".Length + 32 + 1))
+            if (!IsValidExtensionOrigin(args[0]))
             {
                 Environment.ExitCode = 2;
                 return;
             }
         }
 
+        EnsurePrivateLogDirectoryAcl();
+
         using var stdin = Console.OpenStandardInput();
         using var stdout = Console.OpenStandardOutput();
         await using var bridge = new PersistentPipeBridgeClient(PipeName);
         await RunMessageLoopAsync(stdin, stdout, bridge).ConfigureAwait(false);
+    }
+
+    internal static bool IsValidExtensionOrigin(string? origin)
+    {
+        const string prefix = "chrome-extension://";
+        if (string.IsNullOrWhiteSpace(origin))
+            return false;
+
+        var trimmed = origin.Trim();
+        if (!trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            !trimmed.EndsWith("/", StringComparison.Ordinal) ||
+            trimmed.Length != prefix.Length + 32 + 1)
+        {
+            return false;
+        }
+
+        for (var i = prefix.Length; i < trimmed.Length - 1; i++)
+        {
+            var ch = char.ToLowerInvariant(trimmed[i]);
+            if (ch is < 'a' or > 'p')
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void EnsurePrivateLogDirectoryAcl()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        try
+        {
+            var baseDir = Path.GetDirectoryName(IpcChannelProtocol.ResolveDefaultSecretPath())!;
+            var logDir = Path.Combine(baseDir, "logs");
+            Directory.CreateDirectory(logDir);
+            var userSid = WindowsIdentity.GetCurrent().User;
+            if (userSid is null)
+                return;
+
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var di = new DirectoryInfo(logDir);
+            var security = di.GetAccessControl();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            foreach (FileSystemAccessRule existingRule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                security.RemoveAccessRuleSpecific(existingRule);
+            }
+            const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(adminSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            di.SetAccessControl(security);
+        }
+        catch
+        {
+            // Native host logging ACL hardening must never block IPC startup.
+        }
     }
 
     internal static async Task RunMessageLoopAsync(

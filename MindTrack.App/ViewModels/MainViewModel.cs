@@ -215,7 +215,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public Func<Task>? OnOnboardingAcceptedAsync { get; set; }
     public Func<Task>? OnOnboardingDeclinedAsync { get; set; }
 
-    public bool IsOnboardingOpen { get => _isOnboardingOpen; private set => SetProperty(ref _isOnboardingOpen, value); }
+    public bool IsOnboardingOpen
+    {
+        get => _isOnboardingOpen;
+        private set
+        {
+            if (SetProperty(ref _isOnboardingOpen, value))
+                OnPropertyChanged(nameof(IsShellInteractive));
+        }
+    }
     public bool OnboardingEnableAppTracking { get => _onboardingEnableAppTracking; set => SetProperty(ref _onboardingEnableAppTracking, value); }
     public bool OnboardingEnableWebsiteTracking { get => _onboardingEnableWebsiteTracking; set => SetProperty(ref _onboardingEnableWebsiteTracking, value); }
     public int OnboardingDailyGoalMinutes
@@ -305,8 +313,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsGoalModalOpen
     {
         get => _isGoalModalOpen;
-        set => SetProperty(ref _isGoalModalOpen, value);
+        set
+        {
+            if (SetProperty(ref _isGoalModalOpen, value))
+                OnPropertyChanged(nameof(IsShellInteractive));
+        }
     }
+
+    public bool IsShellInteractive => !IsGoalModalOpen && !IsBreakModalOpen && !IsOnboardingOpen;
 
     public int GoalEditorMinutes
     {
@@ -324,7 +338,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public bool IsBreakModalOpen
     {
         get => _isBreakModalOpen;
-        private set => SetProperty(ref _isBreakModalOpen, value);
+        private set
+        {
+            if (SetProperty(ref _isBreakModalOpen, value))
+                OnPropertyChanged(nameof(IsShellInteractive));
+        }
     }
 
     public string BreakCountdownText
@@ -491,23 +509,32 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            if (_tracker.IsOnBreak)
+            try
             {
-                var remSpan = System.Diagnostics.Stopwatch.GetElapsedTime(System.Diagnostics.Stopwatch.GetTimestamp(), _breakEndMonoTicks);
-                _breakSecondsRemaining = remSpan > TimeSpan.Zero ? (int)Math.Ceiling(remSpan.TotalSeconds) : 0;
-            }
-            else
-            {
-                _breakSecondsRemaining = 0;
-            }
+                if (_tracker.IsOnBreak)
+                {
+                    var remSpan = System.Diagnostics.Stopwatch.GetElapsedTime(System.Diagnostics.Stopwatch.GetTimestamp(), _breakEndMonoTicks);
+                    _breakSecondsRemaining = remSpan > TimeSpan.Zero ? (int)Math.Ceiling(remSpan.TotalSeconds) : 0;
+                }
+                else
+                {
+                    _breakSecondsRemaining = 0;
+                }
 
-            if (_breakSecondsRemaining <= 0)
-            {
-                await EndBreakAsync();
+                if (_breakSecondsRemaining <= 0)
+                {
+                    await EndBreakAsync();
+                }
+                else
+                {
+                    UpdateBreakCountdownText();
+                }
             }
-            else
+            catch (Exception ex)
             {
-                UpdateBreakCountdownText();
+                MindTrackLogger.Error("UI", "BreakTimer", "Failed processing break countdown tick.", ex);
+                _breakTimer?.Stop();
+                IsBreakModalOpen = false;
             }
         };
         _breakTimer.Start();

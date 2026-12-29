@@ -168,29 +168,37 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async Task ReloadRulesAsync(CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(_utcNowProvider().ToLocalTime().DateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        await _limitsRepository.ResetDailyStatesIfNeededAsync(today, ct).ConfigureAwait(false);
-
-        var limits = await _limitsRepository.GetAllLimitsAsync(ct).ConfigureAwait(false);
-        var breaks = await _breaksRepository.GetAllBreakRulesAsync(ct).ConfigureAwait(false);
-
-        await _sync.WaitAsync(ct).ConfigureAwait(false);
+        await _tickGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            _lastCheckedLocalDate = today;
-            _limitRules = limits.ToArray();
-            _breakRules = breaks.ToArray();
+            var today = DateOnly.FromDateTime(_utcNowProvider().ToLocalTime().DateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            await _limitsRepository.ResetDailyStatesIfNeededAsync(today, ct).ConfigureAwait(false);
 
-            var validRuleIds = _breakRules.Select(r => r.Id).ToHashSet();
-            foreach (var key in _breakActiveSeconds.Keys.Where(k => !validRuleIds.Contains(k)).ToList())
-                _breakActiveSeconds.TryRemove(key, out _);
+            var limits = await _limitsRepository.GetAllLimitsAsync(ct).ConfigureAwait(false);
+            var breaks = await _breaksRepository.GetAllBreakRulesAsync(ct).ConfigureAwait(false);
 
-            foreach (var rule in _breakRules)
-                _breakActiveSeconds.TryAdd(rule.Id, 0);
+            await _sync.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                _lastCheckedLocalDate = today;
+                _limitRules = limits.ToArray();
+                _breakRules = breaks.ToArray();
+
+                var validRuleIds = _breakRules.Select(r => r.Id).ToHashSet();
+                foreach (var key in _breakActiveSeconds.Keys.Where(k => !validRuleIds.Contains(k)).ToList())
+                    _breakActiveSeconds.TryRemove(key, out _);
+
+                foreach (var rule in _breakRules)
+                    _breakActiveSeconds.TryAdd(rule.Id, 0);
+            }
+            finally
+            {
+                _sync.Release();
+            }
         }
         finally
         {
-            _sync.Release();
+            _tickGate.Release();
         }
     }
 
@@ -223,7 +231,7 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
                 var lookupKey = ResolveLookupKey(rule);
                 var used = rule.TargetType == LimitTargetType.Application
                     ? activeByApp.GetValueOrDefault(lookupKey, 0)
-                    : activeByDomain.GetValueOrDefault(lookupKey, 0);
+                    : SumMatchingDomainSeconds(activeByDomain, lookupKey);
                 var effectiveSec = rule.EffectiveLimitMinutes * 60.0;
                 var ratio = effectiveSec > 0 ? used / effectiveSec : 0.0;
                 var state = ComputeWarningState(ratio);
@@ -251,13 +259,23 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async Task SnoozeBreakAsync(long ruleId, int snoozeMinutes = 5, CancellationToken ct = default)
     {
-        var rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
-        if (rule is null)
-            return;
+        BreakRule? rule;
+        DateTimeOffset nowUtc;
+        await _tickGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
+            if (rule is null)
+                return;
 
-        var nowUtc = _utcNowProvider();
-        _snoozedUntilUtc[ruleId] = nowUtc.AddMinutes(Math.Max(1, snoozeMinutes));
-        _breakActiveSeconds[ruleId] = Math.Max(0, (rule.IntervalMinutes * 60) - 10);
+            nowUtc = _utcNowProvider();
+            _snoozedUntilUtc[ruleId] = nowUtc.AddMinutes(Math.Max(1, snoozeMinutes));
+            _breakActiveSeconds[ruleId] = Math.Max(0, (rule.IntervalMinutes * 60) - 10);
+        }
+        finally
+        {
+            _tickGate.Release();
+        }
 
         await _breaksRepository.RecordBreakActionAsync(new BreakHistoryRecord
         {
@@ -273,14 +291,24 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async Task CompleteBreakAsync(long ruleId, CancellationToken ct = default)
     {
-        var rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
-        if (rule is null)
-            return;
+        BreakRule? rule;
+        DateTimeOffset nowUtc;
+        await _tickGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
+            if (rule is null)
+                return;
 
-        _breakActiveSeconds[ruleId] = 0;
-        _snoozedUntilUtc.TryRemove(ruleId, out _);
+            _breakActiveSeconds[ruleId] = 0;
+            _snoozedUntilUtc.TryRemove(ruleId, out _);
+            nowUtc = _utcNowProvider();
+        }
+        finally
+        {
+            _tickGate.Release();
+        }
 
-        var nowUtc = _utcNowProvider();
         await _breaksRepository.RecordBreakActionAsync(new BreakHistoryRecord
         {
             RuleId = rule.Id,
@@ -295,14 +323,24 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
 
     public async Task DismissBreakAsync(long ruleId, CancellationToken ct = default)
     {
-        var rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
-        if (rule is null)
-            return;
+        BreakRule? rule;
+        DateTimeOffset nowUtc;
+        await _tickGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
+            if (rule is null)
+                return;
 
-        _breakActiveSeconds[ruleId] = 0;
-        _snoozedUntilUtc.TryRemove(ruleId, out _);
+            _breakActiveSeconds[ruleId] = 0;
+            _snoozedUntilUtc.TryRemove(ruleId, out _);
+            nowUtc = _utcNowProvider();
+        }
+        finally
+        {
+            _tickGate.Release();
+        }
 
-        var nowUtc = _utcNowProvider();
         await _breaksRepository.RecordBreakActionAsync(new BreakHistoryRecord
         {
             RuleId = rule.Id,
@@ -315,55 +353,77 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         }, ct).ConfigureAwait(false);
     }
 
-    public Task TriggerManualBreakAsync(long ruleId, CancellationToken ct = default)
+    public async Task TriggerManualBreakAsync(long ruleId, CancellationToken ct = default)
     {
-        var rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
-        if (rule is not null)
+        BreakRule? rule;
+        DateTimeOffset nowUtc;
+        await _tickGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
+            rule = _breakRules.FirstOrDefault(r => r.Id == ruleId);
+            if (rule is null)
+                return;
+
             _breakActiveSeconds[ruleId] = 0;
-            _snoozedUntilUtc.TryRemove(rule.Id, out _);
-            BreakDue?.Invoke(this, new ActiveBreakPrompt(rule, _utcNowProvider()));
+            _snoozedUntilUtc.TryRemove(ruleId, out _);
+            nowUtc = _utcNowProvider();
         }
-        return Task.CompletedTask;
+        finally
+        {
+            _tickGate.Release();
+        }
+
+        BreakDue?.Invoke(this, new ActiveBreakPrompt(rule, nowUtc));
     }
 
     public async Task GrantExtraTimeAsync(long limitId, int extraMinutes = 15, CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(_utcNowProvider().ToLocalTime().DateTime);
-        var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var activeByApp = await _usageTracker.GetTodayActiveSecondsByAppAsync(today, ct).ConfigureAwait(false);
-        var activeByDomain = await _websiteRepository.GetTodayActiveSecondsByDomainAsync(today, ct).ConfigureAwait(false);
-
-        await _sync.WaitAsync(ct).ConfigureAwait(false);
+        await _tickGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var rule = _limitRules.FirstOrDefault(l => l.Id == limitId);
-            if (rule is null)
-                return;
+            var today = DateOnly.FromDateTime(_utcNowProvider().ToLocalTime().DateTime);
+            var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var activeByApp = await _usageTracker.GetTodayActiveSecondsByAppAsync(today, ct).ConfigureAwait(false);
+            var activeByDomain = await _websiteRepository.GetTodayActiveSecondsByDomainAsync(today, ct).ConfigureAwait(false);
 
-            var nextExtra = rule.ExtraMinutesToday + Math.Max(1, extraMinutes);
-            var effectiveLimitMin = Math.Max(1, rule.DailyLimitMinutes + nextExtra);
-            var lookupKey = ResolveLookupKey(rule);
-            var used = rule.TargetType == LimitTargetType.Application
-                ? activeByApp.GetValueOrDefault(lookupKey, 0)
-                : activeByDomain.GetValueOrDefault(lookupKey, 0);
-            var ratio = used / (effectiveLimitMin * 60.0);
-            var nextState = ComputeWarningState(ratio);
+            await _sync.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var rule = _limitRules.FirstOrDefault(l => l.Id == limitId);
+                if (rule is null)
+                    return;
 
-            await _limitsRepository.UpdateLimitStateAsync(
-                rule.Id,
-                todayStr,
-                nextExtra,
-                nextState,
-                ct).ConfigureAwait(false);
+                var baselineExtra = string.Equals(rule.LastResetLocalDate, todayStr, StringComparison.Ordinal)
+                    ? rule.ExtraMinutesToday
+                    : 0;
+                var nextExtra = baselineExtra + Math.Max(1, extraMinutes);
+                var effectiveLimitMin = Math.Max(1, rule.DailyLimitMinutes + nextExtra);
+                var lookupKey = ResolveLookupKey(rule);
+                var used = rule.TargetType == LimitTargetType.Application
+                    ? activeByApp.GetValueOrDefault(lookupKey, 0)
+                    : SumMatchingDomainSeconds(activeByDomain, lookupKey);
+                var ratio = used / (effectiveLimitMin * 60.0);
+                var nextState = ComputeWarningState(ratio);
 
-            rule.ExtraMinutesToday = nextExtra;
-            rule.LastResetLocalDate = todayStr;
-            rule.WarningStateToday = nextState;
+                await _limitsRepository.UpdateLimitStateAsync(
+                    rule.Id,
+                    todayStr,
+                    nextExtra,
+                    nextState,
+                    ct).ConfigureAwait(false);
+
+                rule.ExtraMinutesToday = nextExtra;
+                rule.LastResetLocalDate = todayStr;
+                rule.WarningStateToday = nextState;
+            }
+            finally
+            {
+                _sync.Release();
+            }
         }
         finally
         {
-            _sync.Release();
+            _tickGate.Release();
         }
     }
 
@@ -546,7 +606,7 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
                     var lookupKey = ResolveLookupKey(rule);
                     var usedSec = rule.TargetType == LimitTargetType.Application
                         ? activeByApp.GetValueOrDefault(lookupKey, 0)
-                        : activeByDomain.GetValueOrDefault(lookupKey, 0);
+                        : SumMatchingDomainSeconds(activeByDomain, lookupKey);
                     var effectiveLimitSec = rule.EffectiveLimitMinutes * 60.0;
                     var ratio = effectiveLimitSec > 0 ? usedSec / effectiveLimitSec : 0.0;
                     var newState = ComputeWarningState(ratio);
@@ -593,6 +653,24 @@ public sealed class WellbeingMonitorService : IWellbeingMonitor
         rule.TargetType == LimitTargetType.Website
             ? (WebsiteCategorizer.NormalizeDomain(rule.TargetKey) is { Length: > 0 } norm ? norm : rule.TargetKey)
             : rule.TargetKey;
+
+    private static long SumMatchingDomainSeconds(IReadOnlyDictionary<string, long> activeByDomain, string ruleDomain)
+    {
+        if (string.IsNullOrWhiteSpace(ruleDomain))
+            return 0;
+
+        long total = 0;
+        var suffix = "." + ruleDomain;
+        foreach (var kv in activeByDomain)
+        {
+            if (string.Equals(kv.Key, ruleDomain, StringComparison.OrdinalIgnoreCase) ||
+                kv.Key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                total += kv.Value;
+            }
+        }
+        return total;
+    }
 
     private static LimitWarningState ComputeWarningState(double ratio)
     {

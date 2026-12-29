@@ -407,7 +407,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
             }
             catch
             {
-                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
         }
@@ -612,7 +612,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
             }
             catch
             {
-                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
         }
@@ -1098,6 +1098,8 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     """
                     DELETE FROM Applications
                     WHERE LastSeenUtc < $cutoffUtc
+                      AND COALESCE(IsExcluded, 0) = 0
+                      AND COALESCE(IsCategoryUserAssigned, 0) = 0
                       AND NOT EXISTS (SELECT 1 FROM UsageSessions u WHERE u.AppId = Applications.Id)
                       AND NOT EXISTS (SELECT 1 FROM DailyUsage d WHERE d.AppId = Applications.Id);
                     """,
@@ -1108,6 +1110,8 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     """
                     DELETE FROM Websites
                     WHERE LastSeenUtc < $cutoffUtc
+                      AND COALESCE(IsExcluded, 0) = 0
+                      AND COALESCE(IsCategoryUserAssigned, 0) = 0
                       AND NOT EXISTS (SELECT 1 FROM WebsiteSessions w WHERE w.WebsiteId = Websites.Id)
                       AND NOT EXISTS (SELECT 1 FROM DailyWebsiteUsage dw WHERE dw.WebsiteId = Websites.Id);
                     """,
@@ -1332,7 +1336,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     else
                     {
                         File.Copy(dbPath, preRestorePath, overwrite: true);
-                        foreach (var suffix in new[] { "-wal", "-shm" })
+                        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
                         {
                             if (File.Exists(dbPath + suffix))
                                 File.Copy(dbPath + suffix, preRestorePath + suffix, overwrite: true);
@@ -1354,7 +1358,28 @@ public sealed class SqliteUsageRepository : IUsageRepository
 
             try
             {
-                File.Copy(backupFilePath, stagedPath, overwrite: true);
+                // Stage via SQLite online BackupDatabase so any uncheckpointed external -wal frames are folded cleanly.
+                await using (var backupSrcConn = new SqliteConnection(new SqliteConnectionStringBuilder
+                {
+                    DataSource = backupFilePath,
+                    Mode = SqliteOpenMode.ReadOnly,
+                    Pooling = false
+                }.ToString()))
+                {
+                    await backupSrcConn.OpenAsync(ct).ConfigureAwait(false);
+                    var stageDestBuilder = new SqliteConnectionStringBuilder
+                    {
+                        DataSource = stagedPath,
+                        Mode = SqliteOpenMode.ReadWriteCreate,
+                        Pooling = false
+                    };
+                    await using var stageDestConn = new SqliteConnection(stageDestBuilder.ToString());
+                    await stageDestConn.OpenAsync(ct).ConfigureAwait(false);
+                    await SqliteConnectionFactory.ConfigureBackupDestinationAsync(stageDestConn, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    backupSrcConn.BackupDatabase(stageDestConn);
+                }
+
                 if (!await IsSqliteFileHealthyAsync(stagedPath, ct).ConfigureAwait(false))
                 {
                     if (createdPreRestorePath is not null && File.Exists(createdPreRestorePath))

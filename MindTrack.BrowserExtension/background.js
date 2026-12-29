@@ -667,8 +667,13 @@ if (chrome.runtime && chrome.runtime.onSuspend) {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "set_enabled") {
-    sendNative({ type: "set_enabled", enabled: Boolean(msg.enabled), browser: detectBrowserName() })
-      .then(async (resp) => {
+    reconcileQueue = reconcileQueue
+      .then(async () => {
+        const resp = await sendNative({
+          type: "set_enabled",
+          enabled: Boolean(msg.enabled),
+          browser: detectBrowserName()
+        });
         const update = {
           connected: Boolean(resp.ok),
           websiteTrackingEnabled: Boolean(resp.websiteTrackingEnabled)
@@ -687,6 +692,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         }
         await chrome.storage.local.set(update);
         sendResponse(resp);
+      })
+      .catch((err) => {
+        sendResponse(makeNativeErrorResponse(err && err.message ? err.message : "set_enabled_failed"));
       });
     return true;
   }

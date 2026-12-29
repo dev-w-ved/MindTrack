@@ -35,8 +35,11 @@ public sealed class Phase5ReleaseEngineeringTests : IDisposable
         Assert.Contains("#ifndef MyAppVersion", issContent, StringComparison.Ordinal);
 
         var scriptContent = File.ReadAllText(scriptPath);
+        Assert.Contains("-AllowUnsignedDevelopmentBuild", scriptContent, StringComparison.Ordinal);
         Assert.Contains("-RequireSigning", scriptContent, StringComparison.Ordinal);
+        Assert.Contains("ExpectedSignerThumbprint", scriptContent, StringComparison.Ordinal);
         Assert.Contains("signtool", scriptContent, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Get-AuthenticodeSignature", scriptContent, StringComparison.Ordinal);
         Assert.Contains("FileVersion", scriptContent, StringComparison.Ordinal);
         Assert.Contains("Get-FileHash", scriptContent, StringComparison.Ordinal);
     }
@@ -126,30 +129,75 @@ public sealed class Phase5ReleaseEngineeringTests : IDisposable
     }
 
     [Fact]
-    public async Task F09_ReleaseScript_FailsExplicitlyWhenRequireSigningWithoutCertificate()
+    public async Task F09_ReleaseScript_RequiresSigningByDefaultAndRejectsInvalidCertificates()
     {
         var repoRoot = FindRepoRoot();
         var scriptPath = Path.Combine(repoRoot, "Installer", "Build-Release.ps1");
 
+        // 1. Default production invocation without certificate must fail explicitly.
+        var defaultNoCert = await RunReleaseScriptAsync(scriptPath, "-SkipTests -NoRestore");
+        Assert.NotEqual(0, defaultNoCert.ExitCode);
+        Assert.Contains("Production code signing is required", defaultNoCert.Output, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Explicit -RequireSigning even paired with -AllowUnsignedDevelopmentBuild must fail without cert.
+        var forcedSigningNoCert = await RunReleaseScriptAsync(scriptPath, "-RequireSigning -AllowUnsignedDevelopmentBuild -SkipTests -NoRestore");
+        Assert.NotEqual(0, forcedSigningNoCert.ExitCode);
+        Assert.Contains("signing", forcedSigningNoCert.Output, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Missing/inaccessible PFX path must fail even when -AllowUnsignedDevelopmentBuild is passed.
+        var missingPfxPath = Path.Combine(_tempDir, "missing-cert.pfx");
+        var missingPfx = await RunReleaseScriptAsync(
+            scriptPath,
+            "-AllowUnsignedDevelopmentBuild -SkipTests -NoRestore",
+            pfxPath: missingPfxPath,
+            pfxPassword: "wrong");
+        Assert.NotEqual(0, missingPfx.ExitCode);
+        Assert.Contains("not found", missingPfx.Output, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Corrupt/invalid PFX file must fail pre-flight certificate validation.
+        var corruptPfxPath = Path.Combine(_tempDir, "corrupt.pfx");
+        await File.WriteAllTextAsync(corruptPfxPath, "not-a-valid-pkcs12-bundle");
+        var corruptPfx = await RunReleaseScriptAsync(
+            scriptPath,
+            "-SkipTests -NoRestore",
+            pfxPath: corruptPfxPath,
+            pfxPassword: "wrong");
+        Assert.NotEqual(0, corruptPfx.ExitCode);
+        Assert.Contains("Unable to load signing PFX", corruptPfx.Output, StringComparison.OrdinalIgnoreCase);
+
+        // 5. Unknown/missing thumbprint in store must fail.
+        var unknownThumb = await RunReleaseScriptAsync(
+            scriptPath,
+            "-SkipTests -NoRestore",
+            thumbprint: "0123456789ABCDEF0123456789ABCDEF01234567");
+        Assert.NotEqual(0, unknownThumb.ExitCode);
+        Assert.Contains("was not found", unknownThumb.Output, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunReleaseScriptAsync(
+        string scriptPath,
+        string scriptArgs,
+        string thumbprint = "",
+        string pfxPath = "",
+        string pfxPassword = "")
+    {
         var psi = new ProcessStartInfo("powershell")
         {
-            Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -RequireSigning -SkipTests -NoRestore",
+            Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" {scriptArgs}",
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true
         };
-        psi.Environment["MINDTRACK_SIGN_CERT_THUMBPRINT"] = string.Empty;
-        psi.Environment["MINDTRACK_SIGN_PFX_PATH"] = string.Empty;
-        psi.Environment["MINDTRACK_SIGN_PFX_PASSWORD"] = string.Empty;
+        psi.Environment["MINDTRACK_SIGN_CERT_THUMBPRINT"] = thumbprint;
+        psi.Environment["MINDTRACK_SIGN_PFX_PATH"] = pfxPath;
+        psi.Environment["MINDTRACK_SIGN_PFX_PASSWORD"] = pfxPassword;
 
         using var proc = Process.Start(psi)!;
         var stdout = await proc.StandardOutput.ReadToEndAsync();
         var stderr = await proc.StandardError.ReadToEndAsync();
         await proc.WaitForExitAsync();
-
-        Assert.NotEqual(0, proc.ExitCode);
-        Assert.Contains("RequireSigning", stdout + stderr, StringComparison.OrdinalIgnoreCase);
+        return (proc.ExitCode, stdout + "\n" + stderr);
     }
 
     private static string FindRepoRoot([CallerFilePath] string callerFile = "")

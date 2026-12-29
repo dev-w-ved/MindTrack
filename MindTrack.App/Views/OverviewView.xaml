@@ -85,7 +85,8 @@
             <controls:StateFeedbackBar IsLoading="{Binding IsLoading}"
                                        HasError="{Binding HasError}"
                                        ErrorMessage="{Binding ErrorMessage}"
-                                       LoadingLabel="Loading overview dashboard"/>
+                                       LoadingLabel="Loading overview dashboard"
+                                       RetryCommand="{Binding RefreshCommand}"/>
 
             <!-- First-Run Empty State -->
             <Border Style="{StaticResource SurfaceCardStyle}"

@@ -43,6 +43,7 @@ public sealed class FocusSessionManager : IFocusManager
     private Task? _loopTask;
     private int _disposeSignaled;
     private volatile bool _disposed;
+    private volatile bool _showFocusNotifications = true;
 
     public FocusSessionManager(
         IForegroundMonitor foregroundMonitor,
@@ -69,6 +70,7 @@ public sealed class FocusSessionManager : IFocusManager
         _systemEventMonitor = systemEventMonitor;
         _notificationService = notificationService;
 
+        _settingsService.SettingsChanged += OnSettingsChanged;
         _foregroundMonitor.ForegroundChanged += OnForegroundChanged;
         if (_systemEventMonitor is not null)
         {
@@ -92,6 +94,14 @@ public sealed class FocusSessionManager : IFocusManager
         {
             await StopFocusInternalAsync(completed: false, ct).ConfigureAwait(false);
 
+            try
+            {
+                var currentSettings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
+                _showFocusNotifications = currentSettings.ShowFocusNotifications;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* Keep last known notification preference. */ }
+
             FocusSessionRecord? initialRecord = null;
             lock (_sync)
             {
@@ -99,10 +109,21 @@ public sealed class FocusSessionManager : IFocusManager
                     return;
 
                 _config = config;
-                _blockedExes = config.BlockedExecutables
-                    .Where(e => !string.IsNullOrWhiteSpace(e))
-                    .Select(e => e.Trim().ToLowerInvariant())
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var normalizedBlocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in config.BlockedExecutables)
+                {
+                    if (string.IsNullOrWhiteSpace(entry))
+                        continue;
+
+                    var norm = AppIdentityHelper.NormalizeExecutableName(entry);
+                    if (norm == AppIdentityHelper.UnknownExecutableName)
+                        continue;
+
+                    normalizedBlocked.Add(norm);
+                    if (!norm.Contains('.', StringComparison.Ordinal))
+                        normalizedBlocked.Add(norm + ".exe");
+                }
+                _blockedExes = normalizedBlocked;
                 _lastAlertByExe.Clear();
 
                 _plannedSeconds = Math.Max(60, config.DurationMinutes * 60);
@@ -289,7 +310,7 @@ public sealed class FocusSessionManager : IFocusManager
                 var transitionToBreak = false;
                 var sessionFinishedCompletely = false;
                 FocusSessionRecord? checkpointRecord = null;
-                ForegroundAppInfo? checkFg = null;
+                var shouldCheckForeground = false;
 
                 lock (_sync)
                 {
@@ -334,10 +355,12 @@ public sealed class FocusSessionManager : IFocusManager
 
                         if (!_isInPostFocusBreak && _blockedExes.Count > 0)
                         {
-                            checkFg = _foregroundMonitor.GetCurrentForegroundApp();
+                            shouldCheckForeground = true;
                         }
                     }
                 }
+
+                ForegroundAppInfo? checkFg = shouldCheckForeground ? _foregroundMonitor.GetCurrentForegroundApp() : null;
 
                 if (transitionToBreak)
                 {
@@ -493,6 +516,11 @@ public sealed class FocusSessionManager : IFocusManager
         NotifyStateChanged();
     }
 
+    private void OnSettingsChanged(object? sender, UserSettings settings)
+    {
+        _showFocusNotifications = settings.ShowFocusNotifications;
+    }
+
     private void OnForegroundChanged(object? sender, ForegroundAppInfo? app)
     {
         if (_disposed || app is null)
@@ -506,22 +534,23 @@ public sealed class FocusSessionManager : IFocusManager
         FocusEnforcementMode mode;
         var shouldAct = false;
         var shouldNotify = false;
+        var normalizedExe = AppIdentityHelper.NormalizeExecutableName(app.ExecutableName, app.ExecutablePath);
 
         lock (_sync)
         {
             if (!_isRunning || _isPaused || _isInPostFocusBreak)
                 return;
 
-            if (!_blockedExes.Contains(app.ExecutableName))
+            if (!_blockedExes.Contains(normalizedExe) && !_blockedExes.Contains(app.ExecutableName))
                 return;
 
             mode = _config.EnforcementMode;
             var now = DateTimeOffset.UtcNow;
             var cooldown = mode == FocusEnforcementMode.Strict ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(30);
 
-            if (!_lastAlertByExe.TryGetValue(app.ExecutableName, out var last) || now - last >= cooldown)
+            if (!_lastAlertByExe.TryGetValue(normalizedExe, out var last) || now - last >= cooldown)
             {
-                _lastAlertByExe[app.ExecutableName] = now;
+                _lastAlertByExe[normalizedExe] = now;
                 shouldNotify = true;
             }
 
@@ -538,7 +567,7 @@ public sealed class FocusSessionManager : IFocusManager
                 lock (_sync) { _blockedAttempts++; }
                 var msg = $"Focus Shield minimized {app.DisplayName} during Strict Focus.";
                 DistractionDetected?.Invoke(this, msg);
-                if (shouldNotify)
+                if (shouldNotify && _showFocusNotifications)
                     _notificationService.ShowNotification("Focus Shield Active", msg, isWarning: true);
                 NotifyStateChanged();
             }
@@ -547,7 +576,8 @@ public sealed class FocusSessionManager : IFocusManager
         {
             var msg = $"Soft-block reminder: {app.DisplayName} is on your focus list.";
             DistractionDetected?.Invoke(this, msg);
-            _notificationService.ShowNotification("Focus Reminder (Soft-Block)", msg, isWarning: true);
+            if (_showFocusNotifications)
+                _notificationService.ShowNotification("Focus Reminder (Soft-Block)", msg, isWarning: true);
         }
     }
 
@@ -633,6 +663,7 @@ public sealed class FocusSessionManager : IFocusManager
             return;
 
         _disposed = true;
+        _settingsService.SettingsChanged -= OnSettingsChanged;
         _foregroundMonitor.ForegroundChanged -= OnForegroundChanged;
         if (_systemEventMonitor is not null)
         {

@@ -42,21 +42,22 @@ public sealed class PredictiveAnalyticsService
             };
         }
 
+        var safeTodayActive = Math.Max(0L, todayActiveSeconds);
         var avgDaily = historicalDays.Average(d => (double)d.Value);
         var nowLocal = _utcNowProvider().ToLocalTime().DateTime;
         var dayFractionElapsed = Math.Clamp((nowLocal.TimeOfDay.TotalHours - 6.0) / 16.0, 0.15, 1.0);
-        var paceProjection = todayActiveSeconds / dayFractionElapsed;
+        var paceProjection = safeTodayActive / dayFractionElapsed;
 
         // Blend historical daily average with today's observed pace so estimates stay realistic early in the day.
         var expectedToday = (long)Math.Round((avgDaily * (1.0 - (0.55 * dayFractionElapsed))) + (paceProjection * (0.55 * dayFractionElapsed)));
-        expectedToday = Math.Max(todayActiveSeconds, expectedToday);
+        expectedToday = Math.Max(safeTodayActive, expectedToday);
 
         // Weekly estimate: recorded prior 6 days in window + expected today (avoids subtracting live un-flushed today delta from DB totals).
         var weekStart = today.AddDays(-6);
         var pastSixDaysRecorded = totalsByDate
             .Where(kv => DateOnly.TryParseExact(kv.Key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) && d >= weekStart && d < today)
             .Sum(kv => kv.Value);
-        var expectedWeekly = Math.Max(pastSixDaysRecorded + todayActiveSeconds, pastSixDaysRecorded + expectedToday);
+        var expectedWeekly = Math.Max(pastSixDaysRecorded + safeTodayActive, pastSixDaysRecorded + expectedToday);
 
         // Goal exceed probability from historical standard deviation + projected margin
         var safeGoalSec = Math.Max(60L, dailyGoalSeconds);

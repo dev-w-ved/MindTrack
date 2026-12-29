@@ -88,6 +88,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     private readonly ConcurrentDictionary<long, (NamedPipeServerStream Pipe, Task Completion)> _activeClients = new();
     private readonly object _dedupeSync = new();
     private readonly Dictionary<string, DateTimeOffset> _recentRequestIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _inFlightRequestIds = new(StringComparer.Ordinal);
     private readonly Queue<(string Id, DateTimeOffset SeenUtc)> _recentRequestOrder = new();
     private long _nextClientId;
 
@@ -292,6 +293,15 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         finally
         {
             _lifecycleLock.Release();
+            if (_activeClients.IsEmpty)
+            {
+                lock (_statusSync)
+                {
+                    _status = _status with { IsConnected = false };
+                }
+                if (!_disposed)
+                    StatusChanged?.Invoke(this, CurrentStatus);
+            }
         }
     }
 
@@ -301,6 +311,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         {
             _status = _status with
             {
+                IsConnected = !_activeClients.IsEmpty,
                 LastDomain = null,
                 LastHeartbeatUtc = null
             };
@@ -308,6 +319,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         lock (_dedupeSync)
         {
             _recentRequestIds.Clear();
+            _inFlightRequestIds.Clear();
             _recentRequestOrder.Clear();
         }
         if (!_disposed)
@@ -487,9 +499,9 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
         }
 
-        var desktopLockedOrSuspended = _usageTracker.CurrentState is TrackingState.Locked or TrackingState.Suspended;
+        var desktopLockedOrSuspendedOrError = _usageTracker.CurrentState is TrackingState.Locked or TrackingState.Suspended or TrackingState.Error;
         var blockedBoundary = _blockedStateEnteredUtc;
-        var isStaleOrLiveWhileLocked = desktopLockedOrSuspended &&
+        var isStaleOrLiveWhileLocked = desktopLockedOrSuspendedOrError &&
             (blockedBoundary is null || attributedUtc >= blockedBoundary.Value.AddSeconds(-2) || (nowUtc - attributedUtc).TotalSeconds < 5);
         var trackingAllowed = settings.WebsiteTrackingEnabled &&
                               !_usageTracker.IsPaused &&
@@ -503,25 +515,40 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             !staleHistoryGeneration &&
             !string.IsNullOrWhiteSpace(normalizedDomain))
         {
-            var isDuplicate = !string.IsNullOrWhiteSpace(requestId) && IsDuplicateRequest(requestId, nowUtc);
             var clampedSec = Math.Clamp(activeSeconds, 0, 120);
             var clampedVisits = Math.Clamp(visitDelta, 0, 10);
-
-            var defaultCat = WebsiteCategorizer.GetDefaultCategory(normalizedDomain);
-            var site = await _websiteRepository.UpsertWebsiteAsync(normalizedDomain, defaultCat, attributedUtc, ct).ConfigureAwait(false);
-            if (!isDuplicate && !site.IsExcluded && (clampedSec > 0 || clampedVisits > 0))
+            var hasRequestId = !string.IsNullOrWhiteSpace(requestId);
+            if (!hasRequestId || TryBeginRequest(requestId!, nowUtc))
             {
-                var localAttributed = attributedUtc.ToLocalTime();
-                await _websiteRepository.RecordWebsiteActivityAsync(
-                    site.Id,
-                    localAttributed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    localAttributed.Hour,
-                    clampedSec,
-                    clampedVisits,
-                    attributedUtc,
-                    ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(requestId))
-                    MarkRequestCommitted(requestId, nowUtc);
+                var committedOrIgnored = false;
+                try
+                {
+                    var defaultCat = WebsiteCategorizer.GetDefaultCategory(normalizedDomain);
+                    var site = await _websiteRepository.UpsertWebsiteAsync(normalizedDomain, defaultCat, attributedUtc, ct).ConfigureAwait(false);
+                    if (!site.IsExcluded && (clampedSec > 0 || clampedVisits > 0))
+                    {
+                        var localAttributed = attributedUtc.ToLocalTime();
+                        await _websiteRepository.RecordWebsiteActivityAsync(
+                            site.Id,
+                            localAttributed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                            localAttributed.Hour,
+                            clampedSec,
+                            clampedVisits,
+                            attributedUtc,
+                            ct).ConfigureAwait(false);
+                    }
+                    committedOrIgnored = true;
+                }
+                finally
+                {
+                    if (hasRequestId)
+                    {
+                        if (committedOrIgnored)
+                            CompleteRequest(requestId!, nowUtc);
+                        else
+                            AbandonRequest(requestId!);
+                    }
+                }
             }
         }
 
@@ -568,6 +595,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         }
 
         var today = DateOnly.FromDateTime(DateTime.Now);
+        var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var todayByDomain = await _websiteRepository.GetTodayActiveSecondsByDomainAsync(today, ct).ConfigureAwait(false);
         var limits = await _limitsRepository.GetAllLimitsAsync(ct).ConfigureAwait(false);
         var limitReached = new List<string>();
@@ -578,8 +606,11 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
             var normalizedKey = WebsiteCategorizer.NormalizeDomain(limit.TargetKey);
             var lookupKey = string.IsNullOrEmpty(normalizedKey) ? limit.TargetKey : normalizedKey;
-            var used = todayByDomain.GetValueOrDefault(lookupKey, 0);
-            if (used >= limit.EffectiveLimitMinutes * 60L)
+            var used = SumMatchingDomainSeconds(todayByDomain, lookupKey);
+            var effectiveMinutes = string.Equals(limit.LastResetLocalDate, todayStr, StringComparison.Ordinal)
+                ? limit.EffectiveLimitMinutes
+                : limit.DailyLimitMinutes;
+            if (used >= effectiveMinutes * 60L)
                 limitReached.Add(lookupKey);
         }
 
@@ -648,6 +679,15 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                     finally
                     {
                         _activeClients.TryRemove(clientId, out _);
+                        if (_activeClients.IsEmpty)
+                        {
+                            lock (_statusSync)
+                            {
+                                _status = _status with { IsConnected = false };
+                            }
+                            if (!_disposed)
+                                StatusChanged?.Invoke(this, CurrentStatus);
+                        }
                         if (!_disposed)
                         {
                             try { _clientGate.Release(); } catch (ObjectDisposedException) { }
@@ -1437,19 +1477,40 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         return Directory.Exists(local) ? local : candidate;
     }
 
-    private bool IsDuplicateRequest(string requestId, DateTimeOffset nowUtc)
+    private static long SumMatchingDomainSeconds(IReadOnlyDictionary<string, long> todayByDomain, string ruleDomain)
+    {
+        if (string.IsNullOrWhiteSpace(ruleDomain))
+            return 0;
+
+        long total = 0;
+        var suffix = "." + ruleDomain;
+        foreach (var kv in todayByDomain)
+        {
+            if (string.Equals(kv.Key, ruleDomain, StringComparison.OrdinalIgnoreCase) ||
+                kv.Key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                total += kv.Value;
+            }
+        }
+        return total;
+    }
+
+    private bool TryBeginRequest(string requestId, DateTimeOffset nowUtc)
     {
         lock (_dedupeSync)
         {
             PruneExpiredRequestIdsLocked(nowUtc);
-            return _recentRequestIds.ContainsKey(requestId);
+            if (_recentRequestIds.ContainsKey(requestId) || !_inFlightRequestIds.Add(requestId))
+                return false;
+            return true;
         }
     }
 
-    private void MarkRequestCommitted(string requestId, DateTimeOffset nowUtc)
+    private void CompleteRequest(string requestId, DateTimeOffset nowUtc)
     {
         lock (_dedupeSync)
         {
+            _inFlightRequestIds.Remove(requestId);
             PruneExpiredRequestIdsLocked(nowUtc);
             if (_recentRequestIds.TryAdd(requestId, nowUtc))
             {
@@ -1460,6 +1521,14 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                 var (oldId, _) = _recentRequestOrder.Dequeue();
                 _recentRequestIds.Remove(oldId);
             }
+        }
+    }
+
+    private void AbandonRequest(string requestId)
+    {
+        lock (_dedupeSync)
+        {
+            _inFlightRequestIds.Remove(requestId);
         }
     }
 

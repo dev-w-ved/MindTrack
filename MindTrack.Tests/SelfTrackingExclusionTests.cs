@@ -112,6 +112,8 @@ public sealed class SelfTrackingExclusionTests : IDisposable
         var valorant = new ForegroundAppInfo(2004, "valorant.exe", "VALORANT", @"C:\Riot Games\VALORANT\live\valorant.exe", DateTimeOffset.UtcNow);
 
         var wall = DateTimeOffset.UtcNow;
+        if (wall.ToLocalTime().Minute >= 54)
+            wall = wall.AddMinutes(60 - wall.ToLocalTime().Minute + 2);
         var mono = Stopwatch.GetTimestamp();
 
         async Task StepAsync(int advanceSeconds, ForegroundAppInfo? nextApp)
@@ -217,6 +219,8 @@ public sealed class SelfTrackingExclusionTests : IDisposable
 
         var chrome = new ForegroundAppInfo(3001, "chrome.exe", "Google Chrome", @"C:\Program Files\Google\Chrome\Application\chrome.exe", DateTimeOffset.UtcNow);
         var wall = DateTimeOffset.UtcNow;
+        if (wall.ToLocalTime().Minute >= 54)
+            wall = wall.AddMinutes(60 - wall.ToLocalTime().Minute + 2);
         var mono = Stopwatch.GetTimestamp();
 
         // Active in Chrome for 60s
@@ -279,6 +283,8 @@ public sealed class SelfTrackingExclusionTests : IDisposable
         var brave = new ForegroundAppInfo(4002, "brave.exe", "Brave", @"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", DateTimeOffset.UtcNow);
 
         var wall = DateTimeOffset.UtcNow;
+        if (wall.ToLocalTime().Minute >= 54)
+            wall = wall.AddMinutes(60 - wall.ToLocalTime().Minute + 2);
         var mono = Stopwatch.GetTimestamp();
         var startDate = DateOnly.FromDateTime(wall.ToLocalTime().DateTime);
 
@@ -347,6 +353,8 @@ public sealed class SelfTrackingExclusionTests : IDisposable
         var code = new ForegroundAppInfo(5003, "code.exe", "Visual Studio Code", @"C:\Program Files\Microsoft VS Code\Code.exe", DateTimeOffset.UtcNow);
 
         var wall = DateTimeOffset.UtcNow;
+        if (wall.ToLocalTime().Minute >= 54)
+            wall = wall.AddMinutes(60 - wall.ToLocalTime().Minute + 2);
         var mono = Stopwatch.GetTimestamp();
         var startDate = DateOnly.FromDateTime(wall.ToLocalTime().DateTime);
 
@@ -409,6 +417,8 @@ public sealed class SelfTrackingExclusionTests : IDisposable
 
         var chrome = new ForegroundAppInfo(6001, "chrome.exe", "Google Chrome", @"C:\Program Files\Google\Chrome\Application\chrome.exe", DateTimeOffset.UtcNow);
         var wall = DateTimeOffset.UtcNow;
+        if (wall.ToLocalTime().Minute >= 54)
+            wall = wall.AddMinutes(60 - wall.ToLocalTime().Minute + 2);
         var mono = Stopwatch.GetTimestamp();
         var startDate = DateOnly.FromDateTime(wall.ToLocalTime().DateTime);
 

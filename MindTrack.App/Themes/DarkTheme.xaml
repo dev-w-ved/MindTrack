@@ -84,5 +84,6 @@
 
     <!-- Primary Action Fill -->
     <SolidColorBrush x:Key="PrimaryActionGradientBrush" Color="#C4F06A"/>
+    <BitmapImage x:Key="TymeLogoImage" UriSource="pack://application:,,,/MindTrack;component/Assets/Branding/tyme-logo-dark.png"/>
 
 </ResourceDictionary>

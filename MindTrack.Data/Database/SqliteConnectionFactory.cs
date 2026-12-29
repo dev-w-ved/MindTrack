@@ -3,10 +3,11 @@ using MindTrack.Core.Services;
 
 namespace MindTrack.Data.Database;
 
-public sealed class SqliteConnectionFactory
+public sealed class SqliteConnectionFactory : IDisposable
 {
     private readonly DatabaseOptions _options;
     private readonly string _connectionString;
+    private int _disposed;
 
     internal SemaphoreSlim DatabaseWriteGate { get; } = new(1, 1);
 
@@ -90,5 +91,13 @@ public sealed class SqliteConnectionFactory
             PRAGMA synchronous = FULL;
             """;
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            DatabaseWriteGate.Dispose();
+        }
     }
 }

@@ -84,7 +84,8 @@ public sealed class OverviewViewModel : ObservableObject, IDisposable
     private string _dailyGoalText = "Goal: 6h";
     private string _goalPercentText = "0%";
     private double _goalProgressPercent;
-    private Brush _goalProgressBrush = Brushes.MediumPurple;
+    private static readonly SolidColorBrush FallbackLimeBrush = new(Color.FromRgb(0xC4, 0xF0, 0x6A));
+    private Brush _goalProgressBrush = FallbackLimeBrush;
 
     private GridLength _productiveSegment = new(1, GridUnitType.Star);
     private GridLength _entertainmentSegment = new(0, GridUnitType.Star);
@@ -431,7 +432,7 @@ public sealed class OverviewViewModel : ObservableObject, IDisposable
         var brushKey = rawPct >= 100.0
             ? "DangerBrush"
             : rawPct >= 85.0 ? "WarningBrush" : "SecondaryAccentBrush";
-        GoalProgressBrush = Application.Current?.TryFindResource(brushKey) as Brush ?? Brushes.MediumPurple;
+        GoalProgressBrush = Application.Current?.TryFindResource(brushKey) as Brush ?? FallbackLimeBrush;
 
         // Category breakdown bar (4 visual summary groups covering all 7 categories)
         var prod = snapshot.ProductiveSeconds + snapshot.EducationSeconds;

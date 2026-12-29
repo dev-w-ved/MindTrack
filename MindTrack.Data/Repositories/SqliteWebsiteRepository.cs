@@ -42,7 +42,10 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
                         WHEN Websites.IsCategoryUserAssigned = 1 THEN Websites.Category
                         ELSE excluded.Category
                     END,
-                    LastSeenUtc = excluded.LastSeenUtc
+                    LastSeenUtc = CASE
+                        WHEN excluded.LastSeenUtc > Websites.LastSeenUtc THEN excluded.LastSeenUtc
+                        ELSE Websites.LastSeenUtc
+                    END
                 RETURNING Id, Domain, Category, IsCategoryUserAssigned, IsExcluded, FirstSeenUtc, LastSeenUtc;
                 """;
             cmd.Parameters.AddWithValue("$domain", normalized);
@@ -198,7 +201,7 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
             }
             catch
             {
-                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
         }

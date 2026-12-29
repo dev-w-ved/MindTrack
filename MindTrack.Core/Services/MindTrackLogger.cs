@@ -31,7 +31,7 @@ public static partial class MindTrackLogger
     [GeneratedRegex(@"\\\\[^\\/\s""']+\\[^\\/\s""']+", RegexOptions.Compiled)]
     private static partial Regex UncPathRegex();
 
-    [GeneratedRegex(@"(?i)(?:""(?<jk>password|passwd|secret|token|api[_-]?key|objective)""\s*:\s*""[^""]*""|\b(?<pk>password|passwd|secret|token|api[_-]?key|objective)\s*(?<sep>[:=])\s*(?:""[^""]*""|[^\s;,&""']+))")]
+    [GeneratedRegex(@"(?i)(?:""(?<jk>password|passwd|secret|token|api[_-]?key|objective)""\s*:\s*""(?:[^""\\]|\\.)*""|\b(?<pk>password|passwd|secret|token|api[_-]?key|objective)\s*(?<sep>[:=])\s*(?:""(?:[^""\\]|\\.)*""|[^\s;,&""']+))")]
     private static partial Regex SecretPairRegex();
 
     [GeneratedRegex(@"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*")]
@@ -66,6 +66,12 @@ public static partial class MindTrackLogger
             return string.Empty;
 
         var singleLine = message.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var envDataDir = Environment.GetEnvironmentVariable("MINDTRACK_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(envDataDir) && envDataDir.Length >= 4)
+        {
+            singleLine = singleLine.Replace(envDataDir, "[redacted-data-dir]", StringComparison.OrdinalIgnoreCase);
+            singleLine = singleLine.Replace(envDataDir.Replace('\\', '/'), "[redacted-data-dir]", StringComparison.OrdinalIgnoreCase);
+        }
         singleLine = UrlStripRegex().Replace(singleLine, "[redacted-url]");
         singleLine = FileUriStripRegex().Replace(singleLine, "[redacted-file-uri]");
         singleLine = UserProfilePathRegex().Replace(singleLine, @"[redacted-user-dir]");

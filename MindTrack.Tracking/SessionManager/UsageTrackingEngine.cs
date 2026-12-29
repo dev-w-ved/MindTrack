@@ -201,7 +201,17 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     public async Task StartAsync(CancellationToken ct = default)
     {
-        await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        if (_disposed)
+            return;
+
+        try
+        {
+            await _lifecycleLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
         try
         {
             if (_started || _disposed || _loopTask is not null)
@@ -265,6 +275,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 _evalCancelCts?.Dispose();
                 _evalCancelCts = new CancellationTokenSource();
 
+                lock (_evalChainSync)
+                {
+                    _evalQueueStopping = false;
+                }
+
                 EvaluationWorkItem initialWork;
                 lock (_evalChainSync)
                 {
@@ -287,12 +302,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
                 lock (_evalChainSync)
                 {
-                    _evalQueue.Clear();
                     _evalQueueStopping = false;
-                    _evalQueueAccepting = true;
-                    while (_evalQueueSignal.CurrentCount > 0)
-                        _evalQueueSignal.Wait(0);
-                    _evalConsumerTask = Task.Run(RunEvalConsumerLoopAsync);
+                    EnsureEvalConsumerStartedLocked();
                 }
 
                 _cts = new CancellationTokenSource();
@@ -332,6 +343,18 @@ public sealed class UsageTrackingEngine : IUsageTracker
         _evalCancelCts?.Dispose();
         _evalCancelCts = null;
         _loopTask = null;
+
+        lock (_evalChainSync)
+        {
+            _evalQueueStopping = true;
+            _evalQueueAccepting = false;
+            while (_evalQueue.First is { } node)
+            {
+                _evalQueue.RemoveFirst();
+                CancelWorkItem(node.Value);
+            }
+            try { _evalQueueSignal.Release(); } catch (ObjectDisposedException) { }
+        }
 
         DetachTrackingEventsUnsafe();
         StopMonitorsUnsafe(forceStopForeground: false);
@@ -381,7 +404,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 return JoinInFlightStopAsync(_inFlightStopTask, ct);
             }
 
-            if (_disposed && !_hasEverStarted)
+            if (_disposed)
                 return Task.FromResult(_lastFlushResult);
 
             var task = ExecuteStopWithDeadlineAsync(ct);
@@ -795,7 +818,17 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     public async Task ResetTrackedStateAfterHistoryDeleteAsync(CancellationToken ct = default)
     {
-        await _flushLock.WaitAsync(ct).ConfigureAwait(false);
+        if (_disposed)
+            return;
+
+        try
+        {
+            await _flushLock.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
         try
         {
             await _stateLock.WaitAsync(ct).ConfigureAwait(false);
@@ -899,6 +932,13 @@ public sealed class UsageTrackingEngine : IUsageTracker
             return rem > TimeSpan.Zero ? rem : TimeSpan.Zero;
         }
 
+        if (_disposed)
+        {
+            var disposedResult = new FlushResult(FlushStatus.PermanentFailure, 0, 0, "Tracker has been disposed.");
+            _lastFlushResult = disposedResult;
+            return disposedResult;
+        }
+
         try
         {
             if (!InEvalConsumer.Value && !_stopping && !_disposed)
@@ -924,6 +964,12 @@ public sealed class UsageTrackingEngine : IUsageTracker
             }
 
             await _flushLock.WaitAsync(effectiveCt).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            var disposedResult = new FlushResult(FlushStatus.PermanentFailure, 0, 0, "Tracker has been disposed.");
+            _lastFlushResult = disposedResult;
+            return disposedResult;
         }
         catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
         {
@@ -1962,11 +2008,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
         if (_disposed || _evalQueueStopping || (_stopping && !bypassStoppingCheck))
             return Task.FromCanceled(new CancellationToken(true));
 
-        if (!_evalQueueAccepting)
-        {
-            _evalQueueAccepting = true;
-            _evalConsumerTask = Task.Run(RunEvalConsumerLoopAsync);
-        }
+        EnsureEvalConsumerStartedLocked();
 
         var capturedSuspended = _isSuspended;
         var capturedLocked = _isLocked;
@@ -2168,6 +2210,20 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 foreach (var linked in item.LinkedCompletions)
                     linked.TrySetCanceled();
             }
+        }
+    }
+
+    private void EnsureEvalConsumerStartedLocked()
+    {
+        var wasAccepting = _evalQueueAccepting;
+        _evalQueueAccepting = true;
+        if (_evalConsumerTask.IsCompleted || !wasAccepting && _evalConsumerTask.IsCompleted)
+        {
+            while (_evalQueueSignal.CurrentCount > 0)
+                _evalQueueSignal.Wait(0);
+            _evalConsumerTask = Task.Run(RunEvalConsumerLoopAsync);
+            if (_evalQueue.Count > 0)
+                _evalQueueSignal.Release(_evalQueue.Count);
         }
     }
 

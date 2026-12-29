@@ -105,6 +105,9 @@ public sealed class TymeBrandingTests : IDisposable
 
         var iss = File.ReadAllText(Path.Combine(root, "Installer", "MindTrack.iss"));
         Assert.Contains("#define MyAppName \"TYME\"", iss, StringComparison.Ordinal);
+        Assert.Contains("#define MyAppURL \"https://github.com/dev-w-ved/MindTrack\"", iss, StringComparison.Ordinal);
+        Assert.Contains("AppSupportURL={#MyAppURL}", iss, StringComparison.Ordinal);
+        Assert.Contains("AppUpdatesURL={#MyAppURL}", iss, StringComparison.Ordinal);
         Assert.Contains("OutputBaseFilename=TYME-Setup-{#MyAppVersion}-x64", iss, StringComparison.Ordinal);
         Assert.Contains("SetupIconFile=..\\MindTrack.App\\Assets\\tyme-installer.ico", iss, StringComparison.Ordinal);
         Assert.Contains("AppId={{8D62A4C7-5F31-49B6-9C18-7F9A3D610E22}", iss, StringComparison.Ordinal);

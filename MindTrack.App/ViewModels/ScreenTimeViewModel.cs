@@ -672,7 +672,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
 
             var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             var path = Path.Combine(docs, $"{BrandInfo.ProductName}-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.pdf");
-            ReportExporter.ExportPdf(_currentReport, path);
+            var reportSnapshot = _currentReport;
+            await Task.Run(() => ReportExporter.ExportPdf(reportSnapshot, path));
             ExportStatusMessage = $"PDF report saved to {path}";
         }
         catch (Exception ex)

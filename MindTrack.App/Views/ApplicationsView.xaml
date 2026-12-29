@@ -146,8 +146,8 @@
                                                 </Grid>
                                             </Border>
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"/>
-                                                <TextBlock Text="{Binding ExecutableName}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}"/>
+                                                <TextBlock Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding ExecutableName}" ToolTip="{Binding ExecutableName}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}"/>
                                             </StackPanel>
                                         </Grid>
 
@@ -204,8 +204,8 @@
                                         </Grid>
                                     </Border>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <TextBlock Text="{Binding DisplayName}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="SemiBold"/>
-                                        <TextBlock Text="{Binding ExecutableName}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        <TextBlock Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding ExecutableName}" ToolTip="{Binding ExecutableName}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
                                     </StackPanel>
                                     <Border Grid.Column="2"
                                             Background="{DynamicResource SecondaryCardBrush}"

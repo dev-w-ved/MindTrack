@@ -35,9 +35,13 @@ internal static class IpcChannelProtocol
 
     public static byte[] LoadOrCreateSecretKey(string secretFilePath, Action<string>? applyFileAcl = null)
     {
-        var existing = TryReadValidKey(secretFilePath);
+        var existing = TryReadValidKey(secretFilePath, out var wasDpapiProtected);
         if (existing is not null)
         {
+            if (OperatingSystem.IsWindows() && !wasDpapiProtected)
+            {
+                TryUpgradeSecretToDpapi(secretFilePath, existing, applyFileAcl);
+            }
             applyFileAcl?.Invoke(secretFilePath);
             return existing;
         }
@@ -54,60 +58,94 @@ internal static class IpcChannelProtocol
 
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            existing = TryReadValidKey(secretFilePath);
+            existing = TryReadValidKey(secretFilePath, out wasDpapiProtected);
             if (existing is not null)
+            {
+                if (OperatingSystem.IsWindows() && !wasDpapiProtected)
+                    TryUpgradeSecretToDpapi(secretFilePath, existing, applyFileAcl);
+                applyFileAcl?.Invoke(secretFilePath);
                 return existing;
+            }
 
             var candidate = RandomNumberGenerator.GetBytes(SecretKeyByteLength);
-            var encodedText = EncodeSecretText(candidate);
-            var encoded = Encoding.ASCII.GetBytes(encodedText);
-            var tempPath = Path.Combine(dir, $".{SecretFileName}.{Guid.NewGuid():N}.tmp");
-
-            try
-            {
-                // Stage an empty temp file and apply owner-only ACLs before any secret bytes touch disk.
-                using (new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                }
-
-                applyFileAcl?.Invoke(tempPath);
-
-                using (var fs = new FileStream(tempPath, FileMode.Open, FileAccess.Write, FileShare.None))
-                {
-                    fs.Write(encoded, 0, encoded.Length);
-                    fs.Flush(true);
-                }
-
-                // On final attempt allow replacing a corrupt/empty non-readable secret file.
-                File.Move(tempPath, secretFilePath, overwrite: attempt == 2);
-                applyFileAcl?.Invoke(secretFilePath);
+            if (TryWriteSecretAtomically(secretFilePath, dir, candidate, applyFileAcl, overwrite: attempt == 2))
                 return candidate;
-            }
-            catch (IOException)
-            {
-                // Lost creation race to another process of the same user; re-read on next iteration.
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(encoded);
-                try
-                {
-                    if (File.Exists(tempPath))
-                        File.Delete(tempPath);
-                }
-                catch
-                {
-                    // Best-effort cleanup of temp secret stage file.
-                }
-            }
         }
 
         return TryReadValidKey(secretFilePath)
             ?? throw new IOException($"Unable to initialize TYME local IPC secret at '{Path.GetFileName(secretFilePath)}'.");
     }
 
-    public static byte[]? TryReadValidKey(string secretFilePath)
+    private static void TryUpgradeSecretToDpapi(string secretFilePath, byte[] rawKey, Action<string>? applyFileAcl)
     {
+        try
+        {
+            var dir = Path.GetDirectoryName(secretFilePath);
+            if (string.IsNullOrWhiteSpace(dir))
+                dir = Directory.GetCurrentDirectory();
+            TryWriteSecretAtomically(secretFilePath, dir, rawKey, applyFileAcl, overwrite: true);
+        }
+        catch
+        {
+            // Best-effort upgrade of legacy plaintext secret; caller still receives validated key.
+        }
+    }
+
+    private static bool TryWriteSecretAtomically(
+        string secretFilePath,
+        string dir,
+        byte[] secretBytes,
+        Action<string>? applyFileAcl,
+        bool overwrite)
+    {
+        var encodedText = EncodeSecretText(secretBytes);
+        var encoded = Encoding.ASCII.GetBytes(encodedText);
+        var tempPath = Path.Combine(dir, $".{SecretFileName}.{Guid.NewGuid():N}.tmp");
+
+        try
+        {
+            // Stage an empty temp file and apply owner-only ACLs before any secret bytes touch disk.
+            using (new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+            }
+
+            applyFileAcl?.Invoke(tempPath);
+
+            using (var fs = new FileStream(tempPath, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(encoded, 0, encoded.Length);
+                fs.Flush(true);
+            }
+
+            File.Move(tempPath, secretFilePath, overwrite: overwrite);
+            applyFileAcl?.Invoke(secretFilePath);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(encoded);
+            try
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+            catch
+            {
+                // Best-effort cleanup of temp secret stage file.
+            }
+        }
+    }
+
+    public static byte[]? TryReadValidKey(string secretFilePath)
+        => TryReadValidKey(secretFilePath, out _);
+
+    public static byte[]? TryReadValidKey(string secretFilePath, out bool wasDpapiProtected)
+    {
+        wasDpapiProtected = false;
         try
         {
             if (!File.Exists(secretFilePath))
@@ -121,7 +159,12 @@ internal static class IpcChannelProtocol
 
                 var protectedBytes = Convert.FromBase64String(rawText[DpapiPrefix.Length..]);
                 var unprotected = TryUnprotectWithDpapi(protectedBytes);
-                return unprotected is { Length: SecretKeyByteLength } ? unprotected : null;
+                if (unprotected is { Length: SecretKeyByteLength })
+                {
+                    wasDpapiProtected = true;
+                    return unprotected;
+                }
+                return null;
             }
 
             var bytes = Convert.FromBase64String(rawText);

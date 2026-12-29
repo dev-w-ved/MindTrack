@@ -1,3 +1,4 @@
+using System.Globalization;
 using MindTrack.Core.Models;
 
 namespace MindTrack.Core.Services;
@@ -67,18 +68,22 @@ public static class WebsiteCategorizer
         ["soundcloud.com"] = AppCategory.Entertainment
     };
 
+    private static readonly IdnMapping IdnMapper = new();
+
     public static string NormalizeDomain(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return string.Empty;
 
-        var trimmed = raw.Trim().ToLowerInvariant();
-        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host))
+        var trimmed = raw.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.IdnHost))
         {
-            trimmed = uri.Host.ToLowerInvariant();
+            trimmed = uri.IdnHost.ToLowerInvariant();
         }
         else
         {
+            trimmed = trimmed.ToLowerInvariant();
+
             // Strip any scheme prefix, userinfo credentials (user:pass@), paths, queries, fragments, and ports.
             var schemeIdx = trimmed.IndexOf("://", StringComparison.Ordinal);
             if (schemeIdx >= 0)
@@ -97,6 +102,18 @@ public static class WebsiteCategorizer
             var colonIdx = trimmed.IndexOf(':');
             if (colonIdx >= 0)
                 trimmed = trimmed[..colonIdx];
+
+            if (trimmed.Any(static c => c > 0x7F))
+            {
+                try
+                {
+                    trimmed = IdnMapper.GetAscii(trimmed).ToLowerInvariant();
+                }
+                catch (ArgumentException)
+                {
+                    return string.Empty;
+                }
+            }
         }
 
         if (trimmed.StartsWith("www.", StringComparison.Ordinal))

@@ -7,7 +7,10 @@
   #define MyAppFileVersion "0.1.0.0"
 #endif
 #define MyAppPublisher "TYME Contributors"
-#define MyAppURL "https://github.com/mindtrack/mindtrack"
+#define MyAppURL "https://github.com/dev-w-ved/MindTrack"
+#ifndef MyAppSetupSuffix
+  #define MyAppSetupSuffix ""
+#endif
 #define MyAppExeName "MindTrack.exe"
 #ifndef SourceDir
   #define SourceDir "Output\Portable\TYME"
@@ -20,6 +23,8 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+AppUpdatesURL={#MyAppURL}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 UsePreviousAppDir=yes
 DefaultGroupName={#MyAppName}
@@ -27,13 +32,14 @@ DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
 InfoBeforeFile=InstallerInfo.txt
 OutputDir=Output
-OutputBaseFilename=TYME-Setup-{#MyAppVersion}-x64
+OutputBaseFilename=TYME-Setup-{#MyAppVersion}-x64{#MyAppSetupSuffix}
 SetupIconFile=..\MindTrack.App\Assets\tyme-installer.ico
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 VersionInfoProductName=TYME
 VersionInfoDescription=TYME Setup
 VersionInfoCompany={#MyAppPublisher}
+VersionInfoCopyright=Copyright (c) 2026 TYME Contributors
 VersionInfoVersion={#MyAppFileVersion}
 #ifdef MyUseSignTool
 SignTool=standard

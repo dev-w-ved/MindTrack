@@ -703,6 +703,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             var rows = await _usageRepository.GetUsageRangeAsync(fromDate, today);
 
             var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            Directory.CreateDirectory(docs);
             var filePath = Path.Combine(docs, $"{BrandInfo.ProductName}-History-{today:yyyyMMdd}-{DateTime.Now:HHmmss}.csv");
 
             var sb = new StringBuilder();
@@ -716,7 +717,21 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
                     $"{safeDate},{safeDisplay},{safeExe},{r.Category},{r.TotalActiveSeconds},{r.TotalIdleSeconds},{r.TotalElapsedSeconds},{r.SessionCount}"));
             }
 
-            await File.WriteAllTextAsync(filePath, sb.ToString(), Encoding.UTF8);
+            var tmpPath = Path.Combine(docs, $".export-history-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await File.WriteAllTextAsync(tmpPath, sb.ToString(), Encoding.UTF8);
+                File.Move(tmpPath, filePath, overwrite: true);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                        File.Delete(tmpPath);
+                }
+                catch { /* Best-effort temp cleanup. */ }
+            }
             StatusMessage = $"Exported {rows.Count} history rows to {filePath}";
         }
         catch (Exception ex)

@@ -48,7 +48,7 @@ public sealed class LimitRowViewModel : ObservableObject
             LimitWarningState.Warn75 => "WarningBrush",
             _ => "SecondaryAccentBrush"
         };
-        ProgressBrush = Application.Current?.TryFindResource(brushKey) as Brush ?? Brushes.MediumAquamarine;
+        ProgressBrush = Application.Current?.TryFindResource(brushKey) as Brush ?? Brushes.SeaGreen;
 
         BeginEditCommand = new RelayCommand(() =>
         {

@@ -128,7 +128,8 @@ public sealed class UsageAnalyticsService
         int historyDays = 30,
         CancellationToken ct = default)
     {
-        var fromDate = today.AddDays(-(historyDays - 1));
+        var safeDays = Math.Max(1, historyDays);
+        var fromDate = today.AddDays(-(safeDays - 1));
         var weekStart = today.AddDays(-6);
         var rows = await _usageRepository.GetApplicationDailyHistoryAsync(app.Id, fromDate, today, ct).ConfigureAwait(false);
 
@@ -165,7 +166,7 @@ public sealed class UsageAnalyticsService
             }
         }
 
-        var history = new List<DailyTrendPoint>(historyDays);
+        var history = new List<DailyTrendPoint>(safeDays);
         for (var d = fromDate; d <= today; d = d.AddDays(1))
         {
             byDate.TryGetValue(d, out var r);

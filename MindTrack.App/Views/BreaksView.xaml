@@ -71,7 +71,7 @@
                                     </Grid.ColumnDefinitions>
 
                                     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                                        <TextBlock Text="{Binding Title}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"/>
                                         <TextBlock Text="{Binding Message}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,4,0,0"/>
                                     </StackPanel>
 
