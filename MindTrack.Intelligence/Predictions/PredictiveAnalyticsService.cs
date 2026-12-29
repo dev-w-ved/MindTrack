@@ -6,6 +6,13 @@ namespace MindTrack.Intelligence.Predictions;
 
 public sealed class PredictiveAnalyticsService
 {
+    private readonly Func<DateTimeOffset> _utcNowProvider;
+
+    public PredictiveAnalyticsService(Func<DateTimeOffset>? utcNowProvider = null)
+    {
+        _utcNowProvider = utcNowProvider ?? (() => DateTimeOffset.UtcNow);
+    }
+
     public PredictiveForecast BuildForecast(
         DateOnly today,
         long todayActiveSeconds,
@@ -21,7 +28,7 @@ public sealed class PredictiveAnalyticsService
 
         var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var historicalDays = totalsByDate
-            .Where(kv => !string.Equals(kv.Key, todayStr, StringComparison.Ordinal) && kv.Value >= 900)
+            .Where(kv => string.CompareOrdinal(kv.Key, todayStr) < 0 && kv.Value >= 900)
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .ToList();
 
@@ -36,7 +43,7 @@ public sealed class PredictiveAnalyticsService
         }
 
         var avgDaily = historicalDays.Average(d => (double)d.Value);
-        var nowLocal = DateTime.Now;
+        var nowLocal = _utcNowProvider().ToLocalTime().DateTime;
         var dayFractionElapsed = Math.Clamp((nowLocal.TimeOfDay.TotalHours - 6.0) / 16.0, 0.15, 1.0);
         var paceProjection = todayActiveSeconds / dayFractionElapsed;
 
@@ -44,25 +51,26 @@ public sealed class PredictiveAnalyticsService
         var expectedToday = (long)Math.Round((avgDaily * (1.0 - (0.55 * dayFractionElapsed))) + (paceProjection * (0.55 * dayFractionElapsed)));
         expectedToday = Math.Max(todayActiveSeconds, expectedToday);
 
-        // Weekly estimate: recorded so far in last 7 days ending today + remaining days projected at historical avg
+        // Weekly estimate: recorded prior 6 days in window + expected today (avoids subtracting live un-flushed today delta from DB totals).
         var weekStart = today.AddDays(-6);
-        var recordedWeekSoFar = totalsByDate
-            .Where(kv => DateOnly.TryParseExact(kv.Key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) && d >= weekStart && d <= today)
+        var pastSixDaysRecorded = totalsByDate
+            .Where(kv => DateOnly.TryParseExact(kv.Key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) && d >= weekStart && d < today)
             .Sum(kv => kv.Value);
-        var expectedWeekly = (long)Math.Round((double)Math.Max(recordedWeekSoFar, (recordedWeekSoFar - todayActiveSeconds) + expectedToday));
+        var expectedWeekly = Math.Max(pastSixDaysRecorded + todayActiveSeconds, pastSixDaysRecorded + expectedToday);
 
         // Goal exceed probability from historical standard deviation + projected margin
+        var safeGoalSec = Math.Max(60L, dailyGoalSeconds);
         var variance = historicalDays.Average(d => Math.Pow(d.Value - avgDaily, 2));
         var stdDev = Math.Max(900.0, Math.Sqrt(variance));
 
         int exceedProb;
-        if (todayActiveSeconds >= dailyGoalSeconds)
+        if (todayActiveSeconds >= safeGoalSec)
         {
             exceedProb = 100;
         }
         else
         {
-            var z = (expectedToday - dailyGoalSeconds) / stdDev;
+            var z = (expectedToday - safeGoalSec) / stdDev;
             var logistic = 1.0 / (1.0 + Math.Exp(-1.8 * z));
             exceedProb = Math.Clamp((int)Math.Round(logistic * 100.0), 1, 99);
         }

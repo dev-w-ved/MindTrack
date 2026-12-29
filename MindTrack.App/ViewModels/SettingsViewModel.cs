@@ -27,7 +27,10 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
     private readonly IStartupManager _startupManager;
     private readonly ThemeService _themeService;
     private readonly DatabaseOptions _databaseOptions;
+    private readonly IFocusManager? _focusManager;
+    private readonly IBrowserBridgeService? _browserBridge;
     private readonly EventHandler<UserSettings> _settingsChangedHandler;
+    private bool _disposed;
 
     private UserSettings _current = new();
     private bool _isLoading;
@@ -53,7 +56,9 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         IWellbeingMonitor wellbeingMonitor,
         IStartupManager startupManager,
         ThemeService themeService,
-        DatabaseOptions databaseOptions)
+        DatabaseOptions databaseOptions,
+        IFocusManager? focusManager = null,
+        IBrowserBridgeService? browserBridge = null)
     {
         _settingsService = settingsService;
         _usageRepository = usageRepository;
@@ -63,6 +68,8 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         _startupManager = startupManager;
         _themeService = themeService;
         _databaseOptions = databaseOptions;
+        _focusManager = focusManager;
+        _browserBridge = browserBridge;
 
         BackupNowCommand = new AsyncRelayCommand(BackupNowAsync);
         RestoreBackupCommand = new AsyncRelayCommand(RestoreBackupAsync);
@@ -77,7 +84,12 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         OpenChangelogCommand = new RelayCommand(() => OpenRepoDocument("CHANGELOG.md"));
 
         _settingsChangedHandler = (_, updated) =>
-            Application.Current?.Dispatcher.BeginInvoke(() => ApplyExternalSettings(updated));
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (_disposed)
+                    return;
+                ApplyExternalSettings(updated);
+            });
         _settingsService.SettingsChanged += _settingsChangedHandler;
     }
 
@@ -284,7 +296,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
                 OnPropertyChanged();
                 if (!_isLoading)
                 {
-                    _ = value ? _tracker.ResumeAsync() : _tracker.PauseAsync();
+                    _ = ToggleTrackingSafeAsync(value);
                 }
             }
         }
@@ -502,6 +514,22 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async Task ToggleTrackingSafeAsync(bool enabled)
+    {
+        try
+        {
+            if (enabled)
+                await _tracker.ResumeAsync();
+            else
+                await _tracker.PauseAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Settings", "TrackingToggle", "Failed toggling tracking state.", ex);
+            StatusMessage = "Could not update tracking state. Pending data is preserved in recovery diagnostics.";
+        }
+    }
+
     private async Task UpdateSettingAsync(Action<UserSettings> mutator)
     {
         try
@@ -565,10 +593,32 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
 
         ConfirmRestorePending = false;
         var wasPaused = _tracker.IsPaused;
+        var pausedMonitor = false;
+        var pausedBridge = false;
+        var pausedTracker = false;
         try
         {
+            if (_focusManager is not null)
+            {
+                await _focusManager.FlushCheckpointAsync();
+                if (_focusManager.CurrentState.IsRunning)
+                    await _focusManager.StopFocusAsync(completed: false);
+            }
+
+            await _wellbeingMonitor.PauseForMaintenanceAsync();
+            pausedMonitor = true;
+
+            if (_browserBridge is not null)
+            {
+                await _browserBridge.PauseForMaintenanceAsync();
+                pausedBridge = true;
+            }
+
             if (!wasPaused)
+            {
                 await _tracker.PauseForMaintenanceAsync();
+                pausedTracker = true;
+            }
 
             await _tracker.FlushPendingAsync();
             await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
@@ -578,30 +628,39 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             var ok = await _usageRepository.RestoreFromBackupAsync(restoredFile);
             if (!ok)
             {
-                if (!wasPaused)
-                    await _tracker.ResumeFromMaintenanceAsync();
-
                 StatusMessage = "Backup verification failed; existing database was preserved.";
                 return;
             }
 
             var reloaded = await _settingsService.ReloadAsync();
             await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
+            _browserBridge?.ClearCachedStatus();
             await _wellbeingMonitor.ReloadRulesAsync();
-            if (!wasPaused && reloaded.TrackingEnabled)
-                await _tracker.ResumeFromMaintenanceAsync();
+            if (!reloaded.TrackingEnabled)
+                pausedTracker = false;
 
             await LoadAsync();
             StatusMessage = $"Restored database from {restoredName} (pre-restore backup saved).";
         }
         catch (Exception ex)
         {
-            if (!wasPaused)
+            MindTrackLogger.Error("Settings", "RestoreBackup", "Failed restoring backup.", ex);
+            StatusMessage = "Backup restore failed. Check diagnostic logs.";
+        }
+        finally
+        {
+            if (pausedBridge && _browserBridge is not null)
+            {
+                try { await _browserBridge.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
+            }
+            if (pausedMonitor)
+            {
+                try { await _wellbeingMonitor.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
+            }
+            if (pausedTracker && !wasPaused)
             {
                 try { await _tracker.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
             }
-            MindTrackLogger.Error("Settings", "RestoreBackup", "Failed restoring backup.", ex);
-            StatusMessage = "Backup restore failed. Check diagnostic logs.";
         }
     }
 
@@ -644,7 +703,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             var rows = await _usageRepository.GetUsageRangeAsync(fromDate, today);
 
             var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            var filePath = Path.Combine(docs, $"MindTrack-History-{today:yyyyMMdd}-{DateTime.Now:HHmmss}.csv");
+            var filePath = Path.Combine(docs, $"{BrandInfo.ProductName}-History-{today:yyyyMMdd}-{DateTime.Now:HHmmss}.csv");
 
             var sb = new StringBuilder();
             sb.AppendLine("Date,Application,Executable,Category,ActiveSeconds,IdleSeconds,TotalElapsedSeconds,Sessions");
@@ -669,10 +728,18 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
 
     private void OpenDataFolder()
     {
-        var dir = Path.GetDirectoryName(_databaseOptions.DatabasePath);
-        if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+        try
         {
-            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            var dir = Path.GetDirectoryName(_databaseOptions.DatabasePath);
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                using var proc = Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            }
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Settings", "OpenDataFolder", "Failed opening data directory.", ex);
+            StatusMessage = $"Data folder: {Path.GetDirectoryName(_databaseOptions.DatabasePath)}";
         }
     }
 
@@ -688,7 +755,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             var target = File.Exists(logPath) ? logPath : dir;
             if (!string.IsNullOrWhiteSpace(target))
             {
-                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                using var proc = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
             }
         }
         catch (Exception ex)
@@ -707,13 +774,29 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         };
 
         var target = candidates.FirstOrDefault(File.Exists);
-        if (target is not null)
-        {
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-        }
-        else
+        if (target is null)
         {
             StatusMessage = $"Document '{fileName}' not found next to application.";
+            return;
+        }
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                var notepadPsi = new ProcessStartInfo("notepad.exe") { UseShellExecute = false };
+                notepadPsi.ArgumentList.Add(target);
+                using var notepadProc = Process.Start(notepadPsi);
+            }
+            catch
+            {
+                MindTrackLogger.Warning("Settings", "OpenDocument", $"Failed opening document '{fileName}'.", ex);
+                StatusMessage = $"Document location: {target}";
+            }
         }
     }
 
@@ -729,19 +812,37 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         }
 
         ConfirmClearWebsitesPending = false;
+        var pausedBridge = false;
         try
         {
-            await _websiteRepository.ClearWebsiteHistoryAsync(DeleteBackupsOnClear);
+            if (_browserBridge is not null)
+            {
+                await _browserBridge.PauseForMaintenanceAsync();
+                pausedBridge = true;
+            }
+
+            var clearResult = await _websiteRepository.ClearWebsiteHistoryWithResultAsync(DeleteBackupsOnClear);
             await _settingsService.UpdateAsync(s => s.WebsiteHistoryGeneration++);
-            StatusMessage = DeleteBackupsOnClear
-                ? "Website domains, browsing history, and saved backups were cleared."
-                : "Website domains and browsing history cleared (saved backups preserved).";
+            _browserBridge?.ClearCachedStatus();
+            await _wellbeingMonitor.ReloadRulesAsync();
+            StatusMessage = !clearResult.Success
+                ? $"Website history cleared, but {clearResult.FailedFiles.Count} backup file(s) could not be deleted (in use). Check diagnostic logs."
+                : DeleteBackupsOnClear
+                    ? "Website domains, browsing history, and saved backups were cleared."
+                    : "Website domains and browsing history cleared (saved backups preserved).";
             await LoadAsync();
         }
         catch (Exception ex)
         {
             MindTrackLogger.Error("Settings", "ClearWebsites", "Failed clearing website history.", ex);
             StatusMessage = "Could not clear website history. Check diagnostic logs.";
+        }
+        finally
+        {
+            if (pausedBridge && _browserBridge is not null)
+            {
+                try { await _browserBridge.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
+            }
         }
     }
 
@@ -757,11 +858,34 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         }
 
         ConfirmDeletePending = false;
+        var wasPaused = _tracker.IsPaused;
+        var pausedMonitor = false;
+        var pausedBridge = false;
+        var pausedTracker = false;
         try
         {
+            if (_focusManager is not null && _focusManager.CurrentState.IsRunning)
+                await _focusManager.StopFocusAsync(completed: false);
+
+            await _wellbeingMonitor.PauseForMaintenanceAsync();
+            pausedMonitor = true;
+
+            if (_browserBridge is not null)
+            {
+                await _browserBridge.PauseForMaintenanceAsync();
+                pausedBridge = true;
+            }
+
+            if (!wasPaused)
+            {
+                await _tracker.PauseForMaintenanceAsync();
+                pausedTracker = true;
+            }
+
             var deleteResult = await _usageRepository.DeleteAllUsageHistoryWithResultAsync(DeleteBackupsOnClear, DeleteLimitsOnClear);
             await _settingsService.UpdateAsync(s => s.WebsiteHistoryGeneration++);
             await _tracker.ResetTrackedStateAfterHistoryDeleteAsync();
+            _browserBridge?.ClearCachedStatus();
             await _wellbeingMonitor.ReloadRulesAsync();
             StatusMessage = !deleteResult.Success
                 ? $"Database history cleared, but {deleteResult.FailedFiles.Count} backup/copy file(s) could not be deleted (in use). Check diagnostic logs."
@@ -775,6 +899,21 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             MindTrackLogger.Error("Settings", "DeleteHistory", "Failed deleting usage history.", ex);
             StatusMessage = "Could not delete usage history. Check diagnostic logs.";
         }
+        finally
+        {
+            if (pausedBridge && _browserBridge is not null)
+            {
+                try { await _browserBridge.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
+            }
+            if (pausedMonitor)
+            {
+                try { await _wellbeingMonitor.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
+            }
+            if (pausedTracker && !wasPaused)
+            {
+                try { await _tracker.ResumeFromMaintenanceAsync(); } catch { /* best-effort resume */ }
+            }
+        }
     }
 
     private async Task ResetSettingsAsync()
@@ -782,7 +921,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         if (!ConfirmResetPending)
         {
             ConfirmResetPending = true;
-            StatusMessage = "Click again to confirm resetting all MindTrack settings to defaults.";
+            StatusMessage = $"Click again to confirm resetting all {BrandInfo.ProductName} settings to defaults.";
             return;
         }
 
@@ -804,6 +943,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _settingsService.SettingsChanged -= _settingsChangedHandler;
     }
 }

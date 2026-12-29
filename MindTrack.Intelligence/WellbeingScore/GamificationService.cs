@@ -25,6 +25,19 @@ public sealed class GamificationService
         UserSettings settings,
         CancellationToken ct = default)
     {
+        if (!settings.GamificationEnabled)
+        {
+            var existingOnly = await _wellbeingData.GetAllAchievementsAsync(ct).ConfigureAwait(false);
+            return (
+                existingOnly,
+                new WeeklyChallengeProgress(
+                    "Weekly Focus Habit",
+                    "Gamification challenges are currently paused in Insights preferences.",
+                    0,
+                    3),
+                0);
+        }
+
         var monthStart = today.AddDays(-89);
         var weekStart = today.AddDays(-6);
 
@@ -61,12 +74,13 @@ public sealed class GamificationService
             if (unlocked is null && current >= target)
                 unlocked = now;
 
+            var clampedCurrent = unlocked is not null ? target : Math.Min(current, target);
             var record = new AchievementRecord
             {
                 Key = key,
                 Title = title,
                 Description = desc,
-                ProgressCurrent = Math.Min(current, target),
+                ProgressCurrent = clampedCurrent,
                 ProgressTarget = target,
                 UnlockedUtc = unlocked
             };

@@ -1,8 +1,8 @@
-# MindTrack — Milestone 2 Documentation
+# TYME — Milestone 2 Documentation
 
 ## Overview
 
-Milestone 2 expands MindTrack with full application usage management (30-day history, daily averages, launch counts, and per-app charts) and a multi-day Analytics & Reports hub featuring date presets, custom date ranges, trend and category charts, and dependency-free CSV & PDF export.
+Milestone 2 expands TYME (internally structured under legacy `MindTrack.*` projects/namespaces) with full application usage management (30-day history, daily averages, launch counts, and per-app charts) and a multi-day Analytics & Reports hub featuring date presets, custom date ranges, trend and category charts, and dependency-free CSV & PDF export.
 
 ## Implemented Capabilities
 

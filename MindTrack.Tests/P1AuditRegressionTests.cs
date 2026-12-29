@@ -79,8 +79,11 @@ public sealed class P1AuditRegressionTests : IDisposable
         Assert.Equal("firefox.exe", reconciledTo?.ExecutableName);
         Assert.True(flushedTcs.Task.IsCompletedSuccessfully, "Periodic flush must still fire on monotonic elapsed time when wall clock moved backward.");
 
-        var today = DateOnly.FromDateTime(backwardWallClock.LocalDateTime);
-        var rows = await usageRepo.GetDailyUsageAsync(today);
+        var backwardLocal = DateOnly.FromDateTime(backwardWallClock.LocalDateTime);
+        var currentLocal = DateOnly.FromDateTime(DateTimeOffset.UtcNow.LocalDateTime);
+        var minDate = backwardLocal < currentLocal ? backwardLocal : currentLocal;
+        var maxDate = backwardLocal > currentLocal ? backwardLocal : currentLocal;
+        var rows = await usageRepo.GetUsageRangeAsync(minDate, maxDate);
         Assert.Contains(rows, r => r.ExecutableName == "code.exe" && r.TotalActiveSeconds > 0);
     }
 
@@ -239,7 +242,8 @@ public sealed class P1AuditRegressionTests : IDisposable
             edgeKeyPathOverride: edgeKeyPath,
             nativeHostExePathOverride: newNativeHost,
             manifestDirectoryOverride: manifestDir,
-            registryOverride: registry);
+            registryOverride: registry,
+            ipcSecretPathOverride: Path.Combine(_tempDir, "h4_ipc-secret.key"));
 
         Assert.False(bridge.CurrentStatus.IsNativeHostRegistered);
         await bridge.StartAsync();
@@ -366,6 +370,7 @@ public sealed class P1AuditRegressionTests : IDisposable
         var tracker = new OrderRecordingUsageTracker([]);
         var focus = new OrderRecordingFocusManager([]);
 
+        var secretPath = Path.Combine(_tempDir, "churn_ipc-secret.key");
         await using var bridge = new BrowserBridgeServer(
             websiteRepo,
             settingsRepo,
@@ -373,7 +378,12 @@ public sealed class P1AuditRegressionTests : IDisposable
             tracker,
             focus,
             pipeNameOverride: pipeName,
-            settingsService: settingsService);
+            settingsService: settingsService,
+            chromeKeyPathOverride: null,
+            edgeKeyPathOverride: null,
+            nativeHostExePathOverride: null,
+            manifestDirectoryOverride: null,
+            ipcSecretPathOverride: secretPath);
 
         await bridge.StartAsync();
 
@@ -386,7 +396,7 @@ public sealed class P1AuditRegressionTests : IDisposable
             return frame;
         }
 
-        await using var client = new MindTrack.NativeHost.Program.PersistentPipeBridgeClient(pipeName);
+        await using var client = new MindTrack.NativeHost.Program.PersistentPipeBridgeClient(pipeName, secretPath);
 
         // Pass two framed messages into a single RunMessageLoopAsync invocation (simulating connectNative persistent port).
         var msg1 = FrameMessage("""{"type":"status","browser":"Google Chrome"}""");

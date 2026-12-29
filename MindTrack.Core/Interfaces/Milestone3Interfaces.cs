@@ -50,6 +50,7 @@ public interface IFocusManager : IAsyncDisposable
     void PauseFocus();
     void ResumeFocus();
     Task StopFocusAsync(bool completed = false, CancellationToken ct = default);
+    Task FlushCheckpointAsync(CancellationToken ct = default) => Task.CompletedTask;
 }
 
 public interface IWellbeingMonitor : IAsyncDisposable
@@ -59,6 +60,8 @@ public interface IWellbeingMonitor : IAsyncDisposable
 
     Task StartAsync(CancellationToken ct = default);
     Task StopAsync(CancellationToken ct = default);
+    Task PauseForMaintenanceAsync(CancellationToken ct = default) => Task.CompletedTask;
+    Task ResumeFromMaintenanceAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task<IReadOnlyList<UsageLimitStatus>> GetCurrentLimitStatusesAsync(CancellationToken ct = default);
     IReadOnlyDictionary<long, int> GetBreakSecondsRemainingSnapshot();
     Task SnoozeBreakAsync(long ruleId, int snoozeMinutes = 5, CancellationToken ct = default);

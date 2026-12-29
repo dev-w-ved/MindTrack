@@ -739,7 +739,13 @@ public sealed class ProductionHardeningTests : IDisposable
             wellbeingRepo,
             new DummyTracker(),
             new DummyFocusManager(),
-            pipeName);
+            pipeName,
+            settingsService: null,
+            chromeKeyPathOverride: null,
+            edgeKeyPathOverride: null,
+            nativeHostExePathOverride: null,
+            manifestDirectoryOverride: null,
+            ipcSecretPathOverride: Path.Combine(_tempDir, "realpipe_ipc-secret.key"));
 
         await bridge.StartAsync();
 
@@ -747,15 +753,14 @@ public sealed class ProductionHardeningTests : IDisposable
 
         var clientTasks = Enumerable.Range(0, 4).Select(async idx =>
         {
-            using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
-            await pipe.ConnectAsync(3000);
-            using var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            using var reader = new StreamReader(pipe, System.Text.Encoding.UTF8, leaveOpen: true);
+            await using var client = new global::MindTrack.NativeHost.Program.PersistentPipeBridgeClient(
+                pipeName,
+                bridge.IpcSecretPathForTest);
 
-            await writer.WriteLineAsync($$"""{"type":"heartbeat","domain":"site{{idx}}.com","browser":"Microsoft Edge","activeSeconds":15,"visitDelta":1}""");
-            var line = await reader.ReadLineAsync();
+            var line = await client.ForwardAsync(
+                $$"""{"type":"heartbeat","domain":"site{{idx}}.com","browser":"Microsoft Edge","activeSeconds":15,"visitDelta":1}""");
             Assert.False(string.IsNullOrWhiteSpace(line));
-            using var doc = JsonDocument.Parse(line!);
+            using var doc = JsonDocument.Parse(line);
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
         });
 

@@ -1,4 +1,6 @@
-# MindTrack — Milestone 4 Documentation
+# TYME — Milestone 4 Documentation
+
+> **Identity note:** **TYME** is the user-facing product name; `MindTrack.BrowserExtension`, `MindTrack.NativeHost`, and `com.mindtrack.bridge` retain legacy `MindTrack` technical names for browser extension compatibility.
 
 ## Overview
 
@@ -11,7 +13,7 @@ Milestone 4 delivers **Chrome and Microsoft Edge browser integration** (`MindTra
 - **Domain Normalization & Categorization**:
   - Implemented [WebsiteCategorizer.cs](file:///d:/Screentime/MindTrack.Core/Services/WebsiteCategorizer.cs) with domain normalization (`www.` removal) and smart defaults across Productive, Education, Communication, Social, and Entertainment websites.
 - **Secure Local Communication (`MindTrack.NativeHost` + `BrowserBridgeServer`)**:
-  - Built [Program.cs](file:///d:/Screentime/MindTrack.NativeHost/Program.cs) as a native messaging stdio host forwarding length-prefixed JSON over a per-user ACL-restricted Windows Named Pipe (`MindTrack_BrowserBridge_<User>`) to [BrowserBridgeServer.cs](file:///d:/Screentime/MindTrack.Tracking/WindowsIntegration/BrowserBridgeServer.cs).
+  - Built [Program.cs](file:///d:/Screentime/MindTrack.NativeHost/Program.cs) as a native messaging stdio host forwarding length-prefixed JSON over a per-user ACL-restricted Windows Named Pipe (`MindTrack.BrowserBridge.<user-hash>`) to [BrowserBridgeServer.cs](file:///d:/Screentime/MindTrack.Tracking/WindowsIntegration/BrowserBridgeServer.cs).
   - Supports 1-click Chrome (`HKCU\Software\Google\Chrome\NativeMessagingHosts\com.mindtrack.bridge`) and Microsoft Edge (`HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.mindtrack.bridge`) manifest registration.
 - **Chrome & Edge Manifest V3 Extension (`MindTrack.BrowserExtension`)**:
   - Created [manifest.json](file:///d:/Screentime/MindTrack.BrowserExtension/manifest.json) (deterministic pinned extension ID `lhhbeldiebmhccdjinllhfbbdeehoche`), [background.js](file:///d:/Screentime/MindTrack.BrowserExtension/background.js), [popup.html](file:///d:/Screentime/MindTrack.BrowserExtension/popup.html), and [blocked.html](file:///d:/Screentime/MindTrack.BrowserExtension/blocked.html).

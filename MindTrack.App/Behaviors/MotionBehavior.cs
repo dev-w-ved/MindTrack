@@ -48,7 +48,7 @@ public static class MotionBehavior
             return;
 
         var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var duration = TimeSpan.FromMilliseconds(160);
+        var duration = TimeSpan.FromMilliseconds(140);
 
         if (element.RenderTransform is not TranslateTransform translate)
         {
@@ -56,8 +56,8 @@ public static class MotionBehavior
             element.RenderTransform = translate;
         }
 
-        var opacityAnim = new DoubleAnimation(0.72, 1.0, duration) { EasingFunction = easing };
-        var slideAnim = new DoubleAnimation(6.0, 0.0, duration) { EasingFunction = easing };
+        var opacityAnim = new DoubleAnimation(0.86, 1.0, duration) { EasingFunction = easing };
+        var slideAnim = new DoubleAnimation(4.0, 0.0, duration) { EasingFunction = easing };
 
         element.BeginAnimation(UIElement.OpacityProperty, opacityAnim);
         translate.BeginAnimation(TranslateTransform.YProperty, slideAnim);

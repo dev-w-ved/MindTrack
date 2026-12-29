@@ -43,6 +43,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private bool _isBreakModalOpen;
     private int _breakSecondsRemaining;
+    private long _breakEndMonoTicks;
     private string _breakCountdownText = "05:00";
     private DispatcherTimer? _breakTimer;
 
@@ -70,8 +71,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         LimitsViewModel limitsVm,
         BreaksViewModel breaksVm,
         InsightsViewModel insightsVm,
-        SettingsViewModel settingsVm,
-        AppIconService iconService)
+        SettingsViewModel settingsVm)
     {
         _tracker = tracker;
         _settingsService = settingsService;
@@ -116,11 +116,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ToggleThemeCommand = new AsyncRelayCommand(ToggleThemeAsync);
         SaveGoalCommand = new AsyncRelayCommand(SaveGoalAsync);
         CloseGoalModalCommand = new RelayCommand(() => IsGoalModalOpen = false);
-        StartBreakCommand = new RelayCommand(param =>
-        {
-            var mins = param is string s && int.TryParse(s, out var parsed) ? parsed : 5;
-            StartBreak(mins);
-        });
         EndBreakCommand = new AsyncRelayCommand(EndBreakAsync);
         CompleteToastBreakCommand = new AsyncRelayCommand(CompleteToastBreakAsync);
         SnoozeToastBreakCommand = new AsyncRelayCommand(SnoozeToastBreakAsync);
@@ -151,6 +146,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _trackingStateHandler = (_, state) =>
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
+                if (_disposed)
+                    return;
                 var changed = state != _trackingState;
                 UpdateTrackingStatus(state);
                 if (changed && _activePage == NavPage.Overview)
@@ -159,16 +156,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 }
             });
         _usageFlushedHandler = (_, _) =>
-            Application.Current?.Dispatcher.BeginInvoke(() => _ = UpdateTrayStatusAsync());
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (!_disposed)
+                    _ = UpdateTrayStatusAsync();
+            });
         _breakDueHandler = (_, prompt) =>
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
+                if (_disposed)
+                    return;
                 ActiveBreakPrompt = prompt;
                 IsBreakToastOpen = true;
             });
         _settingsChangedHandler = (_, updated) =>
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
+                if (_disposed)
+                    return;
                 _minimizeToTray = updated.MinimizeToTray;
                 _themeService.ApplyTheme(updated.ThemeMode);
                 IsDarkTheme = updated.ThemeMode == AppThemeMode.Dark;
@@ -200,7 +205,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand ToggleThemeCommand { get; }
     public AsyncRelayCommand SaveGoalCommand { get; }
     public RelayCommand CloseGoalModalCommand { get; }
-    public RelayCommand StartBreakCommand { get; }
     public AsyncRelayCommand EndBreakCommand { get; }
     public AsyncRelayCommand CompleteToastBreakCommand { get; }
     public AsyncRelayCommand SnoozeToastBreakCommand { get; }
@@ -386,6 +390,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         if (isVisible)
         {
+            Overview.RefreshCurrentApplicationDisplay();
             if (!_uiRefreshTimer.IsEnabled)
                 _uiRefreshTimer.Start();
             _ = RefreshVisibleViewAsync();
@@ -450,16 +455,29 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         await Overview.RefreshAsync();
     }
 
-    private void StartBreak(int minutes)
+    private void StartBreak(int minutes) =>
+        _ = StartBreakDurationAsync(TimeSpan.FromMinutes(Math.Clamp(minutes, 1, 120)));
+
+    private async Task StartBreakDurationAsync(TimeSpan duration)
     {
-        var safeMinutes = Math.Clamp(minutes, 1, 120);
-        _ = _tracker.StartBreakAsync(TimeSpan.FromMinutes(safeMinutes));
-        StartBreakCountdownOverlay(safeMinutes * 60);
+        var safeSeconds = (int)Math.Clamp(Math.Round(duration.TotalSeconds), 5, 7200);
+        try
+        {
+            await _tracker.StartBreakAsync(TimeSpan.FromSeconds(safeSeconds)).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("UI", "StartBreak", "Failed transitioning tracker into break state.", ex);
+        }
+        if (!_disposed)
+            StartBreakCountdownOverlay(safeSeconds);
     }
 
     private void StartBreakCountdownOverlay(int seconds)
     {
-        _breakSecondsRemaining = Math.Max(1, seconds);
+        var safeSeconds = Math.Max(1, seconds);
+        _breakSecondsRemaining = safeSeconds;
+        _breakEndMonoTicks = System.Diagnostics.Stopwatch.GetTimestamp() + (safeSeconds * System.Diagnostics.Stopwatch.Frequency);
         UpdateBreakCountdownText();
         IsBreakModalOpen = true;
 
@@ -467,13 +485,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _breakTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _breakTimer.Tick += async (_, _) =>
         {
-            if (_tracker.BreakEndsAtUtc is DateTimeOffset endUtc)
+            if (_disposed)
             {
-                _breakSecondsRemaining = Math.Max(0, (int)Math.Ceiling((endUtc - DateTimeOffset.UtcNow).TotalSeconds));
+                _breakTimer?.Stop();
+                return;
             }
-            else if (_tracker.IsOnBreak)
+
+            if (_tracker.IsOnBreak)
             {
-                _breakSecondsRemaining--;
+                var remSpan = System.Diagnostics.Stopwatch.GetElapsedTime(System.Diagnostics.Stopwatch.GetTimestamp(), _breakEndMonoTicks);
+                _breakSecondsRemaining = remSpan > TimeSpan.Zero ? (int)Math.Ceiling(remSpan.TotalSeconds) : 0;
             }
             else
             {
@@ -607,7 +628,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
             else
             {
-                var isTrackingActive = _tracker.CurrentState == TrackingState.Active;
+                var isTrackingActive = _tracker.CurrentState is TrackingState.Active or TrackingState.Recovering;
                 switch (page)
                 {
                     case NavPage.Overview:
@@ -660,7 +681,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             TrackingState.Locked => "Session Locked",
             TrackingState.Suspended => "Suspended",
             TrackingState.Recovering => "Recovering Tracking",
-            TrackingState.Error => "Tracking Error",
+            TrackingState.Error => _tracker.PersistenceHealth.IsJournalQuotaExceeded ? "Storage Full — Paused" : "Tracking Error",
             TrackingState.Unknown => "Signal Unavailable",
             _ => "Stopped"
         };
@@ -678,13 +699,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             TrackingState.Locked => "Locked",
             TrackingState.Suspended => "Suspended",
             TrackingState.Recovering => "Recovering",
-            TrackingState.Error => "Error",
+            TrackingState.Error => _tracker.PersistenceHealth.IsJournalQuotaExceeded ? "StorageFull" : "Error",
             TrackingState.Unknown => "Unknown",
             TrackingState.Stopped => "Stopped",
             _ => "Unknown"
         };
         _trayIconService.UpdateStatus(
-            $"MindTrack — Today: {activeStr} ({stateTag})",
+            $"{BrandInfo.ProductName} — Today: {activeStr} ({stateTag})",
             $"{activeStr} active",
             _tracker.IsPaused);
     }
@@ -694,10 +715,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (ActiveBreakPrompt is not null)
         {
             await _wellbeingMonitor.CompleteBreakAsync(ActiveBreakPrompt.Rule.Id);
-            var secs = ActiveBreakPrompt.Rule.BreakDurationSeconds;
+            var secs = Math.Max(5, ActiveBreakPrompt.Rule.BreakDurationSeconds);
             IsBreakToastOpen = false;
-            if (secs >= 60)
-                StartBreak(secs / 60);
+            await StartBreakDurationAsync(TimeSpan.FromSeconds(secs));
         }
         IsBreakToastOpen = false;
         if (_activePage == NavPage.Breaks)

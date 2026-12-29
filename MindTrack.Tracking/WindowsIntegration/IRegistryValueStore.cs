@@ -7,6 +7,7 @@ internal interface IRegistryValueStore
     string? GetStringValue(string subKeyPath, string? valueName = null);
     void SetStringValue(string subKeyPath, string? valueName, string value);
     void DeleteValue(string subKeyPath, string valueName);
+    void DeleteSubKeyTree(string subKeyPath) => DeleteValue(subKeyPath, string.Empty);
 }
 
 internal sealed class CurrentUserRegistryStore : IRegistryValueStore
@@ -32,5 +33,10 @@ internal sealed class CurrentUserRegistryStore : IRegistryValueStore
     {
         using var key = Registry.CurrentUser.OpenSubKey(subKeyPath, writable: true);
         key?.DeleteValue(valueName, throwOnMissingValue: false);
+    }
+
+    public void DeleteSubKeyTree(string subKeyPath)
+    {
+        Registry.CurrentUser.DeleteSubKeyTree(subKeyPath, throwOnMissingSubKey: false);
     }
 }

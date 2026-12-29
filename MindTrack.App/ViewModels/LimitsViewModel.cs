@@ -79,6 +79,13 @@ public sealed class LimitRowViewModel : ObservableObject
     public double PercentValue { get; }
     public string PercentText { get; }
     public LimitWarningState WarningState { get; }
+    public string StatusLabel => WarningState switch
+    {
+        LimitWarningState.Reached100 => "Exceeded",
+        LimitWarningState.Warn90 => "Critical (90%+)",
+        LimitWarningState.Warn75 => "Approaching",
+        _ => "Healthy"
+    };
     public Brush ProgressBrush { get; }
 
     public RelayCommand BeginEditCommand { get; }
@@ -122,6 +129,7 @@ public sealed class LimitsViewModel : ObservableObject, IDisposable
     private bool _hasError;
     private string _errorMessage = string.Empty;
     private string _statusMessage = string.Empty;
+    private bool _disposed;
 
     public LimitsViewModel(
         ILimitsRepository limitsRepository,
@@ -138,7 +146,12 @@ public sealed class LimitsViewModel : ObservableObject, IDisposable
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
 
         _limitAlertHandler = (_, _) =>
-            Application.Current?.Dispatcher.BeginInvoke(() => _ = RefreshAsync());
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (_disposed)
+                    return;
+                _ = RefreshAsync();
+            });
         _wellbeingMonitor.LimitAlertTriggered += _limitAlertHandler;
     }
 
@@ -186,7 +199,20 @@ public sealed class LimitsViewModel : ObservableObject, IDisposable
             }
             SelectedAppOption = AvailableApps.FirstOrDefault(a => a.Id == prevAppId) ?? AvailableApps.FirstOrDefault();
 
-            var appPathMap = apps.ToDictionary(a => a.ExecutableName, a => a.ExecutablePath, StringComparer.OrdinalIgnoreCase);
+            var appPathMap = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var app in apps)
+            {
+                var idKey = app.EffectiveIdentityKey;
+                if (!appPathMap.ContainsKey(idKey) || (!string.IsNullOrWhiteSpace(app.ExecutablePath) && string.IsNullOrWhiteSpace(appPathMap[idKey])))
+                {
+                    appPathMap[idKey] = app.ExecutablePath;
+                }
+
+                if (!appPathMap.ContainsKey(app.ExecutableName) || (!string.IsNullOrWhiteSpace(app.ExecutablePath) && string.IsNullOrWhiteSpace(appPathMap[app.ExecutableName])))
+                {
+                    appPathMap[app.ExecutableName] = app.ExecutablePath;
+                }
+            }
             var statuses = await _wellbeingMonitor.GetCurrentLimitStatusesAsync();
 
             Limits.Clear();
@@ -261,43 +287,84 @@ public sealed class LimitsViewModel : ObservableObject, IDisposable
             };
         }
 
-        await _limitsRepository.UpsertLimitAsync(rule);
-        await _wellbeingMonitor.ReloadRulesAsync();
-        StatusMessage = $"Saved {LimitMinutesInput}m daily limit for {rule.DisplayName}.";
-        await RefreshAsync();
+        try
+        {
+            await _limitsRepository.UpsertLimitAsync(rule);
+            await _wellbeingMonitor.ReloadRulesAsync();
+            StatusMessage = $"Saved {LimitMinutesInput}m daily limit for {rule.DisplayName}.";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Limits", "AddLimit", "Failed adding daily usage limit.", ex);
+            StatusMessage = "Could not save daily usage limit. Check diagnostic logs.";
+        }
     }
 
     private async Task ToggleLimitAsync(UsageLimitRule rule)
     {
-        await _limitsRepository.UpsertLimitAsync(rule);
-        await _wellbeingMonitor.ReloadRulesAsync();
+        try
+        {
+            await _limitsRepository.UpsertLimitAsync(rule);
+            await _wellbeingMonitor.ReloadRulesAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Limits", "ToggleLimit", "Failed toggling usage limit.", ex);
+            StatusMessage = "Could not update usage limit toggle.";
+        }
     }
 
     private async Task EditLimitAsync(UsageLimitRule rule, int newMinutes)
     {
-        rule.DailyLimitMinutes = Math.Clamp(newMinutes, 5, 1440);
-        await _limitsRepository.UpsertLimitAsync(rule);
-        await _wellbeingMonitor.ReloadRulesAsync();
-        StatusMessage = $"Updated daily limit for {rule.DisplayName} to {rule.DailyLimitMinutes}m.";
-        await RefreshAsync();
+        try
+        {
+            rule.DailyLimitMinutes = Math.Clamp(newMinutes, 5, 1440);
+            await _limitsRepository.UpsertLimitAsync(rule);
+            await _wellbeingMonitor.ReloadRulesAsync();
+            StatusMessage = $"Updated daily limit for {rule.DisplayName} to {rule.DailyLimitMinutes}m.";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Limits", "EditLimit", "Failed updating daily usage limit.", ex);
+            StatusMessage = "Could not update usage limit.";
+        }
     }
 
     private async Task GrantExtraTimeAsync(long limitId)
     {
-        await _wellbeingMonitor.GrantExtraTimeAsync(limitId, 15);
-        StatusMessage = "Granted +15 minutes extra budget for today.";
-        await RefreshAsync();
+        try
+        {
+            await _wellbeingMonitor.GrantExtraTimeAsync(limitId, 15);
+            StatusMessage = "Granted +15 minutes extra budget for today.";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Limits", "GrantExtraTime", "Failed granting extra limit time.", ex);
+            StatusMessage = "Could not grant extra time for this limit.";
+        }
     }
 
     private async Task DeleteLimitAsync(long limitId)
     {
-        await _limitsRepository.DeleteLimitAsync(limitId);
-        await _wellbeingMonitor.ReloadRulesAsync();
-        await RefreshAsync();
+        try
+        {
+            await _limitsRepository.DeleteLimitAsync(limitId);
+            await _wellbeingMonitor.ReloadRulesAsync();
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Limits", "DeleteLimit", "Failed deleting usage limit.", ex);
+            StatusMessage = "Could not delete usage limit.";
+        }
     }
 
     public void Dispose()
     {
+        _disposed = true;
         _wellbeingMonitor.LimitAlertTriggered -= _limitAlertHandler;
     }
 }

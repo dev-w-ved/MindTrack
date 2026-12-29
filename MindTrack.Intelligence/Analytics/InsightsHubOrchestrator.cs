@@ -307,10 +307,10 @@ public sealed class InsightsHubOrchestrator : IDisposable
         var completedFocus = focus7d.Count(f => f.Status == FocusSessionStatus.Completed);
         if (completedFocus > 0)
         {
-            var mins = focus7d.Where(f => f.Status == FocusSessionStatus.Completed).Sum(f => f.CompletedSeconds) / 60;
+            var focusTotalSec = focus7d.Where(f => f.Status == FocusSessionStatus.Completed).Sum(f => (long)f.CompletedSeconds);
             list.Add(new SmartInsightItem(
                 "Focus Consistency",
-                $"Completed {completedFocus} Focus Mode session(s) totaling {mins}m over the last 7 days.",
+                $"Completed {completedFocus} Focus Mode session(s) totaling {DurationFormatter.FormatCompact(focusTotalSec)} over the last 7 days.",
                 "Success"));
         }
 

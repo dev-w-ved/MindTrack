@@ -83,13 +83,9 @@ public sealed class SettingsService : ISettingsService, IDisposable
         try
         {
             var keepOnboarding = _cached?.HasCompletedOnboarding ?? true;
-            await _repository.ResetAllAsync(ct).ConfigureAwait(false);
+            var seed = new UserSettings { HasCompletedOnboarding = keepOnboarding };
+            await _repository.ResetAllAsync(seed, ct).ConfigureAwait(false);
             var reloaded = NormalizeSettings(await _repository.GetSettingsAsync(ct).ConfigureAwait(false));
-            if (keepOnboarding && !reloaded.HasCompletedOnboarding)
-            {
-                reloaded.HasCompletedOnboarding = true;
-                await _repository.SaveSettingsAsync(reloaded, ct).ConfigureAwait(false);
-            }
             _cached = reloaded;
             snapshot = _cached.Clone();
         }

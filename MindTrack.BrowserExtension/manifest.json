@@ -1,9 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "MindTrack Digital Wellbeing Companion",
+  "name": "TYME Digital Wellbeing Companion",
   "version": "0.1.0",
-  "description": "Privacy-first active website domain tracking and Focus Mode enforcement for MindTrack.",
+  "description": "TYME is a Windows digital wellbeing application that helps you understand and manage your screen time. Privacy-first active website domain tracking and Focus Mode enforcement.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtltzB2Rqx1V3Q2890b7qLCp1v+cZkax+zRGMOtcPyqnbEbhxEVEBFWJ+IR5S4uFdnmp9kthk5PnBclXYyIb5HVJzFBLTx0LmppTfx5UsqMGpoQhfZqeHyTnhA3ay31U4x1qeDKJWsS9OWbmm6Yhxs1BeWOWsr0MI0N+IyPJtxZGB2cozNto2YSaXCpVIDYFa8WwHPgrUQnIJ3EwNFBHPAXLHKFoAtvFyz4t6GhS8fXT2mqz7S/lUE0lH6I5g1Vu3r2ME17yao/h165YRwxhOQX/st8Bc47yMNnJl6oszp9oAvLGK+nTJ/MN2z0Rn0fUWy6co1RZYVsCncWn9uqtKJQIDAQAB",
+  "icons": {
+    "16": "icons/tyme-16.png",
+    "32": "icons/tyme-32.png",
+    "48": "icons/tyme-48.png",
+    "128": "icons/tyme-128.png"
+  },
   "permissions": [
     "tabs",
     "idle",
@@ -16,6 +22,11 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "MindTrack Companion"
+    "default_title": "TYME Companion",
+    "default_icon": {
+      "16": "icons/tyme-16.png",
+      "32": "icons/tyme-32.png",
+      "48": "icons/tyme-48.png"
+    }
   }
 }

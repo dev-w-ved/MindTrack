@@ -12,9 +12,6 @@
     <StreamGeometry x:Key="IconSettings">M12,8 A4,4 0 1,0 12,16 A4,4 0 1,0 12,8 Z M12,2 V4 M12,20 V22 M4.9,4.9 L6.3,6.3 M17.7,17.7 L19.1,19.1 M2,12 H4 M20,12 H22 M4.9,19.1 L6.3,17.7 M17.7,6.3 L19.1,4.9</StreamGeometry>
     <StreamGeometry x:Key="IconCollapse">M15,6 L9,12 L15,18</StreamGeometry>
     <StreamGeometry x:Key="IconExpand">M9,6 L15,12 L9,18</StreamGeometry>
-    <StreamGeometry x:Key="IconPause">M7,5 V19 M17,5 V19</StreamGeometry>
-    <StreamGeometry x:Key="IconPlay">M6,4 L19,12 L6,20 Z</StreamGeometry>
-    <StreamGeometry x:Key="IconGoal">M4,20 V4 M4,5 H17 L14,9 L17,13 H4</StreamGeometry>
     <StreamGeometry x:Key="IconTheme">M21,12.8 A9,9 0 1,1 11.2,3 A7,7 0 0,0 21,12.8 Z</StreamGeometry>
     <StreamGeometry x:Key="IconRefresh">M20,11 A8,8 0 1,0 17.7,17.7 M20,4 V11 H13</StreamGeometry>
 </ResourceDictionary>

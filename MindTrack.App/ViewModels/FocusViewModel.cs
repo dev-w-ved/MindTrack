@@ -70,6 +70,7 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
     private bool _hasLoadedOnce;
     private bool _hasError;
     private string _errorMessage = string.Empty;
+    private bool _disposed;
 
     public FocusViewModel(
         IFocusManager focusManager,
@@ -117,9 +118,19 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
         RetryCommand = new AsyncRelayCommand(LoadAsync);
 
         _stateChangedHandler = (_, state) =>
-            Application.Current?.Dispatcher.BeginInvoke(() => ApplyRuntimeState(state));
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (_disposed)
+                    return;
+                ApplyRuntimeState(state);
+            });
         _distractionHandler = (_, msg) =>
-            Application.Current?.Dispatcher.BeginInvoke(() => LastDistractionAlert = msg);
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (_disposed)
+                    return;
+                LastDistractionAlert = msg;
+            });
 
         _focusManager.StateChanged += _stateChangedHandler;
         _focusManager.DistractionDetected += _distractionHandler;
@@ -428,6 +439,7 @@ public sealed class FocusViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _focusManager.StateChanged -= _stateChangedHandler;
         _focusManager.DistractionDetected -= _distractionHandler;
     }

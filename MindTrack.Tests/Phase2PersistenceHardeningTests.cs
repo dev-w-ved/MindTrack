@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using MindTrack.Core.Interfaces;
 using MindTrack.Core.Models;
 using MindTrack.Data.Database;
+using MindTrack.Data.Migrations;
 using MindTrack.Data.Repositories;
 using MindTrack.Intelligence;
 using MindTrack.Tracking.SessionManager;
@@ -753,6 +754,84 @@ public sealed class Phase2PersistenceHardeningTests : IDisposable
         Assert.Empty(Directory.GetFiles(dbDir, "pending-sessions.journal*"));
         Assert.Empty(Directory.GetDirectories(dbDir, "pending-sessions.gen.*"));
         Assert.Empty(Directory.GetDirectories(dbDir, "pending-sessions.staging.*"));
+    }
+
+    [Fact]
+    public async Task SqliteConnectionFactory_EnforcesFullSynchronousAndBusyTimeoutOnEveryOpenedConnection()
+    {
+        var dbDir = Path.Combine(_tempDir, "sqlite_full_sync");
+        var options = new DatabaseOptions(Path.Combine(dbDir, "sync.db"), Path.Combine(dbDir, "bak"));
+        var factory = new SqliteConnectionFactory(options);
+        await factory.ConfigureDatabaseWalAsync();
+
+        static async Task<(long SyncMode, long BusyTimeout)> ReadPragmasAsync(SqliteConnection conn)
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA synchronous; PRAGMA busy_timeout;";
+            await using var r1 = await cmd.ExecuteReaderAsync();
+            await r1.ReadAsync();
+            var sync = r1.GetInt64(0);
+            await r1.NextResultAsync();
+            await r1.ReadAsync();
+            var busy = r1.GetInt64(0);
+            return (sync, busy);
+        }
+
+        // Open two concurrent connections (two distinct pool slots) and a subsequent reused pooled connection.
+        await using (var conn1 = await factory.OpenConnectionAsync())
+        await using (var conn2 = await factory.OpenConnectionAsync())
+        {
+            var p1 = await ReadPragmasAsync(conn1);
+            var p2 = await ReadPragmasAsync(conn2);
+            Assert.Equal((2L, 5000L), p1); // 2 == FULL
+            Assert.Equal((2L, 5000L), p2);
+        }
+
+        await using (var conn3 = await factory.OpenConnectionAsync())
+        {
+            var p3 = await ReadPragmasAsync(conn3);
+            Assert.Equal((2L, 5000L), p3);
+        }
+    }
+
+    [Fact]
+    public async Task DatabaseMigrator_RejectsNewerUnsupportedSchemaVersionSafely()
+    {
+        var dbDir = Path.Combine(_tempDir, "migrator_downgrade");
+        var options = new DatabaseOptions(Path.Combine(dbDir, "downgrade.db"), Path.Combine(dbDir, "bak"));
+        var factory = new SqliteConnectionFactory(options);
+
+        await using var conn = await factory.OpenConnectionAsync();
+        await DatabaseMigrator.MigrateAsync(conn);
+
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (99, '099_FutureVersion', '2026-12-31T00:00:00Z');";
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var ex = await Assert.ThrowsAsync<NotSupportedException>(() => DatabaseMigrator.MigrateAsync(conn));
+        Assert.Contains("99", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Journal_ManifestWithPathTraversalOrUnexpectedSegmentName_IsRejectedAndQuarantined()
+    {
+        var dir = Path.Combine(_tempDir, "journal_path_validation");
+        var journal = new SessionRecoveryJournal(dir);
+        var entries = MakeSampleSessions("val", 2, new DateTimeOffset(2026, 12, 26, 8, 0, 0, TimeSpan.Zero), 15);
+        Assert.True(journal.TryWriteAtomicWithResult(entries).Success);
+
+        var manifestPath = Path.Combine(dir, SessionRecoveryJournal.JournalFileName);
+        var rawManifest = File.ReadAllText(manifestPath);
+        var tampered = rawManifest.Replace("seg-0000.json", "../escaped.json", StringComparison.Ordinal);
+        File.WriteAllText(manifestPath, tampered);
+
+        var (recovered, preservedInvalid) = new SessionRecoveryJournal(dir).LoadForRecovery();
+        Assert.Empty(recovered);
+        Assert.True(preservedInvalid);
+        Assert.False(File.Exists(manifestPath));
+        Assert.NotEmpty(Directory.GetFiles(dir, "pending-sessions.corrupt.*.json"));
     }
 
     private static List<UsageSession> MakeSampleSessions(string prefix, int count, DateTimeOffset startUtc, int activeSeconds)

@@ -1,6 +1,9 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using LiveChartsCore;
 using LiveChartsCore.Defaults;
 using LiveChartsCore.SkiaSharpView;
@@ -29,8 +32,6 @@ public sealed class TopAppRowViewModel
         : $"{CategoryLabel} • {ClassificationLabel}";
     public string TimeSpentText { get; init; } = "0m";
     public string PercentageText { get; init; } = "0%";
-    public double PercentageValue { get; init; }
-    public string ComparisonText { get; init; } = "—";
 }
 
 public sealed class RecentActivityRowViewModel
@@ -42,7 +43,7 @@ public sealed class RecentActivityRowViewModel
     public string DurationText { get; init; } = "0m";
 }
 
-public sealed class OverviewViewModel : ObservableObject
+public sealed class OverviewViewModel : ObservableObject, IDisposable
 {
     private readonly IUsageTracker _tracker;
     private readonly IWebsiteRepository _websiteRepository;
@@ -50,24 +51,34 @@ public sealed class OverviewViewModel : ObservableObject
     private readonly ThemeService _themeService;
     private readonly IUsageRepository? _usageRepository;
     private readonly IBreaksRepository? _breaksRepository;
-    private readonly IWellbeingMonitor? _wellbeingMonitor;
+    private readonly IBrowserBridgeService? _browserBridge;
+    private readonly ISettingsService? _settingsService;
     private readonly ObservableValue[] _hourlyValues;
     private readonly ObservableValue[] _weeklyValues;
     private readonly string[] _weeklyTooltipDates;
     private string[] _weeklyAxisLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Today"];
     private readonly EventHandler<AppThemeMode> _themeChangedHandler;
+    private readonly EventHandler<ForegroundAppInfo?> _currentAppChangedHandler;
+    private readonly EventHandler<TrackingState> _trackingStateChangedHandler;
+    private readonly EventHandler<BrowserBridgeStatus>? _bridgeStatusChangedHandler;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private int _refreshGeneration;
+    private double _hourlyYAxisLimit = 60;
+    private Func<bool>? _selfWindowActiveOverride;
+    private bool _disposed;
+
+    internal Func<bool>? SelfWindowActiveOverride
+    {
+        get => _selfWindowActiveOverride;
+        set => _selfWindowActiveOverride = value;
+    }
 
     private string _dateSubtitle = DateTime.Now.ToString("dddd, MMM d");
     private string _activeScreenTimeText = "0m";
     private string _elapsedScreenTimeText = "0m elapsed";
     private string _idleTimeText = "0m idle";
     private string _idleDurationText = "0m";
-    private string _idleShareSubtitle = "0% of elapsed";
     private string _breaksTodayText = "0 taken";
-    private string _breaksSubtitle = "Break reminders ready";
-    private string _productiveShareSubtitle = "0% constructive • 0m distracting";
     private string _yesterdayTotalText = "No data yesterday";
     private string _yesterdayDeltaText = "First day tracking";
     private string _dailyGoalText = "Goal: 6h";
@@ -79,11 +90,7 @@ public sealed class OverviewViewModel : ObservableObject
     private GridLength _entertainmentSegment = new(0, GridUnitType.Star);
     private GridLength _socialSegment = new(0, GridUnitType.Star);
     private GridLength _neutralSegment = new(0, GridUnitType.Star);
-    private bool _hasUsageSegments;
     private string _productiveSummaryText = "0m";
-    private string _entertainmentSummaryText = "0m";
-    private string _socialSummaryText = "0m";
-    private string _neutralSummaryText = "0m";
 
     private string _focusSessionsText = "0";
     private string _focusedTimeText = "0m";
@@ -98,8 +105,14 @@ public sealed class OverviewViewModel : ObservableObject
     private bool _hasLoadedOnce;
     private bool _hasError;
     private string _errorMessage = string.Empty;
-    private string _websiteSummaryText = "No browser activity yet";
-    private string _currentAppBanner = "Waiting for window activity...";
+    private string _websiteSummaryText = "Checking browser domain tracking...";
+    private string _currentAppBanner = "Starting foreground monitor...";
+    private string _currentAppDetail = "Detecting active window";
+    private bool _isSelfForeground;
+    private bool _isExternalForeground;
+    private bool _isUnidentifiedForeground;
+    private ImageSource? _currentAppIcon;
+    private string _currentAppInitial = "…";
     private TrackingState _trackingState = TrackingState.Stopped;
     private bool _isPaused;
 
@@ -113,9 +126,8 @@ public sealed class OverviewViewModel : ObservableObject
     private bool _hasRecentActivity;
     private bool _isHourlyTrendSelected = true;
     private string _weeklyTotalText = "0m this week";
-    private string _weeklyAverageText = "0m / day avg";
     private string _trackingStateBadgeText = "Stopped";
-    private SolidColorPaint _tooltipBackgroundPaint = new(new SKColor(0x1C, 0x1C, 0x1E));
+    private SolidColorPaint _tooltipBackgroundPaint = new(new SKColor(0x20, 0x20, 0x20));
     private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF5, 0xF5, 0xF5));
 
     public OverviewViewModel(
@@ -125,7 +137,8 @@ public sealed class OverviewViewModel : ObservableObject
         ThemeService themeService,
         IUsageRepository? usageRepository = null,
         IBreaksRepository? breaksRepository = null,
-        IWellbeingMonitor? wellbeingMonitor = null)
+        IBrowserBridgeService? browserBridge = null,
+        ISettingsService? settingsService = null)
     {
         _tracker = tracker;
         _websiteRepository = websiteRepository;
@@ -133,7 +146,8 @@ public sealed class OverviewViewModel : ObservableObject
         _themeService = themeService;
         _usageRepository = usageRepository;
         _breaksRepository = breaksRepository;
-        _wellbeingMonitor = wellbeingMonitor;
+        _browserBridge = browserBridge;
+        _settingsService = settingsService;
 
         _hourlyValues = Enumerable.Range(0, 24).Select(_ => new ObservableValue(0)).ToArray();
         _hourlySeries =
@@ -142,11 +156,17 @@ public sealed class OverviewViewModel : ObservableObject
             {
                 Values = _hourlyValues,
                 Name = "Active",
-                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
-                Rx = 4,
-                Ry = 4,
-                MaxBarWidth = 16,
+                Fill = new SolidColorPaint(new SKColor(0xC4, 0xF0, 0x6A)),
+                Rx = 3,
+                Ry = 3,
+                MaxBarWidth = 20,
+                Padding = 3,
                 AnimationsSpeed = TimeSpan.Zero,
+                XToolTipLabelFormatter = point =>
+                {
+                    var h = (int)Math.Round(point.Coordinate.SecondaryValue);
+                    return h >= 0 && h < 24 ? $"{h:00}:00–{h:00}:59" : string.Empty;
+                },
                 YToolTipLabelFormatter = point =>
                     DurationFormatter.FormatCompact((long)Math.Round(point.Coordinate.PrimaryValue * 60))
             }
@@ -160,11 +180,19 @@ public sealed class OverviewViewModel : ObservableObject
             {
                 Values = _weeklyValues,
                 Name = "Active",
-                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
-                Rx = 4,
-                Ry = 4,
-                MaxBarWidth = 26,
+                Fill = new SolidColorPaint(new SKColor(0xC4, 0xF0, 0x6A)),
+                Rx = 3,
+                Ry = 3,
+                MaxBarWidth = 28,
+                Padding = 4,
                 AnimationsSpeed = TimeSpan.Zero,
+                XToolTipLabelFormatter = point =>
+                {
+                    var idx = (int)Math.Round(point.Coordinate.SecondaryValue);
+                    return idx >= 0 && idx < _weeklyTooltipDates.Length && !string.IsNullOrWhiteSpace(_weeklyTooltipDates[idx])
+                        ? _weeklyTooltipDates[idx]
+                        : string.Empty;
+                },
                 YToolTipLabelFormatter = point =>
                     DurationFormatter.FormatCompact((long)Math.Round(point.Coordinate.PrimaryValue * 60))
             }
@@ -186,12 +214,53 @@ public sealed class OverviewViewModel : ObservableObject
 
         _themeChangedHandler = (_, _) => RebuildChartAxes();
         _themeService.ThemeChanged += _themeChangedHandler;
+
+        _currentAppChangedHandler = (_, app) =>
+            Application.Current?.Dispatcher.BeginInvoke(
+                () =>
+                {
+                    if (!_disposed)
+                        UpdateCurrentApplicationDisplay(_tracker.CurrentState, app);
+                });
+        _tracker.CurrentAppChanged += _currentAppChangedHandler;
+
+        _trackingStateChangedHandler = (_, state) =>
+            Application.Current?.Dispatcher.BeginInvoke(
+                () =>
+                {
+                    if (_disposed)
+                        return;
+                    TrackingState = state;
+                    IsPaused = _tracker.IsPaused;
+                    TrackingStateBadgeText = FormatTrackingStateBadge(state, _tracker.IsOnBreak);
+                    UpdateCurrentApplicationDisplay(state, _tracker.CurrentApp);
+                });
+        _tracker.TrackingStateChanged += _trackingStateChangedHandler;
+
+        if (_browserBridge is not null)
+        {
+            _bridgeStatusChangedHandler = (_, status) =>
+                Application.Current?.Dispatcher.BeginInvoke(() =>
+                {
+                    if (!_disposed && !_isLoading)
+                        _ = RefreshWebsiteSummaryOnlyAsync(status);
+                });
+            _browserBridge.StatusChanged += _bridgeStatusChangedHandler;
+        }
+
         RebuildChartAxes();
     }
 
     public void Dispose()
     {
+        if (_disposed)
+            return;
+        _disposed = true;
         _themeService.ThemeChanged -= _themeChangedHandler;
+        _tracker.CurrentAppChanged -= _currentAppChangedHandler;
+        _tracker.TrackingStateChanged -= _trackingStateChangedHandler;
+        if (_browserBridge is not null && _bridgeStatusChangedHandler is not null)
+            _browserBridge.StatusChanged -= _bridgeStatusChangedHandler;
     }
 
     public event Action<NavPage>? NavigateRequested;
@@ -241,11 +310,7 @@ public sealed class OverviewViewModel : ObservableObject
     public GridLength EntertainmentSegment { get => _entertainmentSegment; private set => SetProperty(ref _entertainmentSegment, value); }
     public GridLength SocialSegment { get => _socialSegment; private set => SetProperty(ref _socialSegment, value); }
     public GridLength NeutralSegment { get => _neutralSegment; private set => SetProperty(ref _neutralSegment, value); }
-    public bool HasUsageSegments { get => _hasUsageSegments; private set => SetProperty(ref _hasUsageSegments, value); }
     public string ProductiveSummaryText { get => _productiveSummaryText; private set => SetProperty(ref _productiveSummaryText, value); }
-    public string EntertainmentSummaryText { get => _entertainmentSummaryText; private set => SetProperty(ref _entertainmentSummaryText, value); }
-    public string SocialSummaryText { get => _socialSummaryText; private set => SetProperty(ref _socialSummaryText, value); }
-    public string NeutralSummaryText { get => _neutralSummaryText; private set => SetProperty(ref _neutralSummaryText, value); }
 
     public string FocusSessionsText { get => _focusSessionsText; private set => SetProperty(ref _focusSessionsText, value); }
     public string FocusedTimeText { get => _focusedTimeText; private set => SetProperty(ref _focusedTimeText, value); }
@@ -278,6 +343,13 @@ public sealed class OverviewViewModel : ObservableObject
     public bool IsEmptyState => !IsLoading && !HasError && !HasActivityData && !HasTopApps;
     public string WebsiteSummaryText { get => _websiteSummaryText; private set => SetProperty(ref _websiteSummaryText, value); }
     public string CurrentAppBanner { get => _currentAppBanner; private set => SetProperty(ref _currentAppBanner, value); }
+    public string CurrentAppDetail { get => _currentAppDetail; private set => SetProperty(ref _currentAppDetail, value); }
+
+    public bool IsSelfForeground { get => _isSelfForeground; private set => SetProperty(ref _isSelfForeground, value); }
+    public bool IsExternalForeground { get => _isExternalForeground; private set => SetProperty(ref _isExternalForeground, value); }
+    public bool IsUnidentifiedForeground { get => _isUnidentifiedForeground; private set => SetProperty(ref _isUnidentifiedForeground, value); }
+    public ImageSource? CurrentAppIcon { get => _currentAppIcon; private set => SetProperty(ref _currentAppIcon, value); }
+    public string CurrentAppInitial { get => _currentAppInitial; private set => SetProperty(ref _currentAppInitial, value); }
     public TrackingState TrackingState { get => _trackingState; private set => SetProperty(ref _trackingState, value); }
 
     public bool IsPaused
@@ -300,12 +372,8 @@ public sealed class OverviewViewModel : ObservableObject
     public Axis[] WeeklyYAxes { get => _weeklyYAxes; private set => SetProperty(ref _weeklyYAxes, value); }
     public bool HasWeeklyActivity { get => _hasWeeklyActivity; private set => SetProperty(ref _hasWeeklyActivity, value); }
     public string WeeklyTotalText { get => _weeklyTotalText; private set => SetProperty(ref _weeklyTotalText, value); }
-    public string WeeklyAverageText { get => _weeklyAverageText; private set => SetProperty(ref _weeklyAverageText, value); }
     public string IdleDurationText { get => _idleDurationText; private set => SetProperty(ref _idleDurationText, value); }
-    public string IdleShareSubtitle { get => _idleShareSubtitle; private set => SetProperty(ref _idleShareSubtitle, value); }
     public string BreaksTodayText { get => _breaksTodayText; private set => SetProperty(ref _breaksTodayText, value); }
-    public string BreaksSubtitle { get => _breaksSubtitle; private set => SetProperty(ref _breaksSubtitle, value); }
-    public string ProductiveShareSubtitle { get => _productiveShareSubtitle; private set => SetProperty(ref _productiveShareSubtitle, value); }
     public SolidColorPaint TooltipBackgroundPaint { get => _tooltipBackgroundPaint; private set => SetProperty(ref _tooltipBackgroundPaint, value); }
     public SolidColorPaint TooltipTextPaint { get => _tooltipTextPaint; private set => SetProperty(ref _tooltipTextPaint, value); }
 
@@ -335,43 +403,14 @@ public sealed class OverviewViewModel : ObservableObject
         TrackingState = snapshot.TrackingState;
         IsPaused = _tracker.IsPaused;
 
-        CurrentAppBanner = snapshot.TrackingState switch
-        {
-            TrackingState.Paused => "Tracking paused by user",
-            TrackingState.Locked => "Windows session locked",
-            TrackingState.Suspended => "System suspended",
-            TrackingState.Idle => "User idle — active clock paused",
-            TrackingState.Recovering => "Recovering foreground tracking monitor...",
-            TrackingState.Error => "Tracking error — check diagnostic logs",
-            TrackingState.Unknown => "Idle signal unavailable — active clock paused",
-            TrackingState.Active when snapshot.CurrentForegroundApp is not null =>
-                snapshot.CurrentForegroundApp.DisplayName,
-            _ => "Monitoring active window..."
-        };
+        UpdateCurrentApplicationDisplay(snapshot.TrackingState, snapshot.CurrentForegroundApp ?? _tracker.CurrentApp);
 
-        TrackingStateBadgeText = snapshot.TrackingState switch
-        {
-            TrackingState.Active => "Tracking Active",
-            TrackingState.Idle => "User Idle",
-            TrackingState.Paused => _tracker.IsOnBreak ? "On Break" : "Paused",
-            TrackingState.Locked => "Locked",
-            TrackingState.Suspended => "Suspended",
-            TrackingState.Recovering => "Recovering",
-            TrackingState.Error => "Error",
-            TrackingState.Unknown => "Unavailable",
-            _ => "Stopped"
-        };
+        TrackingStateBadgeText = FormatTrackingStateBadge(snapshot.TrackingState, _tracker.IsOnBreak);
 
         ActiveScreenTimeText = DurationFormatter.FormatCompact(snapshot.TotalActiveSeconds);
         ElapsedScreenTimeText = $"{DurationFormatter.FormatCompact(snapshot.TotalElapsedSeconds)} elapsed";
         IdleTimeText = $"{DurationFormatter.FormatCompact(snapshot.TotalIdleSeconds)} idle";
         IdleDurationText = DurationFormatter.FormatCompact(snapshot.TotalIdleSeconds);
-        var idleShare = snapshot.TotalElapsedSeconds > 0
-            ? Math.Round(snapshot.TotalIdleSeconds * 100.0 / snapshot.TotalElapsedSeconds)
-            : 0;
-        IdleShareSubtitle = snapshot.TotalElapsedSeconds > 0
-            ? $"{idleShare:0}% of {DurationFormatter.FormatCompact(snapshot.TotalElapsedSeconds)} elapsed"
-            : "No idle periods recorded";
 
         if (snapshot.HasYesterdayData)
         {
@@ -401,7 +440,6 @@ public sealed class OverviewViewModel : ObservableObject
         var neu = snapshot.NeutralSeconds;
         var sum = prod + ent + soc + neu;
 
-        HasUsageSegments = sum > 0;
         if (sum > 0)
         {
             ProductiveSegment = new GridLength(Math.Max(0.001, (double)prod / sum), GridUnitType.Star);
@@ -418,13 +456,6 @@ public sealed class OverviewViewModel : ObservableObject
         }
 
         ProductiveSummaryText = DurationFormatter.FormatCompact(prod);
-        var prodShare = sum > 0 ? Math.Round(prod * 100.0 / sum) : 0;
-        ProductiveShareSubtitle = sum > 0
-            ? $"{prodShare:0}% constructive • {DurationFormatter.FormatCompact(ent + soc)} distracting"
-            : "Start working to see balance";
-        EntertainmentSummaryText = DurationFormatter.FormatCompact(ent);
-        SocialSummaryText = DurationFormatter.FormatCompact(soc);
-        NeutralSummaryText = DurationFormatter.FormatCompact(neu);
 
         // Focus Summary (real DB query)
         FocusSessionsText = snapshot.FocusSummary.CompletedSessions.ToString();
@@ -441,19 +472,6 @@ public sealed class OverviewViewModel : ObservableObject
         TopApplications.Clear();
         foreach (var app in snapshot.TopApplications)
         {
-            string cmp;
-            if (!app.HasYesterdayData)
-                cmp = "New today";
-            else if (app.YesterdayActiveSeconds == 0)
-                cmp = "New today";
-            else
-            {
-                var diff = app.ActiveSeconds - app.YesterdayActiveSeconds;
-                cmp = diff == 0
-                    ? "Same"
-                    : $"{(diff > 0 ? "+" : "-")}{DurationFormatter.FormatCompact(Math.Abs(diff))}";
-            }
-
             TopApplications.Add(new TopAppRowViewModel
             {
                 AppId = app.AppId,
@@ -462,9 +480,7 @@ public sealed class OverviewViewModel : ObservableObject
                 Icon = _iconService.GetIcon(app.ExecutablePath),
                 Category = app.Category,
                 TimeSpentText = DurationFormatter.FormatCompact(app.ActiveSeconds),
-                PercentageText = $"{app.PercentageOfTotal:0}%",
-                PercentageValue = Math.Clamp(app.PercentageOfTotal, 0, 100),
-                ComparisonText = cmp
+                PercentageText = $"{app.PercentageOfTotal:0}%"
             });
         }
         HasTopApps = TopApplications.Count > 0;
@@ -472,15 +488,17 @@ public sealed class OverviewViewModel : ObservableObject
         try
         {
             var websiteRows = await _websiteRepository.GetDailyWebsiteUsageAsync(today);
-            var totalWebSeconds = websiteRows.Sum(w => w.TotalActiveSeconds);
-            WebsiteSummaryText = totalWebSeconds > 0 && websiteRows.Count > 0
-                ? $"{DurationFormatter.FormatCompact(totalWebSeconds)} across {websiteRows.Count} {(websiteRows.Count == 1 ? "site" : "sites")} (Top: {websiteRows[0].Domain})"
-                : "No browser activity yet";
+            var settings = _settingsService is not null
+                ? await _settingsService.GetCurrentAsync()
+                : null;
+            var hasBrowserAppUsage = TopApplications.Any(a => IsBrowserExecutable(a.ExecutableName));
+            var bridgeStatus = _browserBridge?.CurrentStatus;
+            WebsiteSummaryText = FormatWebsiteSummaryText(websiteRows, settings, bridgeStatus, hasBrowserAppUsage);
         }
         catch (Exception ex)
         {
             MindTrackLogger.Warning("Overview", "WebSummary", "Failed loading website summary for overview.", ex);
-            WebsiteSummaryText = "Unavailable";
+            WebsiteSummaryText = "Website summary unavailable";
         }
 
         // Smart Insights (capped at 2)
@@ -494,13 +512,22 @@ public sealed class OverviewViewModel : ObservableObject
         // Update hourly LiveCharts2 ObservableValues in-place (zero series reallocation)
         HasActivityData = snapshot.TotalActiveSeconds > 0;
         OnPropertyChanged(nameof(IsEmptyState));
+        double maxHourlyMin = 0;
         for (var h = 0; h < 24 && h < snapshot.HourlyActivity.Count; h++)
         {
             var mins = snapshot.HourlyActivity[h].ActiveMinutes;
+            if (mins > maxHourlyMin)
+                maxHourlyMin = mins;
             if (!Equals(_hourlyValues[h].Value, mins))
             {
                 _hourlyValues[h].Value = mins;
             }
+        }
+        var targetYLimit = ComputeHourlyYAxisLimit(maxHourlyMin);
+        if (Math.Abs(targetYLimit - _hourlyYAxisLimit) > 0.1)
+        {
+            _hourlyYAxisLimit = targetYLimit;
+            RebuildHourlyAxesOnly();
         }
 
         // Update Weekly 7-Day Screen-Time Chart & Break Stats
@@ -536,7 +563,7 @@ public sealed class OverviewViewModel : ObservableObject
                 var rows = await _usageRepository.GetUsageRangeAsync(weekStart, today);
                 foreach (var row in rows)
                 {
-                    if (DateOnly.TryParse(row.LocalDate, out var d))
+                    if (DateOnly.TryParseExact(row.LocalDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
                     {
                         byDate[d] = byDate.GetValueOrDefault(d) + row.TotalActiveSeconds;
                     }
@@ -566,7 +593,6 @@ public sealed class OverviewViewModel : ObservableObject
 
             HasWeeklyActivity = weekTotalSeconds > 0;
             WeeklyTotalText = $"{DurationFormatter.FormatCompact(weekTotalSeconds)} this week";
-            WeeklyAverageText = $"{DurationFormatter.FormatCompact(weekTotalSeconds / 7)} / day avg";
 
             if (axisChanged || _weeklyXAxes.Length == 0)
                 RebuildWeeklyAxesOnly();
@@ -624,22 +650,6 @@ public sealed class OverviewViewModel : ObservableObject
             BreaksTodayText = totalPromptsToday > 0
                 ? $"{completedToday} / {totalPromptsToday}"
                 : $"{completedToday} taken";
-
-            if (_wellbeingMonitor is not null)
-            {
-                var remainingMap = _wellbeingMonitor.GetBreakSecondsRemainingSnapshot();
-                if (remainingMap.Count > 0)
-                {
-                    var minSecs = remainingMap.Values.Where(s => s >= 0).DefaultIfEmpty(0).Min();
-                    BreaksSubtitle = minSecs > 0
-                        ? $"Next break in {DurationFormatter.FormatCompact(minSecs)}"
-                        : "Break reminder due";
-                }
-                else
-                {
-                    BreaksSubtitle = "Break reminders ready";
-                }
-            }
         }
         catch (Exception ex)
         {
@@ -650,16 +660,27 @@ public sealed class OverviewViewModel : ObservableObject
     private void RebuildChartAxes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x20, 0x20, 0x20) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x17, 0x17, 0x17));
+
+        var barPaint = new SolidColorPaint(isDark ? new SKColor(0xC4, 0xF0, 0x6A) : new SKColor(0x4D, 0x7C, 0x0F));
+        if (_hourlySeries.Length > 0 && _hourlySeries[0] is ColumnSeries<ObservableValue> hourlyCol)
+            hourlyCol.Fill = barPaint;
+        if (_weeklySeries.Length > 0 && _weeklySeries[0] is ColumnSeries<ObservableValue> weeklyCol)
+            weeklyCol.Fill = barPaint;
+
+        RebuildWeeklyAxesOnly();
+        RebuildHourlyAxesOnly();
+    }
+
+    private void RebuildHourlyAxesOnly()
+    {
+        var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA3, 0xA3, 0xA3) : new SKColor(0x66, 0x66, 0x66));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x24, 0x24, 0x24) : new SKColor(0xEA, 0xEA, 0xEA))
         {
             StrokeThickness = 1
         };
-
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
-
-        RebuildWeeklyAxesOnly();
 
         var labels = Enumerable.Range(0, 24)
             .Select(h => h % 4 == 0 ? $"{h:00}:00" : string.Empty)
@@ -671,32 +692,266 @@ public sealed class OverviewViewModel : ObservableObject
             {
                 Labels = labels,
                 LabelsPaint = labelPaint,
-                TextSize = 12,
+                TextSize = 11,
+                MinLimit = -0.5,
+                MaxLimit = 23.5,
                 ForceStepToMin = true,
                 MinStep = 1,
                 SeparatorsPaint = null
             }
         ];
 
+        var yStep = _hourlyYAxisLimit <= 15 ? 5 : _hourlyYAxisLimit <= 30 ? 10 : 15;
         YAxes =
         [
             new Axis
             {
                 MinLimit = 0,
-                MaxLimit = 60,
+                MaxLimit = _hourlyYAxisLimit,
+                MinStep = yStep,
+                ForceStepToMin = true,
                 LabelsPaint = labelPaint,
-                TextSize = 12,
+                TextSize = 11,
                 Labeler = val => $"{val:0}m",
                 SeparatorsPaint = gridPaint
             }
         ];
     }
 
+    internal void RefreshCurrentApplicationDisplay() =>
+        UpdateCurrentApplicationDisplay(_tracker.CurrentState, _tracker.CurrentApp);
+
+    private bool IsSelfForegroundWindowActive()
+    {
+        if (_selfWindowActiveOverride is not null)
+            return _selfWindowActiveOverride();
+
+        var app = Application.Current;
+        if (app is null)
+            return false;
+
+        if (app.MainWindow?.IsActive == true)
+            return true;
+
+        foreach (Window window in app.Windows)
+        {
+            if (window.IsActive)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string FormatTrackingStateBadge(TrackingState state, bool isOnBreak) => state switch
+    {
+        TrackingState.Active => "Tracking Active",
+        TrackingState.Idle => "User Idle",
+        TrackingState.Paused => isOnBreak ? "On Break" : "Paused",
+        TrackingState.Locked => "Locked",
+        TrackingState.Suspended => "Suspended",
+        TrackingState.Recovering => "Recovering",
+        TrackingState.Error => "Error",
+        TrackingState.Unknown => "Unavailable",
+        _ => "Stopped"
+    };
+
+    private static bool IsSelfExecutableName(string? executableName)
+    {
+        if (string.IsNullOrWhiteSpace(executableName))
+            return false;
+        var normalized = executableName.Trim().ToLowerInvariant();
+        return normalized is "mindtrack.exe" or "mindtrack.app.exe" or "tyme.exe";
+    }
+
+    private void UpdateCurrentApplicationDisplay(TrackingState state, ForegroundAppInfo? foregroundApp)
+    {
+        switch (state)
+        {
+            case TrackingState.Paused:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = _tracker.IsOnBreak ? "Break reminder active" : "Tracking paused by user";
+                CurrentAppDetail = "Active timer paused";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "⏸";
+                return;
+            case TrackingState.Locked:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = "Windows session locked";
+                CurrentAppDetail = "Active timer paused";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "🔒";
+                return;
+            case TrackingState.Suspended:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = "System suspended";
+                CurrentAppDetail = "Active timer paused";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "•";
+                return;
+            case TrackingState.Idle:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = "User idle";
+                CurrentAppDetail = "Active clock paused due to inactivity";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "•";
+                return;
+            case TrackingState.Recovering:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = "Recovering foreground monitor...";
+                CurrentAppDetail = "Re-attaching window listener";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "…";
+                return;
+            case TrackingState.Error:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = "Tracking paused (persistence issue)";
+                CurrentAppDetail = "Check Settings -> Open Diagnostic Logs";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "!";
+                return;
+            case TrackingState.Unknown:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = "Idle signal unavailable";
+                CurrentAppDetail = "Active clock paused safely";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "?";
+                return;
+            case TrackingState.Stopped:
+                IsSelfForeground = false;
+                IsExternalForeground = false;
+                IsUnidentifiedForeground = false;
+                CurrentAppBanner = "Starting foreground monitor...";
+                CurrentAppDetail = "Waiting for tracking activation";
+                CurrentAppIcon = null;
+                CurrentAppInitial = "…";
+                return;
+        }
+
+        if (IsSelfForegroundWindowActive() || (foregroundApp is not null && IsSelfExecutableName(foregroundApp.ExecutableName)))
+        {
+            IsSelfForeground = true;
+            IsExternalForeground = false;
+            IsUnidentifiedForeground = false;
+            CurrentAppBanner = $"You're viewing {BrandInfo.ProductName} — your activity is excluded.";
+            CurrentAppDetail = "Excluded from screen-time totals";
+            CurrentAppIcon = null;
+            CurrentAppInitial = BrandInfo.ProductName[..1];
+            return;
+        }
+
+        if (foregroundApp is not null)
+        {
+            var title = !string.IsNullOrWhiteSpace(foregroundApp.DisplayName)
+                ? foregroundApp.DisplayName
+                : foregroundApp.ExecutableName;
+
+            IsSelfForeground = false;
+            IsExternalForeground = true;
+            IsUnidentifiedForeground = false;
+            CurrentAppBanner = title;
+            CurrentAppDetail = !string.IsNullOrWhiteSpace(foregroundApp.ExecutableName)
+                ? foregroundApp.ExecutableName
+                : "Active foreground window";
+            CurrentAppIcon = _iconService.GetIcon(foregroundApp.ExecutablePath);
+            CurrentAppInitial = string.IsNullOrWhiteSpace(title) ? "?" : title[..1].ToUpperInvariant();
+            return;
+        }
+
+        if (!_hasLoadedOnce)
+        {
+            IsSelfForeground = false;
+            IsExternalForeground = false;
+            IsUnidentifiedForeground = false;
+            CurrentAppBanner = "Starting foreground monitor...";
+            CurrentAppDetail = "Detecting active window";
+            CurrentAppIcon = null;
+            CurrentAppInitial = "…";
+            return;
+        }
+
+        IsSelfForeground = false;
+        IsExternalForeground = false;
+        IsUnidentifiedForeground = true;
+        CurrentAppBanner = "Unidentified application";
+        CurrentAppDetail = "Protected or system surface";
+        CurrentAppIcon = null;
+        CurrentAppInitial = "•";
+    }
+
+    private async Task RefreshWebsiteSummaryOnlyAsync(BrowserBridgeStatus bridgeStatus)
+    {
+        try
+        {
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var websiteRows = await _websiteRepository.GetDailyWebsiteUsageAsync(today);
+            var settings = _settingsService is not null ? await _settingsService.GetCurrentAsync() : null;
+            var hasBrowserAppUsage = TopApplications.Any(a => IsBrowserExecutable(a.ExecutableName));
+            WebsiteSummaryText = FormatWebsiteSummaryText(websiteRows, settings, bridgeStatus, hasBrowserAppUsage);
+        }
+        catch
+        {
+            // Next regular refresh will reconcile.
+        }
+    }
+
+    internal static string FormatWebsiteSummaryText(
+        IReadOnlyList<DailyWebsiteSummary> websiteRows,
+        UserSettings? settings,
+        BrowserBridgeStatus? bridgeStatus,
+        bool hasBrowserAppUsage)
+    {
+        var totalWebSeconds = websiteRows.Sum(w => w.TotalActiveSeconds);
+        if (totalWebSeconds > 0 && websiteRows.Count > 0)
+        {
+            return $"Websites: {DurationFormatter.FormatCompact(totalWebSeconds)} across {websiteRows.Count} {(websiteRows.Count == 1 ? "site" : "sites")} (Top: {websiteRows[0].Domain})";
+        }
+
+        if (settings is { WebsiteTrackingEnabled: false })
+        {
+            return hasBrowserAppUsage
+                ? "Browser apps tracked above • Website domain tracking is off"
+                : "Website domain tracking is off — enable in Websites";
+        }
+
+        if (bridgeStatus is not { IsConnected: true })
+        {
+            return hasBrowserAppUsage
+                ? "Browser apps tracked • Connect extension for site breakdown"
+                : "Browser extension disconnected — connect in Websites";
+        }
+
+        return "Extension connected — no tracked domains today yet";
+    }
+
+    private static bool IsBrowserExecutable(string? executableName) =>
+        executableName?.Trim().ToLowerInvariant() switch
+        {
+            "chrome.exe" or "msedge.exe" or "brave.exe" or "firefox.exe" or "opera.exe" or "vivaldi.exe" or "arc.exe" => true,
+            _ => false
+        };
+
+    private static double ComputeHourlyYAxisLimit(double maxHourlyMinutes) =>
+        maxHourlyMinutes <= 15 ? 15 : maxHourlyMinutes <= 30 ? 30 : 60;
+
     private void RebuildWeeklyAxesOnly()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA3, 0xA3, 0xA3) : new SKColor(0x66, 0x66, 0x66));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x24, 0x24, 0x24) : new SKColor(0xEA, 0xEA, 0xEA))
         {
             StrokeThickness = 1
         };

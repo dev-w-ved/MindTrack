@@ -1,6 +1,6 @@
-# Contributing to MindTrack
+# Contributing to TYME
 
-Thank you for helping improve MindTrack!
+Thank you for helping improve TYME (formerly MindTrack)!
 
 ## Architecture Overview
 - `MindTrack.Core`: Domain models, interfaces, and pure formatting/categorization services.

@@ -14,13 +14,17 @@ public static class ReportExporter
             Directory.CreateDirectory(dir);
 
         var sb = new StringBuilder();
-        sb.AppendLine("MindTrack Usage Report");
+        sb.AppendLine("TYME Usage Report");
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"DateRange,{report.FromDate:yyyy-MM-dd},{report.ToDate:yyyy-MM-dd}"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"TotalActiveSeconds,{report.TotalActiveSeconds}"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"TotalIdleSeconds,{report.TotalIdleSeconds}"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"ProductiveSeconds,{report.ProductiveSeconds}"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"UnproductiveSeconds,{report.UnproductiveSeconds}"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"NeutralSeconds,{report.NeutralSeconds}"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"DailyAverageActiveSeconds,{report.DailyAverageActiveSeconds}"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"TotalSessions,{report.TotalSessions}"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"FocusSessionsCompleted,{report.FocusSummary.CompletedSessions}"));
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"FocusedSeconds,{report.FocusSummary.TotalFocusedSeconds}"));
         sb.AppendLine();
 
         sb.AppendLine("Daily Trend");
@@ -42,7 +46,30 @@ public static class ReportExporter
                 $"{safeName},{safeExe},{app.Category},{app.ActiveSeconds},{app.IdleSeconds},{app.PercentageOfTotal:0.0},{app.SessionCount},{app.LongestSessionSeconds}"));
         }
 
-        await File.WriteAllTextAsync(filePath, sb.ToString(), Encoding.UTF8, ct).ConfigureAwait(false);
+        await WriteFileAtomicallyAsync(filePath, Encoding.UTF8.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
+    }
+
+    private static async Task WriteFileAtomicallyAsync(string targetPath, byte[] bytes, CancellationToken ct)
+    {
+        var dir = Path.GetDirectoryName(targetPath) ?? ".";
+        var tmpPath = Path.Combine(dir, $".export-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllBytesAsync(tmpPath, bytes, ct).ConfigureAwait(false);
+            File.Move(tmpPath, targetPath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tmpPath))
+                    File.Delete(tmpPath);
+            }
+            catch
+            {
+                // Best-effort temp cleanup.
+            }
+        }
     }
 
     public static void ExportPdf(AnalyticsReport report, string filePath)
@@ -52,7 +79,7 @@ public static class ReportExporter
             Directory.CreateDirectory(dir);
 
         var writer = new SimplePdfReportWriter();
-        writer.AddTitle("MindTrack Digital Wellbeing Report");
+        writer.AddTitle("TYME Digital Wellbeing Report");
         writer.AddSubtitle($"Period: {report.FromDate:yyyy-MM-dd} to {report.ToDate:yyyy-MM-dd}  ({report.DayCount} day(s))");
         writer.AddDivider();
 
@@ -160,8 +187,8 @@ public static class ReportExporter
         public void AddKeyValue(string key, string value)
         {
             EnsureSpace(15);
-            DrawText(Truncate(key, 48), MarginX, _cursorY, 10, bold: false, 0.12, 0.13, 0.16);
-            DrawText(Truncate(value, 46), 300, _cursorY, 10, bold: true, 0.12, 0.13, 0.16);
+            DrawText(Truncate(key, 38), MarginX, _cursorY, 10, bold: false, 0.12, 0.13, 0.16);
+            DrawText(Truncate(value, 44), 306, _cursorY, 10, bold: true, 0.12, 0.13, 0.16);
             _cursorY -= 15;
         }
 
@@ -234,7 +261,25 @@ public static class ReportExporter
             WriteAscii(ms,
                 $"trailer\n<< /Size {objects.Count + 1} /Root 1 0 R >>\nstartxref\n{xrefOffset}\n%%EOF\n");
 
-            File.WriteAllBytes(filePath, ms.ToArray());
+            var dir = Path.GetDirectoryName(filePath) ?? ".";
+            var tmpPath = Path.Combine(dir, $".pdf-export-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.WriteAllBytes(tmpPath, ms.ToArray());
+                File.Move(tmpPath, filePath, overwrite: true);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tmpPath))
+                        File.Delete(tmpPath);
+                }
+                catch
+                {
+                    // Best-effort temp cleanup.
+                }
+            }
         }
 
         private void EnsureSpace(double needed)
@@ -268,7 +313,33 @@ public static class ReportExporter
             var sb = new StringBuilder(input.Length);
             foreach (var ch in input)
             {
-                var safe = ch >= 32 && ch <= 255 ? ch : '?';
+                switch (ch)
+                {
+                    case '\u2013':
+                    case '\u2212':
+                        sb.Append('-');
+                        continue;
+                    case '\u2014':
+                        sb.Append("--");
+                        continue;
+                    case '\u2018':
+                    case '\u2019':
+                        sb.Append('\'');
+                        continue;
+                    case '\u201C':
+                    case '\u201D':
+                        sb.Append('"');
+                        continue;
+                    case '\u2022':
+                        sb.Append('*');
+                        continue;
+                    case '\u2026':
+                        sb.Append("...");
+                        continue;
+                }
+
+                // WinAnsiEncoding skips C1 control codepoints (127..159) except custom glyphs; map non-printable safely.
+                var safe = (ch >= 32 && ch <= 126) || (ch >= 160 && ch <= 255) ? ch : '?';
                 switch (safe)
                 {
                     case '\\': sb.Append(@"\\"); break;

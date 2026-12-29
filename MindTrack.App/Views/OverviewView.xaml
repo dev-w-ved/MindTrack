@@ -11,6 +11,7 @@
         <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
         <conv:NullToVisibilityConverter x:Key="NullToVis" Invert="True"/>
         <conv:TrackingStateToBrushConverter x:Key="TrackingToBrush"/>
+        <conv:InsightAccentToBrushConverter x:Key="InsightToBrush"/>
 
         <Style x:Key="GoalBarStyle" TargetType="ProgressBar">
             <Setter Property="Height" Value="6"/>
@@ -41,21 +42,24 @@
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,20,24,24">
+        <StackPanel Margin="28,22,28,28">
 
-            <!-- Minimalist Header -->
-            <Grid Margin="0,0,0,16">
+            <!-- Editorial Monochromatic Header -->
+            <Grid Margin="0,0,0,20">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <TextBlock Text="DAILY BRIEF"
+                               Style="{StaticResource EyebrowLabelStyle}"
+                               Margin="0,0,0,4"/>
                     <TextBlock Text="Overview" Style="{StaticResource PageTitleStyle}"/>
                     <TextBlock Text="{Binding DateSubtitle}"
-                               FontSize="{StaticResource FontSizeCaption}"
+                               FontSize="{StaticResource FontSizeBody}"
                                Foreground="{DynamicResource SecondaryTextBrush}"
-                               Margin="0,4,0,0"/>
+                               Margin="0,5,0,0"/>
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -70,7 +74,7 @@
                             AutomationProperties.Name="Refresh Dashboard">
                         <Path Data="{StaticResource IconRefresh}"
                               Stroke="{DynamicResource SecondaryTextBrush}"
-                              StrokeThickness="1.7"
+                              StrokeThickness="1.6"
                               Width="15" Height="15"
                               Stretch="Uniform"/>
                     </Button>
@@ -96,7 +100,7 @@
                         <TextBlock Text="No recorded usage today"
                                    FontSize="{StaticResource FontSizeSubhead}"
                                    FontWeight="SemiBold"/>
-                        <TextBlock Text="Keep working normally — MindTrack records active window usage locally and updates your Bento summary automatically."
+                        <TextBlock Text="Keep working normally — TYME records active window usage locally and updates your Bento summary automatically."
                                    FontSize="{StaticResource FontSizeBody}"
                                    Foreground="{DynamicResource SecondaryTextBrush}"
                                    TextWrapping="Wrap"
@@ -115,11 +119,11 @@
             <!-- BENTO ROW 1: Main Summary | Active Usage | Focus -->
             <Grid x:Name="BentoTopGrid" Margin="0,0,0,16">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1.35*"/>
-                    <ColumnDefinition x:Name="TopSpacer1" Width="12"/>
-                    <ColumnDefinition Width="1*"/>
-                    <ColumnDefinition x:Name="TopSpacer2" Width="12"/>
-                    <ColumnDefinition Width="1*"/>
+                    <ColumnDefinition Width="1.25*"/>
+                    <ColumnDefinition x:Name="TopSpacer1" Width="14"/>
+                    <ColumnDefinition Width="1.1*"/>
+                    <ColumnDefinition x:Name="TopSpacer2" Width="14"/>
+                    <ColumnDefinition Width="0.95*"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -133,8 +137,13 @@
                 <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource HeroSurfaceCardStyle}">
                     <StackPanel>
                         <Grid>
-                            <TextBlock Text="TODAY'S USAGE" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center"/>
-                            <Border HorizontalAlignment="Right"
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="TODAY'S USAGE" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <Border Grid.Column="1"
+                                    HorizontalAlignment="Right"
                                     Background="{DynamicResource SecondaryCardBrush}"
                                     BorderBrush="{DynamicResource CardBorderBrush}"
                                     BorderThickness="1"
@@ -146,14 +155,14 @@
                             </Border>
                         </Grid>
 
-                        <StackPanel Orientation="Horizontal" Margin="0,10,0,2">
+                        <StackPanel Orientation="Horizontal" Margin="0,12,0,4">
                             <TextBlock Text="{Binding ActiveScreenTimeText}"
                                        FontFamily="{StaticResource DisplayFontFamily}"
                                        FontSize="{StaticResource FontSizeHero}"
-                                       FontWeight="SemiBold"/>
+                                       FontWeight="Light"/>
                             <TextBlock Text="total"
                                        FontSize="{StaticResource FontSizeCaption}"
-                                       Foreground="{DynamicResource MutedTextBrush}"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
                                        VerticalAlignment="Bottom"
                                        Margin="8,0,0,5"/>
                         </StackPanel>
@@ -168,10 +177,17 @@
                         </TextBlock>
 
                         <Grid Margin="0,16,0,6">
-                            <TextBlock Text="{Binding DailyGoalText}"
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding DailyGoalText}"
                                        FontSize="{StaticResource FontSizeCaption}"
-                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
-                            <TextBlock Text="{Binding GoalPercentText}"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                       Margin="0,0,8,0"/>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding GoalPercentText}"
                                        FontSize="{StaticResource FontSizeCaption}"
                                        FontWeight="SemiBold"
                                        HorizontalAlignment="Right"/>
@@ -183,12 +199,20 @@
                                      AutomationProperties.Name="Daily Screen-Time Goal Progress"/>
 
                         <Grid Margin="0,14,0,6">
-                            <TextBlock Text="Constructive vs other"
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="Constructive vs other"
                                        FontSize="{StaticResource FontSizeCaption}"
-                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
-                            <TextBlock Text="{Binding ProductiveSummaryText, StringFormat='Constructive: {0}'}"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                       Margin="0,0,8,0"/>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding ProductiveSummaryText, StringFormat='Constructive: {0}'}"
                                        HorizontalAlignment="Right"
                                        FontSize="{StaticResource FontSizeCaption}"
+                                       FontWeight="SemiBold"
                                        Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
                         </Grid>
                         <Border CornerRadius="3" Height="6" Background="{DynamicResource TrackTrackBgBrush}" ClipToBounds="True">
@@ -218,8 +242,13 @@
                         </Grid.RowDefinitions>
 
                         <Grid Grid.Row="0">
-                            <TextBlock Text="ACTIVE USAGE" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center"/>
-                            <Border HorizontalAlignment="Right"
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="ACTIVE USAGE" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <Border Grid.Column="1"
+                                    HorizontalAlignment="Right"
                                     Background="{DynamicResource SecondaryCardBrush}"
                                     BorderBrush="{DynamicResource CardBorderBrush}"
                                     BorderThickness="1"
@@ -237,16 +266,116 @@
                             </Border>
                         </Grid>
 
-                        <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,12">
-                            <TextBlock Text="Current application"
-                                       FontSize="{StaticResource FontSizeCaption}"
-                                       Foreground="{DynamicResource MutedTextBrush}"/>
-                            <TextBlock Text="{Binding CurrentAppBanner}"
-                                       FontFamily="{StaticResource DisplayFontFamily}"
-                                       FontSize="{StaticResource FontSizeSubhead}"
-                                       FontWeight="SemiBold"
-                                       Margin="0,4,0,12"/>
+                        <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,12,0,10">
+                            <!-- Compact Self-Foreground Exclusion Row (shown when TYME is active window) -->
+                            <Border Background="{DynamicResource SecondaryCardBrush}"
+                                    BorderBrush="{DynamicResource CardBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="10,8"
+                                    Margin="0,0,0,10"
+                                    Visibility="{Binding IsSelfForeground, Converter={StaticResource BoolToVis}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0"
+                                            Background="{DynamicResource InfoAccentSoftBrush}"
+                                            BorderBrush="{DynamicResource InfoAccentBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="4"
+                                            Padding="6,2"
+                                            Margin="0,0,8,0"
+                                            VerticalAlignment="Center"
+                                            ToolTip="TYME's own foreground time is excluded from screen-time totals.">
+                                        <TextBlock Text="Excluded"
+                                                   FontSize="12"
+                                                   FontWeight="Medium"
+                                                   Foreground="{DynamicResource InfoAccentTextBrush}"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding CurrentAppBanner}"
+                                               ToolTip="{Binding CurrentAppBanner}"
+                                               FontSize="{StaticResource FontSizeCaption}"
+                                               Foreground="{DynamicResource SecondaryTextBrush}"
+                                               TextWrapping="Wrap"
+                                               TextTrimming="None"
+                                               VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
 
+                            <!-- External Application / Fallback / Non-Active Tracking Status -->
+                            <StackPanel Margin="0,0,0,12"
+                                        Visibility="{Binding IsSelfForeground, Converter={StaticResource InvBoolToVis}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="Current application"
+                                               FontSize="{StaticResource FontSizeCaption}"
+                                               Foreground="{DynamicResource SecondaryTextBrush}"
+                                               VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1"
+                                            Background="{DynamicResource SecondaryAccentSoftBrush}"
+                                            CornerRadius="5"
+                                            Padding="6,2"
+                                            VerticalAlignment="Center"
+                                            ToolTip="Foreground usage in this application counts toward today's screen time."
+                                            Visibility="{Binding IsExternalForeground, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="Counted"
+                                                   FontSize="12"
+                                                   FontWeight="Medium"
+                                                   Foreground="{DynamicResource SecondaryAccentTextBrush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0"
+                                            Width="30" Height="30"
+                                            CornerRadius="7"
+                                            Background="{DynamicResource CardElevatedBrush}"
+                                            BorderBrush="{DynamicResource CardBorderBrush}"
+                                            BorderThickness="1"
+                                            Margin="0,0,10,0"
+                                            VerticalAlignment="Center">
+                                        <Grid>
+                                            <Image Source="{Binding CurrentAppIcon}"
+                                                   Width="18" Height="18"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                                   Visibility="{Binding CurrentAppIcon, Converter={StaticResource NotNullToVis}}"/>
+                                            <TextBlock Text="{Binding CurrentAppInitial}"
+                                                       FontSize="{StaticResource FontSizeCaption}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       Visibility="{Binding CurrentAppIcon, Converter={StaticResource NullToVis}}"/>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding CurrentAppBanner}"
+                                                   ToolTip="{Binding CurrentAppBanner}"
+                                                   FontFamily="{StaticResource DisplayFontFamily}"
+                                                   FontSize="{StaticResource FontSizeSubhead}"
+                                                   FontWeight="SemiBold"
+                                                   TextWrapping="Wrap"
+                                                   TextTrimming="None"/>
+                                        <TextBlock Text="{Binding CurrentAppDetail}"
+                                                   ToolTip="{Binding CurrentAppDetail}"
+                                                   FontSize="{StaticResource FontSizeCaption}"
+                                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+
+                            <!-- Primary Time Metrics -->
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -265,7 +394,7 @@
                                                FontSize="{StaticResource FontSizeTitle}"
                                                FontWeight="SemiBold"
                                                Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                    <TextBlock Text="Idle time" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}"/>
+                                    <TextBlock Text="Idle time" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
                                 </StackPanel>
                             </Grid>
                         </StackPanel>
@@ -308,8 +437,13 @@
                         </Grid.RowDefinitions>
 
                         <Grid Grid.Row="0">
-                            <TextBlock Text="FOCUS" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center"/>
-                            <TextBlock Text="{Binding FocusStreakText, StringFormat='Streak: {0}'}"
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="FOCUS" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBlock Grid.Column="1"
+                                       Text="{Binding FocusStreakText, StringFormat='Streak: {0}'}"
                                        HorizontalAlignment="Right"
                                        FontSize="{StaticResource FontSizeCaption}"
                                        Foreground="{DynamicResource SecondaryTextBrush}"/>
@@ -319,8 +453,8 @@
                             <TextBlock Text="{Binding FocusedTimeText}"
                                        FontFamily="{StaticResource DisplayFontFamily}"
                                        FontSize="{StaticResource FontSizeHero}"
-                                       FontWeight="SemiBold"
-                                       Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
+                                       FontWeight="Light"
+                                       Foreground="{DynamicResource PrimaryTextBrush}"/>
                             <TextBlock FontSize="{StaticResource FontSizeCaption}"
                                        Foreground="{DynamicResource SecondaryTextBrush}"
                                        Margin="0,2,0,12">
@@ -329,8 +463,12 @@
                             </TextBlock>
 
                             <Grid Margin="0,0,0,6">
-                                <TextBlock Text="{Binding FocusGoalText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}"/>
-                                <TextBlock Text="{Binding BreaksTodayText, StringFormat='Breaks: {0}'}" HorizontalAlignment="Right" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding FocusGoalText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,8,0"/>
+                                <TextBlock Grid.Column="1" Text="{Binding BreaksTodayText, StringFormat='Breaks: {0}'}" HorizontalAlignment="Right" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
                             </Grid>
                             <ProgressBar Style="{StaticResource GoalBarStyle}"
                                          Maximum="100"
@@ -352,7 +490,7 @@
             <Grid x:Name="BentoMiddleGrid" Margin="0,0,0,16">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="1.25*"/>
-                    <ColumnDefinition x:Name="MiddleSpacerCol" Width="12"/>
+                    <ColumnDefinition x:Name="MiddleSpacerCol" Width="14"/>
                     <ColumnDefinition Width="1*"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
@@ -363,9 +501,17 @@
 
                 <!-- Card 4: Usage Trend Card (Hourly / 7-Day Toggle) -->
                 <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <Grid Margin="0,0,0,12">
-                            <StackPanel>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,12,0">
                                 <TextBlock Text="USAGE TREND" Style="{StaticResource SectionHeadingStyle}"/>
                                 <TextBlock Text="Active minutes per hour"
                                            FontSize="{StaticResource FontSizeCaption}"
@@ -379,12 +525,13 @@
                                            Visibility="{Binding IsWeeklyTrendSelected, Converter={StaticResource BoolToVis}}"/>
                             </StackPanel>
 
-                            <Border HorizontalAlignment="Right"
+                            <Border Grid.Column="1"
+                                    HorizontalAlignment="Right"
                                     VerticalAlignment="Top"
                                     Background="{DynamicResource SecondaryCardBrush}"
                                     BorderBrush="{DynamicResource CardBorderBrush}"
                                     BorderThickness="1"
-                                    CornerRadius="8"
+                                    CornerRadius="6"
                                     Padding="2">
                                 <StackPanel Orientation="Horizontal">
                                     <Button Content="Hourly" Command="{Binding SelectTrendModeCommand}" CommandParameter="Hourly" AutomationProperties.Name="Show Hourly Trend">
@@ -392,8 +539,9 @@
                                             <Style TargetType="Button" BasedOn="{StaticResource SegmentToggleStyle}">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding IsHourlyTrendSelected}" Value="True">
-                                                        <Setter Property="Background" Value="{DynamicResource CardElevatedBrush}"/>
-                                                        <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                                                        <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -404,8 +552,9 @@
                                             <Style TargetType="Button" BasedOn="{StaticResource SegmentToggleStyle}">
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding IsWeeklyTrendSelected}" Value="True">
-                                                        <Setter Property="Background" Value="{DynamicResource CardElevatedBrush}"/>
-                                                        <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                                                        <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
@@ -416,9 +565,11 @@
                         </Grid>
 
                         <!-- Hourly View -->
-                        <Grid Height="210" Visibility="{Binding IsHourlyTrendSelected, Converter={StaticResource BoolToVis}}">
+                        <Grid Grid.Row="1" MinHeight="235" Margin="0,6,0,0" Visibility="{Binding IsHourlyTrendSelected, Converter={StaticResource BoolToVis}}">
                             <lvc:CartesianChart Background="Transparent"
                                                 AnimationsSpeed="00:00:00"
+                                                TooltipPosition="Top"
+                                                TooltipTextSize="12"
                                                 Series="{Binding HourlySeries}"
                                                 XAxes="{Binding XAxes}"
                                                 YAxes="{Binding YAxes}"
@@ -427,7 +578,7 @@
                                                 AutomationProperties.Name="Hourly Activity Bar Chart"/>
 
                             <TextBlock Text="Hourly activity bars appear once desktop sessions start."
-                                       Foreground="{DynamicResource MutedTextBrush}"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
                                        FontSize="{StaticResource FontSizeBody}"
                                        HorizontalAlignment="Center"
                                        VerticalAlignment="Center"
@@ -437,9 +588,11 @@
                         </Grid>
 
                         <!-- Weekly 7-Day View -->
-                        <Grid Height="210" Visibility="{Binding IsWeeklyTrendSelected, Converter={StaticResource BoolToVis}}">
+                        <Grid Grid.Row="1" MinHeight="235" Margin="0,6,0,0" Visibility="{Binding IsWeeklyTrendSelected, Converter={StaticResource BoolToVis}}">
                             <lvc:CartesianChart Background="Transparent"
                                                 AnimationsSpeed="00:00:00"
+                                                TooltipPosition="Top"
+                                                TooltipTextSize="12"
                                                 Series="{Binding WeeklySeries}"
                                                 XAxes="{Binding WeeklyXAxes}"
                                                 YAxes="{Binding WeeklyYAxes}"
@@ -448,7 +601,7 @@
                                                 AutomationProperties.Name="Weekly Screen Time Bar Chart"/>
 
                             <TextBlock Text="Weekly totals appear once usage is recorded."
-                                       Foreground="{DynamicResource MutedTextBrush}"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
                                        FontSize="{StaticResource FontSizeBody}"
                                        HorizontalAlignment="Center"
                                        VerticalAlignment="Center"
@@ -456,7 +609,7 @@
                                        TextTrimming="None"
                                        Visibility="{Binding HasWeeklyActivity, Converter={StaticResource InvBoolToVis}}"/>
                         </Grid>
-                    </StackPanel>
+                    </Grid>
                 </Border>
 
                 <!-- Card 5: Application Usage Card -->
@@ -492,12 +645,12 @@
                                       Visibility="{Binding HasTopApps, Converter={StaticResource BoolToVis}}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Padding="10,8"
+                                    <Border Padding="12,9"
                                             CornerRadius="{StaticResource CompactCornerRadius}"
                                             Background="{DynamicResource SecondaryCardBrush}"
                                             BorderBrush="{DynamicResource CardBorderBrush}"
                                             BorderThickness="1"
-                                            Margin="0,0,0,6">
+                                            Margin="0,0,0,8">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto"/>
@@ -525,15 +678,16 @@
                                             </Border>
 
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-                                                <TextBlock Text="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                                                <TextBlock Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" TextTrimming="CharacterEllipsis"/>
                                                 <TextBlock Text="{Binding SubtitleText}"
                                                            FontSize="{StaticResource FontSizeCaption}"
-                                                           Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                                           TextTrimming="CharacterEllipsis"/>
                                             </StackPanel>
 
                                             <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding TimeSpentText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
-                                                <TextBlock Text="{Binding PercentageText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" HorizontalAlignment="Right"/>
+                                                <TextBlock Text="{Binding PercentageText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" HorizontalAlignment="Right"/>
                                             </StackPanel>
                                         </Grid>
                                     </Border>
@@ -548,7 +702,7 @@
             <Grid x:Name="BentoBottomGrid">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="1.25*"/>
-                    <ColumnDefinition x:Name="BottomSpacerCol" Width="12"/>
+                    <ColumnDefinition x:Name="BottomSpacerCol" Width="14"/>
                     <ColumnDefinition Width="1*"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
@@ -607,7 +761,7 @@
                                                 </Grid>
                                             </Border>
 
-                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
                                             <TextBlock Grid.Column="2" Text="{Binding TimeRangeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
                                             <TextBlock Grid.Column="3" Text="{Binding DurationText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                         </Grid>
@@ -642,9 +796,9 @@
                                                 <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
-                                            <Border Grid.Column="0" Width="2.5" CornerRadius="1.5" Background="{DynamicResource PrimaryAccentBrush}" Margin="0,2,10,2"/>
+                                            <Border Grid.Column="0" Width="2.5" CornerRadius="1.25" Background="{Binding AccentKind, Converter={StaticResource InsightToBrush}, ConverterParameter=Bar}" Margin="0,2,10,2"/>
                                             <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{Binding Title}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
+                                                <TextBlock Text="{Binding Title}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{Binding AccentKind, Converter={StaticResource InsightToBrush}}"/>
                                                 <TextBlock Text="{Binding Description}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,2,0,0"/>
                                             </StackPanel>
                                         </Grid>

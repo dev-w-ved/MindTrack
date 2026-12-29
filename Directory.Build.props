@@ -6,8 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Deterministic>true</Deterministic>
-    <Company>MindTrack</Company>
-    <Product>MindTrack</Product>
+    <Company>TYME Contributors</Company>
+    <Product>TYME</Product>
+    <Description>TYME is a Windows digital wellbeing application that helps you understand and manage your screen time.</Description>
     <MindTrackVersion Condition="'$(MindTrackVersion)' == ''">0.1.0</MindTrackVersion>
     <Version Condition="'$(Version)' == ''">$(MindTrackVersion)</Version>
     <_MindTrackNumericVersion>$([System.String]::Copy('$(Version)').Split('-')[0])</_MindTrackNumericVersion>
@@ -15,6 +16,6 @@
     <FileVersion Condition="'$(FileVersion)' == ''">$(_MindTrackNumericVersion).0</FileVersion>
     <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <Copyright>Copyright (c) 2026 MindTrack Contributors</Copyright>
+    <Copyright>Copyright (c) 2026 TYME Contributors</Copyright>
   </PropertyGroup>
 </Project>

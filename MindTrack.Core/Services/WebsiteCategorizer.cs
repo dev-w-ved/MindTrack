@@ -106,13 +106,26 @@ public static class WebsiteCategorizer
         if (trimmed.Length == 0 || trimmed.Length > 255)
             return string.Empty;
 
+        if (trimmed.StartsWith('-') || trimmed.EndsWith('-') || trimmed.Contains("..", StringComparison.Ordinal))
+            return string.Empty;
+
         foreach (var ch in trimmed)
         {
             if (!(char.IsAsciiLetterOrDigit(ch) || ch == '.' || ch == '-'))
                 return string.Empty;
         }
 
-        return trimmed.Contains('.') ? trimmed : string.Empty;
+        if (!trimmed.Contains('.'))
+            return string.Empty;
+
+        var labels = trimmed.Split('.');
+        foreach (var label in labels)
+        {
+            if (label.Length is 0 or > 63 || label.StartsWith('-') || label.EndsWith('-'))
+                return string.Empty;
+        }
+
+        return trimmed;
     }
 
     public static AppCategory GetDefaultCategory(string domain)

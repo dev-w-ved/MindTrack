@@ -9,11 +9,12 @@ namespace MindTrack.Data.Repositories;
 public sealed class SqliteWellbeingRepository : IFocusRepository, ILimitsRepository, IBreaksRepository, IWellbeingDataRepository
 {
     private readonly SqliteConnectionFactory _connectionFactory;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock;
 
     public SqliteWellbeingRepository(SqliteConnectionFactory connectionFactory)
     {
         _connectionFactory = connectionFactory;
+        _writeLock = connectionFactory.DatabaseWriteGate;
     }
 
     public async Task<long> SaveFocusSessionAsync(FocusSessionRecord session, CancellationToken ct = default)
@@ -110,6 +111,14 @@ public sealed class SqliteWellbeingRepository : IFocusRepository, ILimitsReposit
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+            await using var pruneCmd = conn.CreateCommand();
+            pruneCmd.CommandText = """
+                DELETE FROM FocusSessions
+                WHERE Status = $activeStatus AND CompletedSeconds < 10;
+                """;
+            pruneCmd.Parameters.AddWithValue("$activeStatus", (int)FocusSessionStatus.Active);
+            await pruneCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 UPDATE FocusSessions

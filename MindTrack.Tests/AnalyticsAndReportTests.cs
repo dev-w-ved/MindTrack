@@ -151,7 +151,7 @@ public sealed class AnalyticsAndReportTests : IDisposable
         var pdfText = Encoding.Latin1.GetString(pdfBytes);
 
         Assert.StartsWith("%PDF-1.4", pdfText);
-        Assert.Contains("MindTrack Digital Wellbeing Report", pdfText);
+        Assert.Contains("TYME Digital Wellbeing Report", pdfText);
         Assert.Contains("xref", pdfText);
         Assert.Contains("startxref", pdfText);
         Assert.EndsWith("%%EOF\n", pdfText);

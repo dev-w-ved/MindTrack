@@ -113,6 +113,7 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
     private readonly EventHandler<AppThemeMode> _themeChangedHandler;
 
     private readonly List<ApplicationListItemViewModel> _allItems = [];
+    private CancellationTokenSource? _detailCts;
     private string _searchText = string.Empty;
     private string _selectedCategoryFilter = "All";
     private string _selectedSortOrder = "Today";
@@ -153,11 +154,18 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
             {
                 Values = _detailValues,
                 Name = "Active",
-                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
-                Rx = 4,
-                Ry = 4,
+                Fill = new SolidColorPaint(new SKColor(0xC4, 0xF0, 0x6A)),
+                Rx = 3,
+                Ry = 3,
                 MaxBarWidth = 14,
                 AnimationsSpeed = TimeSpan.Zero,
+                XToolTipLabelFormatter = point =>
+                {
+                    var idx = (int)Math.Round(point.Coordinate.SecondaryValue);
+                    return idx >= 0 && idx < _detailLabels.Length && !string.IsNullOrWhiteSpace(_detailLabels[idx])
+                        ? _detailLabels[idx]
+                        : string.Empty;
+                },
                 YToolTipLabelFormatter = point =>
                     DurationFormatter.FormatCompact((long)Math.Round(point.Coordinate.PrimaryValue * 60))
             }
@@ -372,39 +380,62 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
 
     private async Task LoadSelectedAppDetailHistoryAsync(ApplicationListItemViewModel? item)
     {
+        var previousCts = _detailCts;
+        _detailCts = new CancellationTokenSource();
+        var ct = _detailCts.Token;
+        previousCts?.Cancel();
+        previousCts?.Dispose();
+
         if (item is null)
         {
             HasDetailHistory = false;
             return;
         }
 
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var history = await _analyticsService.BuildApplicationHistoryAsync(item.Record, today, historyDays: 14);
-
-        var anyPositive = false;
-        for (var i = 0; i < 14 && i < history.DailyHistory.Count; i++)
+        try
         {
-            var pt = history.DailyHistory[i];
-            _detailLabels[i] = pt.ShortDateLabel;
-            _detailValues[i].Value = pt.ActiveMinutes;
-            if (pt.ActiveSeconds > 0) anyPositive = true;
-        }
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var history = await _analyticsService.BuildApplicationHistoryAsync(item.Record, today, historyDays: 14, ct);
+            if (ct.IsCancellationRequested || SelectedApp?.AppId != item.AppId)
+                return;
 
-        HasDetailHistory = anyPositive;
-        RebuildDetailAxes();
+            var anyPositive = false;
+            for (var i = 0; i < 14 && i < history.DailyHistory.Count; i++)
+            {
+                var pt = history.DailyHistory[i];
+                _detailLabels[i] = pt.ShortDateLabel;
+                _detailValues[i].Value = pt.ActiveMinutes;
+                if (pt.ActiveSeconds > 0) anyPositive = true;
+            }
+
+            HasDetailHistory = anyPositive;
+            RebuildDetailAxes();
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer app selection or view disposal.
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Applications", "DetailHistory", "Failed loading application detail history.", ex);
+            HasDetailHistory = false;
+        }
     }
 
     private void RebuildDetailAxes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA3, 0xA3, 0xA3) : new SKColor(0x66, 0x66, 0x66));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x24, 0x24, 0x24) : new SKColor(0xEA, 0xEA, 0xEA))
         {
             StrokeThickness = 1
         };
 
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
+        if (_detailSeries.Length > 0 && _detailSeries[0] is ColumnSeries<ObservableValue> detailCol)
+            detailCol.Fill = new SolidColorPaint(isDark ? new SKColor(0xC4, 0xF0, 0x6A) : new SKColor(0x4D, 0x7C, 0x0F));
+
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x20, 0x20, 0x20) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x17, 0x17, 0x17));
 
         var axisLabels = _detailLabels
             .Select((lbl, idx) => idx == 0 || idx == 4 || idx == 9 || idx == _detailLabels.Length - 1 ? lbl : string.Empty)
@@ -438,18 +469,37 @@ public sealed class ApplicationsViewModel : ObservableObject, IDisposable
 
     private async Task UpdateCategoryAsync(long appId, AppCategory category)
     {
-        await _usageRepository.UpdateApplicationCategoryAsync(appId, category, userAssigned: true);
-        _tracker.InvalidateAppCache();
+        try
+        {
+            await _usageRepository.UpdateApplicationCategoryAsync(appId, category, userAssigned: true);
+            _tracker.InvalidateAppCache();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Applications", "UpdateCategory", "Failed updating application category.", ex);
+            ErrorMessage = "Could not save application category change.";
+        }
     }
 
     private async Task UpdateExclusionAsync(long appId, bool isExcluded)
     {
-        await _usageRepository.UpdateApplicationExclusionAsync(appId, isExcluded);
-        _tracker.InvalidateAppCache();
+        try
+        {
+            await _usageRepository.UpdateApplicationExclusionAsync(appId, isExcluded);
+            _tracker.InvalidateAppCache();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Applications", "UpdateExclusion", "Failed updating application exclusion.", ex);
+            ErrorMessage = "Could not save application exclusion setting.";
+        }
     }
 
     public void Dispose()
     {
+        _detailCts?.Cancel();
+        _detailCts?.Dispose();
+        _detailCts = null;
         _themeService.ThemeChanged -= _themeChangedHandler;
     }
 }

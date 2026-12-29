@@ -34,22 +34,57 @@ public sealed class Win32WindowBlocker : IWindowBlocker
 
         if (fgPid == (uint)expectedProcessId)
         {
+            if (!VerifyLiveProcessExecutableMatches(fgPid, executableName))
+                return false;
             return NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MINIMIZE);
         }
 
         // Check if foreground window is a UWP host whose child belongs to expectedProcessId.
         var childMatched = false;
+        uint matchedChildPid = 0;
         NativeMethods.EnumChildWindows(hwnd, (childHwnd, lParam) =>
         {
             _ = NativeMethods.GetWindowThreadProcessId(childHwnd, out var childPid);
             if (childPid == (uint)expectedProcessId)
             {
                 childMatched = true;
+                matchedChildPid = childPid;
                 return false;
             }
             return true;
         }, IntPtr.Zero);
 
-        return childMatched && NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MINIMIZE);
+        return childMatched &&
+               VerifyLiveProcessExecutableMatches(matchedChildPid, executableName) &&
+               NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MINIMIZE);
+    }
+
+    private static bool VerifyLiveProcessExecutableMatches(uint pid, string expectedExecutableName)
+    {
+        var normalizedExpected = expectedExecutableName.Trim();
+        if (string.IsNullOrEmpty(normalizedExpected))
+            return false;
+
+        var handle = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (handle == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            var buf = new char[2048];
+            var size = (uint)buf.Length;
+            if (!NativeMethods.QueryFullProcessImageName(handle, 0, buf, ref size) || size == 0)
+                return false;
+
+            var exe = Path.GetFileName(new string(buf, 0, (int)size));
+            if (string.IsNullOrWhiteSpace(exe) || ProtectedShellApps.Contains(exe))
+                return false;
+
+            return string.Equals(exe, normalizedExpected, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            NativeMethods.CloseHandle(handle);
+        }
     }
 }

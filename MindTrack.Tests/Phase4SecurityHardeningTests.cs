@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -71,16 +72,14 @@ public sealed class Phase4SecurityHardeningTests : IDisposable
             // Wait past lineTimeout (150ms) so stalled clients are forcefully disconnected and slots freed
             await Task.Delay(450);
 
-            // A healthy client must now connect cleanly and receive a valid response without slot starvation
-            await using var healthyClient = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            await healthyClient.ConnectAsync(2000);
-            using var writer = new StreamWriter(healthyClient, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-            using var reader = new StreamReader(healthyClient, Encoding.UTF8, leaveOpen: true);
+            // A healthy authenticated client must now connect cleanly and receive a valid response without slot starvation
+            await using var healthyClient = new global::MindTrack.NativeHost.Program.PersistentPipeBridgeClient(
+                pipeName,
+                bridge.IpcSecretPathForTest);
 
-            await writer.WriteLineAsync("""{"type":"ping"}""");
-            var response = await reader.ReadLineAsync();
+            var response = await healthyClient.ForwardAsync("""{"type":"ping"}""");
             Assert.NotNull(response);
-            using var doc = JsonDocument.Parse(response!);
+            using var doc = JsonDocument.Parse(response);
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
 
             foreach (var c in stalledClients)
@@ -107,6 +106,68 @@ public sealed class Phase4SecurityHardeningTests : IDisposable
         Assert.DoesNotContain("hunter2", sanitized, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ConfidentialProject", sanitized, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("eyJhbGci", sanitized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task NativeHost_WriteNativeMessageAsync_BoundsOversizedOutboundFrame()
+    {
+        var oversizedJson = "{\"data\":\"" + new string('x', global::MindTrack.NativeHost.Program.MaxMessageBytes + 1024) + "\"}";
+        using var stdout = new MemoryStream();
+
+        await global::MindTrack.NativeHost.Program.WriteNativeMessageAsync(stdout, oversizedJson);
+
+        var bytes = stdout.ToArray();
+        Assert.True(bytes.Length > 4);
+        var frameLen = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0, 4));
+        Assert.InRange(frameLen, 1, global::MindTrack.NativeHost.Program.MaxMessageBytes);
+
+        var frameJson = Encoding.UTF8.GetString(bytes, 4, frameLen);
+        using var doc = JsonDocument.Parse(frameJson);
+        Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal("response_too_large", doc.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task BrowserBridgeServer_UnregisterNativeMessaging_RemovesManifestAndKeysWhilePreservingDb()
+    {
+        var dbDir = Path.Combine(_tempDir, "unregister_nm");
+        var options = new DatabaseOptions(Path.Combine(dbDir, "bridge_keep.db"), Path.Combine(dbDir, "bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var usageRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        var websiteRepo = new SqliteWebsiteRepository(factory);
+        var wellbeingRepo = new SqliteWellbeingRepository(factory);
+        await usageRepo.InitializeAsync();
+
+        var fakeRegistry = new TestRegistryStore();
+        var hostExe = Path.Combine(dbDir, "MindTrack.NativeHost.exe");
+        var nmDir = Path.Combine(dbDir, "nm");
+        await File.WriteAllBytesAsync(hostExe, [0x4D, 0x5A]);
+
+        await using var bridge = new BrowserBridgeServer(
+            websiteRepo,
+            settingsRepo,
+            wellbeingRepo,
+            new StubTracker(),
+            new StubFocusManager(),
+            pipeNameOverride: null,
+            settingsService: null,
+            chromeKeyPathOverride: @"Software\MindTrackTests\Chrome",
+            edgeKeyPathOverride: @"Software\MindTrackTests\Edge",
+            nativeHostExePathOverride: hostExe,
+            manifestDirectoryOverride: nmDir,
+            registryOverride: fakeRegistry);
+
+        Assert.True(bridge.RegisterNativeMessagingHosts());
+        var manifestFile = Path.Combine(nmDir, $"{BrowserBridgeServer.NativeHostName}.json");
+        Assert.True(File.Exists(manifestFile));
+        Assert.Equal(manifestFile, fakeRegistry.GetStringValue(@"Software\MindTrackTests\Chrome"));
+
+        Assert.True(bridge.UnregisterNativeMessaging());
+        Assert.False(File.Exists(manifestFile));
+        Assert.Null(fakeRegistry.GetStringValue(@"Software\MindTrackTests\Chrome"));
+        Assert.Null(fakeRegistry.GetStringValue(@"Software\MindTrackTests\Edge"));
+        Assert.True(File.Exists(options.DatabasePath));
     }
 
     private async Task<(BrowserBridgeServer Bridge, IWebsiteRepository WebsiteRepo)> CreateBridgeAsync(
@@ -138,7 +199,8 @@ public sealed class Phase4SecurityHardeningTests : IDisposable
             manifestDirectoryOverride: Path.Combine(dbDir, "nm"),
             registryOverride: null,
             idleClientTimeoutOverride: idleTimeout,
-            lineReadTimeoutOverride: lineTimeout);
+            lineReadTimeoutOverride: lineTimeout,
+            ipcSecretPathOverride: Path.Combine(dbDir, "ipc-secret.key"));
 
         return (bridge, websiteRepo);
     }
@@ -185,5 +247,38 @@ public sealed class Phase4SecurityHardeningTests : IDisposable
         public void ResumeFocus() { }
         public Task StopFocusAsync(bool completed = false, CancellationToken ct = default) => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class TestRegistryStore : IRegistryValueStore
+    {
+        private readonly Dictionary<string, Dictionary<string, string>> _store = new(StringComparer.OrdinalIgnoreCase);
+
+        public string? GetStringValue(string subKeyPath, string? valueName = null)
+        {
+            if (_store.TryGetValue(subKeyPath, out var map) && map.TryGetValue(valueName ?? string.Empty, out var val))
+                return val;
+            return null;
+        }
+
+        public void SetStringValue(string subKeyPath, string? valueName, string value)
+        {
+            if (!_store.TryGetValue(subKeyPath, out var map))
+            {
+                map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                _store[subKeyPath] = map;
+            }
+            map[valueName ?? string.Empty] = value;
+        }
+
+        public void DeleteValue(string subKeyPath, string valueName)
+        {
+            if (_store.TryGetValue(subKeyPath, out var map))
+                map.Remove(valueName ?? string.Empty);
+        }
+
+        public void DeleteSubKeyTree(string subKeyPath)
+        {
+            _store.Remove(subKeyPath);
+        }
     }
 }

@@ -6,7 +6,9 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>MindTrack.App</RootNamespace>
     <AssemblyName>MindTrack</AssemblyName>
-    <ApplicationIcon>Assets\mindtrack.ico</ApplicationIcon>
+    <AssemblyTitle>TYME</AssemblyTitle>
+    <Description>TYME Windows Digital Wellbeing</Description>
+    <ApplicationIcon>Assets\tyme-app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,7 +24,7 @@
     <ProjectReference Include="..\MindTrack.NativeHost\MindTrack.NativeHost.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <Target Name="CopyNativeHostOutput" AfterTargets="Build">
+  <Target Name="CopyNativeHostOutput" AfterTargets="Build" Condition="'$(OutDir)' == '' or $([System.String]::Copy('$(OutDir)').StartsWith('bin\', System.StringComparison.OrdinalIgnoreCase))">
     <PropertyGroup>
       <_NativeHostRidSegment Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)\</_NativeHostRidSegment>
       <_NativeHostOutDir>..\MindTrack.NativeHost\bin\$(Configuration)\$(MindTrackTargetFramework)\$(_NativeHostRidSegment)</_NativeHostOutDir>
@@ -53,7 +55,11 @@
   </Target>
 
   <ItemGroup>
-    <Resource Include="Assets\mindtrack.ico" />
+    <Resource Include="Assets\tyme-app.ico" />
+    <Resource Include="Assets\tyme-tray.ico" />
+    <Resource Include="Assets\Branding\tyme-mark.png" />
+    <Resource Include="Assets\Branding\tyme-logo-dark.png" />
+    <Resource Include="Assets\Branding\tyme-logo-light.png" />
     <None Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\PRIVACY.md" Link="PRIVACY.md" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" />

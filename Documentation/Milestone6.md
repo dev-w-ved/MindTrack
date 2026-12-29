@@ -1,8 +1,10 @@
-# MindTrack — Milestone 6 Documentation
+# TYME — Milestone 6 Documentation
+
+> **Identity note:** **TYME** is the user-facing product name; internal `MindTrack.*` solution projects, `MindTrack.iss` (`AppId`), and `%LocalAppData%\MindTrack\` data paths remain for seamless upgrades.
 
 ## Overview
 
-Milestone 6 completes **MindTrack v0.1.0** for public release with automatic data retention management, Settings About/policy links, open-source repository documentation, an Inno Setup installer script, and portable Windows x64 release packaging.
+Milestone 6 completes **TYME v0.1.0** for public release with automatic data retention management, Settings About/policy links, open-source repository documentation, an Inno Setup installer script, and portable Windows x64 release packaging.
 
 ## Implemented Capabilities
 
@@ -16,4 +18,4 @@ Milestone 6 completes **MindTrack v0.1.0** for public release with automatic dat
   - [CHANGELOG.md](file:///d:/Screentime/CHANGELOG.md)
 - **Installer & Portable Packaging (`Installer/`)**:
   - [MindTrack.iss](file:///d:/Screentime/Installer/MindTrack.iss) & [InstallerInfo.txt](file:///d:/Screentime/Installer/InstallerInfo.txt): Inno Setup 6 script with startup permission disclosure, optional Windows startup shortcut, clean upgrade/uninstall process termination, and registry cleanup.
-  - [Build-Release.ps1](file:///d:/Screentime/Installer/Build-Release.ps1): Publishes `MindTrack.App` and `MindTrack.NativeHost`, bundles `MindTrack.BrowserExtension` and release docs into `Installer/Output/Portable/MindTrack/`, archives `MindTrack-v0.1.0-win-x64-portable.zip`, and compiles `MindTrack.iss` when Inno Setup 6 is installed.
+  - [Build-Release.ps1](file:///d:/Screentime/Installer/Build-Release.ps1): Publishes `MindTrack.App` and `MindTrack.NativeHost`, bundles `MindTrack.BrowserExtension` and release docs into `Installer/Output/Portable/TYME/`, archives `TYME-v0.1.0-win-x64-portable.zip`, and compiles `MindTrack.iss` when Inno Setup 6 is installed.

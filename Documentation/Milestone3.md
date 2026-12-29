@@ -1,4 +1,6 @@
-# MindTrack — Milestone 3 Documentation
+# TYME — Milestone 3 Documentation
+
+> **Identity note:** **TYME** is the product name; internal `MindTrack.*` assemblies and database identifiers are preserved for upgrade compatibility.
 
 ## Overview
 

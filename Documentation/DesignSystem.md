@@ -1,6 +1,8 @@
-# MindTrack Design System (Minimalist Dark Bento)
+# TYME Design System (Minimalist Dark Bento)
 
-MindTrack's WPF interface implements a predominantly monochromatic black and charcoal Bento aesthetic with thin `1px` borders, crisp typography, restrained electric blue accents, and lightweight reduced-motion-aware transitions while preserving all MVVM bindings, tracking logic, and SQLite behavior.
+TYME's WPF interface implements a predominantly monochromatic black and charcoal Bento aesthetic with thin `1px` borders, crisp typography, restrained electric blue accents, and lightweight reduced-motion-aware transitions while preserving all MVVM bindings, tracking logic, and SQLite behavior.
+
+> **Identity note:** **TYME** is the user-facing product name; internal WPF source paths (`MindTrack.App/...`) retain the legacy `MindTrack` namespace and project structure.
 
 ## 1. Color Tokens
 
@@ -37,7 +39,6 @@ Configured in [Styles.xaml](file:///d:/Screentime/MindTrack.App/Resources/Styles
 - **Shared Controls (`MindTrack.App/Controls/`)**:
   - [PageHeaderBar.xaml](file:///d:/Screentime/MindTrack.App/Controls/PageHeaderBar.xaml)
   - [StateFeedbackBar.xaml](file:///d:/Screentime/MindTrack.App/Controls/StateFeedbackBar.xaml)
-  - [KpiStatCard.xaml](file:///d:/Screentime/MindTrack.App/Controls/KpiStatCard.xaml)
 - **Motion ([MotionBehavior.cs](file:///d:/Screentime/MindTrack.App/Behaviors/MotionBehavior.cs))**:
   - `160ms` cubic-out opacity + subtle vertical ease on explicit navigation view switches (`TargetUpdated` on `CurrentViewModel`), zero overhead during 5-second background telemetry refreshes, and automatically bypassed when Windows reduced motion (`SystemParameters.ClientAreaAnimation == false`) is enabled.
 

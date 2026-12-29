@@ -30,7 +30,8 @@ public sealed class FocusSessionManager : IFocusManager
     private bool _isRunning;
     private bool _isPaused;
     private bool _pausedByUser;
-    private bool _pausedBySystem;
+    private bool _pausedByLock;
+    private bool _pausedBySuspend;
     private bool _isInPostFocusBreak;
     private int _plannedSeconds;
     private int _remainingSeconds;
@@ -115,7 +116,8 @@ public sealed class FocusSessionManager : IFocusManager
                 _elapsedFraction = 0.0;
                 _isRunning = true;
                 _pausedByUser = false;
-                _pausedBySystem = false;
+                _pausedByLock = false;
+                _pausedBySuspend = false;
                 _isPaused = false;
                 _isInPostFocusBreak = false;
 
@@ -134,6 +136,11 @@ public sealed class FocusSessionManager : IFocusManager
                 }
                 catch (OperationCanceledException)
                 {
+                    lock (_sync)
+                    {
+                        _isRunning = false;
+                        _remainingSeconds = 0;
+                    }
                     throw;
                 }
                 catch (Exception ex)
@@ -184,7 +191,7 @@ public sealed class FocusSessionManager : IFocusManager
             if (!_isRunning || (!_pausedByUser && !_isPaused))
                 return;
             _pausedByUser = false;
-            if (!_pausedBySystem)
+            if (!_pausedByLock && !_pausedBySuspend)
             {
                 _isPaused = false;
                 _lastTickMono = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -243,7 +250,8 @@ public sealed class FocusSessionManager : IFocusManager
             _lastCheckpointCompletedSeconds = 0;
             _isRunning = false;
             _pausedByUser = false;
-            _pausedBySystem = false;
+            _pausedByLock = false;
+            _pausedBySuspend = false;
             _isPaused = false;
             _isInPostFocusBreak = false;
             _remainingSeconds = 0;
@@ -377,6 +385,9 @@ public sealed class FocusSessionManager : IFocusManager
         }
     }
 
+    public Task FlushCheckpointAsync(CancellationToken ct = default) =>
+        FlushCheckpointAsync(overrideCompletedSeconds: null, ct);
+
     internal async Task FlushCheckpointAsync(int? overrideCompletedSeconds = null, CancellationToken ct = default)
     {
         FocusSessionRecord? checkpoint = null;
@@ -439,7 +450,8 @@ public sealed class FocusSessionManager : IFocusManager
             breakMins = _breakPlannedSeconds / 60;
         }
 
-        await SaveOrUpdateFocusRecordAsync(record, ct).ConfigureAwait(false);
+        // Persist completed focus record atomically against shutdown cancellation before closing into break mode.
+        await SaveOrUpdateFocusRecordAsync(record, CancellationToken.None).ConfigureAwait(false);
         await SendFocusNotificationAsync("Focus Session Complete", $"Great work! Starting your {breakMins}-minute break.", ct).ConfigureAwait(false);
         NotifyStateChanged();
     }
@@ -555,11 +567,13 @@ public sealed class FocusSessionManager : IFocusManager
         }
     }
 
-    private void OnSessionLockChanged(object? sender, bool isLocked) => HandleSystemPause(isLocked);
+    private void OnSessionLockChanged(object? sender, bool isLocked) =>
+        HandleSystemPause(isLockEvent: true, shouldPause: isLocked);
 
-    private void OnPowerStateChanged(object? sender, bool isSuspended) => HandleSystemPause(isSuspended);
+    private void OnPowerStateChanged(object? sender, bool isSuspended) =>
+        HandleSystemPause(isLockEvent: false, shouldPause: isSuspended);
 
-    private void HandleSystemPause(bool shouldPause)
+    private void HandleSystemPause(bool isLockEvent, bool shouldPause)
     {
         var changed = false;
         lock (_sync)
@@ -567,20 +581,17 @@ public sealed class FocusSessionManager : IFocusManager
             if (!_isRunning)
                 return;
 
-            if (shouldPause)
+            var prevPaused = _isPaused;
+            if (isLockEvent)
+                _pausedByLock = shouldPause;
+            else
+                _pausedBySuspend = shouldPause;
+
+            var nextPaused = _pausedByUser || _pausedByLock || _pausedBySuspend;
+            if (prevPaused != nextPaused)
             {
-                if (!_pausedBySystem)
-                {
-                    _pausedBySystem = true;
-                    _isPaused = true;
-                    changed = true;
-                }
-            }
-            else if (_pausedBySystem)
-            {
-                _pausedBySystem = false;
-                _isPaused = _pausedByUser;
-                if (!_isPaused)
+                _isPaused = nextPaused;
+                if (!nextPaused)
                     _lastTickMono = System.Diagnostics.Stopwatch.GetTimestamp();
                 changed = true;
             }
@@ -592,7 +603,8 @@ public sealed class FocusSessionManager : IFocusManager
 
     private void NotifyStateChanged()
     {
-        StateChanged?.Invoke(this, CurrentState);
+        if (!_disposed)
+            StateChanged?.Invoke(this, CurrentState);
     }
 
     private FocusRuntimeState BuildStateLocked()

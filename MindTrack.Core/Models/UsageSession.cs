@@ -8,6 +8,8 @@ public sealed class UsageSession
     public string ExecutableName { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string? ExecutablePath { get; set; }
+    public string? PackageFamilyName { get; set; }
+    public string? IdentityKey { get; set; }
     public AppCategory Category { get; set; } = AppCategory.Neutral;
     public DateTimeOffset StartUtc { get; set; }
     public DateTimeOffset EndUtc { get; set; }

@@ -181,36 +181,70 @@ public sealed class BreaksViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(CustomTitle))
             return;
 
-        await _breaksRepository.UpsertBreakRuleAsync(new BreakRule
+        try
         {
-            Kind = BreakKind.Custom,
-            Title = CustomTitle.Trim(),
-            Message = string.IsNullOrWhiteSpace(CustomMessage) ? "Take a quick mindful break." : CustomMessage.Trim(),
-            IntervalMinutes = CustomIntervalMinutes,
-            BreakDurationSeconds = 60,
-            IsEnabled = true
-        });
+            await _breaksRepository.UpsertBreakRuleAsync(new BreakRule
+            {
+                Kind = BreakKind.Custom,
+                Title = CustomTitle.Trim(),
+                Message = string.IsNullOrWhiteSpace(CustomMessage) ? "Take a quick mindful break." : CustomMessage.Trim(),
+                IntervalMinutes = CustomIntervalMinutes,
+                BreakDurationSeconds = 60,
+                IsEnabled = true
+            });
 
-        CustomTitle = string.Empty;
-        await _wellbeingMonitor.ReloadRulesAsync();
-        await RefreshAsync();
+            CustomTitle = string.Empty;
+            await _wellbeingMonitor.ReloadRulesAsync();
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Breaks", "AddRule", "Failed adding custom break reminder.", ex);
+            HasError = true;
+            ErrorMessage = "Could not save break reminder. Please try again.";
+        }
     }
 
     private async Task UpdateRuleAsync(BreakRule rule)
     {
-        await _breaksRepository.UpsertBreakRuleAsync(rule);
-        await _wellbeingMonitor.ReloadRulesAsync();
+        try
+        {
+            await _breaksRepository.UpsertBreakRuleAsync(rule);
+            await _wellbeingMonitor.ReloadRulesAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Breaks", "UpdateRule", "Failed updating break reminder.", ex);
+            HasError = true;
+            ErrorMessage = "Could not update break reminder setting.";
+        }
     }
 
     private async Task TriggerBreakAsync(long ruleId)
     {
-        await _wellbeingMonitor.TriggerManualBreakAsync(ruleId);
+        try
+        {
+            await _wellbeingMonitor.TriggerManualBreakAsync(ruleId);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Breaks", "TriggerBreak", "Failed triggering manual break.", ex);
+        }
     }
 
     private async Task DeleteRuleAsync(long ruleId)
     {
-        await _breaksRepository.DeleteBreakRuleAsync(ruleId);
-        await _wellbeingMonitor.ReloadRulesAsync();
-        await RefreshAsync();
+        try
+        {
+            await _breaksRepository.DeleteBreakRuleAsync(ruleId);
+            await _wellbeingMonitor.ReloadRulesAsync();
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Error("Breaks", "DeleteRule", "Failed deleting break reminder.", ex);
+            HasError = true;
+            ErrorMessage = "Could not delete break reminder.";
+        }
     }
 }

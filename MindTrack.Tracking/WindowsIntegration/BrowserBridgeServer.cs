@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
@@ -18,7 +19,10 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     public const string NativeHostName = "com.mindtrack.bridge";
     public const string DefaultPinnedExtensionId = "lhhbeldiebmhccdjinllhfbbdeehoche";
     public const int MaxMessageBytes = 64 * 1024;
+    private const int MaxEnvelopeBytes = 128 * 1024;
     private const int MaxConcurrentClients = 16;
+    private const int MaxRecentRequestIds = 512;
+    private static readonly TimeSpan RequestIdDedupeTtl = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan DefaultIdleClientTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan DefaultLineReadTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DefaultMaxConnectionLifetime = TimeSpan.FromHours(1);
@@ -38,7 +42,17 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         "activeSeconds",
         "visitDelta",
         "enabled",
-        "historyGeneration"
+        "historyGeneration",
+        "requestId"
+    };
+
+    private static readonly HashSet<string> AllowedEnvelopePropertyNames = new(StringComparer.Ordinal)
+    {
+        "protocolVersion",
+        "sessionId",
+        "seq",
+        "hmac",
+        "payload"
     };
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -61,6 +75,9 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     private readonly string _edgeKeyPath;
     private readonly string _nativeHostExePath;
     private readonly string _manifestDirectory;
+    private readonly string _ipcSecretPath;
+    private readonly object _ipcKeySync = new();
+    private byte[]? _ipcSecretKey;
     private readonly IRegistryValueStore _registry;
     private readonly TimeSpan _idleClientTimeout;
     private readonly TimeSpan _lineReadTimeout;
@@ -69,6 +86,9 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     private readonly SemaphoreSlim _clientGate = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private readonly ConcurrentDictionary<long, (NamedPipeServerStream Pipe, Task Completion)> _activeClients = new();
+    private readonly object _dedupeSync = new();
+    private readonly Dictionary<string, DateTimeOffset> _recentRequestIds = new(StringComparer.Ordinal);
+    private readonly Queue<(string Id, DateTimeOffset SeenUtc)> _recentRequestOrder = new();
     private long _nextClientId;
 
     private BrowserBridgeStatus _status;
@@ -76,6 +96,11 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
     private Task? _listenTask;
     private bool _started;
     private volatile bool _disposed;
+    private DateTimeOffset? _blockedStateEnteredUtc;
+    private readonly EventHandler<TrackingState> _trackerStateHandler;
+
+    internal string IpcSecretPathForTest => _ipcSecretPath;
+    internal bool EnforceStrictClientExecutableEvenForSameProcessForTest { get; set; }
 
     public BrowserBridgeServer(
         IWebsiteRepository websiteRepository,
@@ -115,7 +140,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         IRegistryValueStore? registryOverride = null,
         TimeSpan? idleClientTimeoutOverride = null,
         TimeSpan? lineReadTimeoutOverride = null,
-        TimeSpan? maxConnectionLifetimeOverride = null)
+        TimeSpan? maxConnectionLifetimeOverride = null,
+        string? ipcSecretPathOverride = null)
     {
         _websiteRepository = websiteRepository;
         _settingsRepository = settingsRepository;
@@ -132,9 +158,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             _ownsSettingsService = true;
         }
 
-        var sanitizedUser = new string(Environment.UserName.Where(char.IsLetterOrDigit).ToArray());
         _pipeName = string.IsNullOrWhiteSpace(pipeNameOverride)
-            ? $"MindTrack_BrowserBridge_{sanitizedUser}"
+            ? IpcChannelProtocol.BuildDefaultPipeName()
             : pipeNameOverride;
         _extensionDirectory = ResolveExtensionDirectory();
         _chromeKeyPath = string.IsNullOrWhiteSpace(chromeKeyPathOverride) ? DefaultChromeNativeHostsKey : chromeKeyPathOverride;
@@ -149,6 +174,21 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         _idleClientTimeout = idleClientTimeoutOverride ?? DefaultIdleClientTimeout;
         _lineReadTimeout = lineReadTimeoutOverride ?? DefaultLineReadTimeout;
         _maxConnectionLifetime = maxConnectionLifetimeOverride ?? DefaultMaxConnectionLifetime;
+        _ipcSecretPath = string.IsNullOrWhiteSpace(ipcSecretPathOverride)
+            ? IpcChannelProtocol.ResolveDefaultSecretPath()
+            : ipcSecretPathOverride;
+
+        if (_usageTracker.CurrentState is TrackingState.Locked or TrackingState.Suspended)
+            _blockedStateEnteredUtc = DateTimeOffset.UtcNow;
+
+        _trackerStateHandler = (_, state) =>
+        {
+            if (state is TrackingState.Locked or TrackingState.Suspended)
+                _blockedStateEnteredUtc ??= DateTimeOffset.UtcNow;
+            else
+                _blockedStateEnteredUtc = null;
+        };
+        _usageTracker.TrackingStateChanged += _trackerStateHandler;
 
         _status = new BrowserBridgeStatus(
             IsConnected: false,
@@ -175,6 +215,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             if (_started || _disposed)
                 return;
 
+            EnsureIpcSecretInitialized();
             RepairNativeMessagingIfRegistered();
             var settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
             lock (_statusSync)
@@ -254,6 +295,29 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         }
     }
 
+    public void ClearCachedStatus()
+    {
+        lock (_statusSync)
+        {
+            _status = _status with
+            {
+                LastDomain = null,
+                LastHeartbeatUtc = null
+            };
+        }
+        lock (_dedupeSync)
+        {
+            _recentRequestIds.Clear();
+            _recentRequestOrder.Clear();
+        }
+        if (!_disposed)
+            StatusChanged?.Invoke(this, CurrentStatus);
+    }
+
+    public Task PauseForMaintenanceAsync(CancellationToken ct = default) => StopAsync(ct);
+
+    public Task ResumeFromMaintenanceAsync(CancellationToken ct = default) => StartAsync(ct);
+
     public bool RegisterNativeMessagingHosts(string? extensionId = null)
     {
         try
@@ -293,6 +357,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         string? rawDomain = null;
         string? browserName = null;
         string? observedAtUtcRaw = null;
+        string? requestId = null;
         int activeSeconds = 0;
         int visitDelta = 0;
         bool? setEnabledValue = null;
@@ -366,6 +431,15 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                     return JsonSerializer.Serialize(new { ok = false, reason = "invalid_history_generation" });
                 clientHistoryGeneration = hgVal;
             }
+
+            if (root.TryGetProperty("requestId", out var reqProp))
+            {
+                if (reqProp.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_request_id" });
+                requestId = reqProp.GetString();
+                if (!string.IsNullOrWhiteSpace(requestId) && requestId.Length > 64)
+                    return JsonSerializer.Serialize(new { ok = false, reason = "invalid_request_id" });
+            }
         }
         catch (JsonException ex)
         {
@@ -413,7 +487,14 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             settings = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
         }
 
-        var trackingAllowed = settings.WebsiteTrackingEnabled && !_usageTracker.IsPaused && !_usageTracker.IsOnBreak;
+        var desktopLockedOrSuspended = _usageTracker.CurrentState is TrackingState.Locked or TrackingState.Suspended;
+        var blockedBoundary = _blockedStateEnteredUtc;
+        var isStaleOrLiveWhileLocked = desktopLockedOrSuspended &&
+            (blockedBoundary is null || attributedUtc >= blockedBoundary.Value.AddSeconds(-2) || (nowUtc - attributedUtc).TotalSeconds < 5);
+        var trackingAllowed = settings.WebsiteTrackingEnabled &&
+                              !_usageTracker.IsPaused &&
+                              !_usageTracker.IsOnBreak &&
+                              !isStaleOrLiveWhileLocked;
         var staleHistoryGeneration = clientHistoryGeneration.HasValue && clientHistoryGeneration.Value < settings.WebsiteHistoryGeneration;
         var isHeartbeat = string.Equals(type, "heartbeat", StringComparison.OrdinalIgnoreCase);
 
@@ -422,12 +503,13 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             !staleHistoryGeneration &&
             !string.IsNullOrWhiteSpace(normalizedDomain))
         {
+            var isDuplicate = !string.IsNullOrWhiteSpace(requestId) && IsDuplicateRequest(requestId, nowUtc);
             var clampedSec = Math.Clamp(activeSeconds, 0, 120);
             var clampedVisits = Math.Clamp(visitDelta, 0, 10);
 
             var defaultCat = WebsiteCategorizer.GetDefaultCategory(normalizedDomain);
             var site = await _websiteRepository.UpsertWebsiteAsync(normalizedDomain, defaultCat, attributedUtc, ct).ConfigureAwait(false);
-            if (!site.IsExcluded && (clampedSec > 0 || clampedVisits > 0))
+            if (!isDuplicate && !site.IsExcluded && (clampedSec > 0 || clampedVisits > 0))
             {
                 var localAttributed = attributedUtc.ToLocalTime();
                 await _websiteRepository.RecordWebsiteActivityAsync(
@@ -438,6 +520,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                     clampedVisits,
                     attributedUtc,
                     ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(requestId))
+                    MarkRequestCommitted(requestId, nowUtc);
             }
         }
 
@@ -503,7 +587,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         {
             ok = true,
             websiteTrackingEnabled = settings.WebsiteTrackingEnabled,
-            isPaused = _usageTracker.IsPaused,
+            isPaused = _usageTracker.IsPaused || _usageTracker.IsOnBreak,
             idleThresholdSeconds = Math.Max(15, settings.IdleThresholdSeconds),
             keepActiveDuringMedia = settings.KeepActiveDuringMedia,
             websiteHistoryGeneration = settings.WebsiteHistoryGeneration,
@@ -590,11 +674,13 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
 
     private async Task HandleClientConnectionAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
-        // Trust boundary note:
-        // The named pipe DACL allows only the current interactive Windows user SID (+ AppContainer SID if applicable).
-        // Any same-user process shares that OS security boundary, so executable-name checks alone cannot stop same-user
-        // spoofing; security therefore relies on user-SID isolation, strict JSON schema validation, slot caps, and
-        // aggressive idle/partial-line timeouts below.
+        // Defense-in-depth IPC security boundary:
+        // 1. Named pipe DACL restricts access to current interactive Windows user SID (+ AppContainer SID if applicable).
+        // 2. Client PID & executable identity validation rejects unexpected same-user binaries.
+        // 3. Per-connection Protocol v2 HMAC-SHA256 challenge-response handshake authenticates possession of the
+        //    ACL-restricted per-user IPC secret key without transferring secrets in plaintext over the pipe.
+        // 4. Every authenticated frame carries an HMAC-protected sessionId and strictly increasing sequence number
+        //    to prevent cross-session credential reuse and replay attacks.
         uint clientPid = 0;
         try
         {
@@ -614,13 +700,72 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         {
             try
             {
+                using var bufferedReader = new BufferedStream(pipe, 4096);
                 using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+
+                if (!VerifyClientProcessIdentity(clientPid, out var processRejectReason))
+                {
+                    MindTrackLogger.Warning("BrowserBridge", "PipeAuth", $"Rejected unauthorized pipe client process (pid={clientPid}, reason={processRejectReason}).");
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(new { ok = false, reason = processRejectReason }).AsMemory(), connToken).ConfigureAwait(false);
+                    return;
+                }
+
+                var sessionId = Guid.NewGuid().ToString("N");
+                var serverNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+
+                var challenge = JsonSerializer.Serialize(new
+                {
+                    kind = "auth_challenge",
+                    protocolVersion = IpcChannelProtocol.ProtocolVersion,
+                    sessionId,
+                    nonce = serverNonce
+                });
+                await writer.WriteLineAsync(challenge.AsMemory(), connToken).ConfigureAwait(false);
+
+                var (handshakeLine, handshakeTimedOut) = await ReadBoundedLineAsync(
+                    bufferedReader,
+                    MaxEnvelopeBytes,
+                    _lineReadTimeout,
+                    _lineReadTimeout,
+                    connToken).ConfigureAwait(false);
+                if (handshakeTimedOut)
+                {
+                    MindTrackLogger.Warning("BrowserBridge", "PipeTimeout", $"Disconnected unauthenticated/stalled pipe client during handshake (pid={clientPid}).");
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(handshakeLine))
+                    return;
+
+                var (authOk, authRejectReason, clientNonce) = ValidateHandshakeResponse(handshakeLine, sessionId, serverNonce, clientPid);
+                if (!authOk)
+                {
+                    MindTrackLogger.Warning("BrowserBridge", "PipeAuth", $"Rejected pipe client handshake (pid={clientPid}, reason={authRejectReason}).");
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(new { ok = false, reason = authRejectReason }).AsMemory(), connToken).ConfigureAwait(false);
+                    return;
+                }
+
+                var serverHmac = IpcChannelProtocol.ComputeServerHandshakeMacBase64(
+                    EnsureIpcSecretInitialized(),
+                    sessionId,
+                    serverNonce,
+                    clientNonce!);
+
+                await writer.WriteLineAsync(JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    authenticated = true,
+                    protocolVersion = IpcChannelProtocol.ProtocolVersion,
+                    sessionId,
+                    serverHmac
+                }).AsMemory(), connToken).ConfigureAwait(false);
+
+                long lastAcceptedSeq = 0;
 
                 while (!connToken.IsCancellationRequested && pipe.IsConnected)
                 {
                     var (line, timedOut) = await ReadBoundedLineAsync(
-                        pipe,
-                        MaxMessageBytes,
+                        bufferedReader,
+                        MaxEnvelopeBytes,
                         _idleClientTimeout,
                         _lineReadTimeout,
                         connToken).ConfigureAwait(false);
@@ -632,7 +777,18 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
                     if (line is null)
                         break;
 
-                    var response = await ProcessIncomingMessageJsonAsync(line, connToken).ConfigureAwait(false);
+                    var (verified, rejectReason, innerPayload, nextSeq) = ValidateAndUnwrapEnvelope(line, sessionId, lastAcceptedSeq);
+                    if (!verified || innerPayload is null)
+                    {
+                        var failJson = JsonSerializer.Serialize(new { ok = false, reason = rejectReason });
+                        await writer.WriteLineAsync(failJson.AsMemory(), connToken).ConfigureAwait(false);
+                        if (rejectReason is "session_mismatch" or "invalid_mac" or "invalid_envelope")
+                            break;
+                        continue;
+                    }
+
+                    lastAcceptedSeq = nextSeq;
+                    var response = await ProcessIncomingMessageJsonAsync(innerPayload, connToken).ConfigureAwait(false);
                     await writer.WriteLineAsync(response.AsMemory(), connToken).ConfigureAwait(false);
                 }
             }
@@ -648,6 +804,202 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
             {
                 MindTrackLogger.Warning("BrowserBridge", "PipeClient", "Error handling browser pipe client.", ex);
             }
+        }
+    }
+
+    private bool VerifyClientProcessIdentity(uint clientPid, out string reason)
+    {
+        reason = string.Empty;
+        if (clientPid == 0)
+        {
+            reason = "missing_client_pid";
+            return false;
+        }
+
+        if (!EnforceStrictClientExecutableEvenForSameProcessForTest && clientPid == (uint)Environment.ProcessId)
+            return true;
+
+        var clientExePath = TryGetClientProcessExecutablePath(clientPid);
+        var normalizedClient = AppIdentityHelper.NormalizeExecutablePath(clientExePath);
+        if (string.IsNullOrWhiteSpace(normalizedClient))
+        {
+            reason = "unverified_client_process";
+            return false;
+        }
+
+        var normalizedExpected = AppIdentityHelper.NormalizeExecutablePath(_nativeHostExePath);
+        if (!string.IsNullOrWhiteSpace(normalizedExpected) &&
+            string.Equals(normalizedClient, normalizedExpected, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        reason = "unauthorized_client_process";
+        return false;
+    }
+
+    private static string? TryGetClientProcessExecutablePath(uint pid)
+    {
+        var handle = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (handle == IntPtr.Zero)
+            return null;
+
+        try
+        {
+            var buf = new char[2048];
+            var size = (uint)buf.Length;
+            if (NativeMethods.QueryFullProcessImageName(handle, 0, buf, ref size) && size > 0)
+                return new string(buf, 0, (int)size);
+            return null;
+        }
+        finally
+        {
+            NativeMethods.CloseHandle(handle);
+        }
+    }
+
+    private (bool Ok, string RejectReason, string? ClientNonce) ValidateHandshakeResponse(
+        string line,
+        string expectedSessionId,
+        string expectedServerNonce,
+        uint clientPid)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 8 });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return (false, "invalid_handshake", null);
+
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("kind", out var kindProp) ||
+                kindProp.ValueKind != JsonValueKind.String)
+            {
+                return root.TryGetProperty("type", out _)
+                    ? (false, "unauthenticated", null)
+                    : (false, "invalid_handshake", null);
+            }
+
+            if (!string.Equals(kindProp.GetString(), "auth_response", StringComparison.Ordinal))
+                return (false, "invalid_handshake", null);
+
+            if (!root.TryGetProperty("protocolVersion", out var verProp) ||
+                verProp.ValueKind != JsonValueKind.Number ||
+                !verProp.TryGetInt32(out var protoVer) ||
+                protoVer != IpcChannelProtocol.ProtocolVersion)
+            {
+                return (false, "unsupported_protocol", null);
+            }
+
+            if (!root.TryGetProperty("sessionId", out var sidProp) ||
+                sidProp.ValueKind != JsonValueKind.String ||
+                !string.Equals(sidProp.GetString(), expectedSessionId, StringComparison.Ordinal))
+            {
+                return (false, "invalid_handshake", null);
+            }
+
+            if (!root.TryGetProperty("clientNonce", out var nonceProp) ||
+                nonceProp.ValueKind != JsonValueKind.String)
+            {
+                return (false, "invalid_handshake", null);
+            }
+
+            var clientNonce = nonceProp.GetString();
+            if (string.IsNullOrWhiteSpace(clientNonce) || clientNonce.Length < 16 || clientNonce.Length > 128)
+                return (false, "invalid_handshake", null);
+
+            if (!root.TryGetProperty("hmac", out var macProp) ||
+                macProp.ValueKind != JsonValueKind.String)
+            {
+                return (false, "invalid_handshake", null);
+            }
+
+            var secretKey = EnsureIpcSecretInitialized();
+            var expectedMac = IpcChannelProtocol.ComputeHandshakeMacBase64(
+                secretKey,
+                expectedSessionId,
+                expectedServerNonce,
+                clientNonce,
+                clientPid);
+
+            return IpcChannelProtocol.VerifyMacBase64(expectedMac, macProp.GetString())
+                ? (true, string.Empty, clientNonce)
+                : (false, "invalid_credentials", null);
+        }
+        catch (JsonException)
+        {
+            return (false, "invalid_handshake", null);
+        }
+    }
+
+    private (bool Ok, string RejectReason, string? Payload, long Sequence) ValidateAndUnwrapEnvelope(
+        string line,
+        string expectedSessionId,
+        long lastAcceptedSeq)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 10 });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return (false, "invalid_envelope", null, lastAcceptedSeq);
+
+            var root = doc.RootElement;
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (!AllowedEnvelopePropertyNames.Contains(prop.Name))
+                    return (false, "invalid_envelope", null, lastAcceptedSeq);
+            }
+
+            if (!root.TryGetProperty("protocolVersion", out var verProp) ||
+                verProp.ValueKind != JsonValueKind.Number ||
+                !verProp.TryGetInt32(out var protoVer) ||
+                protoVer != IpcChannelProtocol.ProtocolVersion)
+            {
+                return (false, "unsupported_protocol", null, lastAcceptedSeq);
+            }
+
+            if (!root.TryGetProperty("sessionId", out var sidProp) ||
+                sidProp.ValueKind != JsonValueKind.String ||
+                !string.Equals(sidProp.GetString(), expectedSessionId, StringComparison.Ordinal))
+            {
+                return (false, "session_mismatch", null, lastAcceptedSeq);
+            }
+
+            if (!root.TryGetProperty("seq", out var seqProp) ||
+                seqProp.ValueKind != JsonValueKind.Number ||
+                !seqProp.TryGetInt64(out var seq))
+            {
+                return (false, "invalid_envelope", null, lastAcceptedSeq);
+            }
+
+            if (seq <= lastAcceptedSeq)
+                return (false, "replay_detected", null, lastAcceptedSeq);
+
+            if (!root.TryGetProperty("payload", out var payloadProp) ||
+                payloadProp.ValueKind != JsonValueKind.String)
+            {
+                return (false, "invalid_envelope", null, lastAcceptedSeq);
+            }
+
+            var innerPayload = payloadProp.GetString();
+            if (string.IsNullOrWhiteSpace(innerPayload) || Encoding.UTF8.GetByteCount(innerPayload) > MaxMessageBytes)
+                return (false, "invalid_envelope", null, lastAcceptedSeq);
+
+            if (!root.TryGetProperty("hmac", out var macProp) ||
+                macProp.ValueKind != JsonValueKind.String)
+            {
+                return (false, "invalid_mac", null, lastAcceptedSeq);
+            }
+
+            var secretKey = EnsureIpcSecretInitialized();
+            var expectedMac = IpcChannelProtocol.ComputeMessageMacBase64(secretKey, expectedSessionId, seq, innerPayload);
+            if (!IpcChannelProtocol.VerifyMacBase64(expectedMac, macProp.GetString()))
+                return (false, "invalid_mac", null, lastAcceptedSeq);
+
+            return (true, string.Empty, innerPayload, seq);
+        }
+        catch (JsonException)
+        {
+            return (false, "invalid_envelope", null, lastAcceptedSeq);
         }
     }
 
@@ -713,17 +1065,73 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         var userSid = WindowsIdentity.GetCurrent().User;
         if (userSid is not null)
         {
-            ps.AddAccessRule(new PipeAccessRule(userSid, PipeAccessRights.FullControl, AccessControlType.Allow));
+            ps.AddAccessRule(new PipeAccessRule(
+                userSid,
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
         }
 
         // If running inside a Windows AppContainer, the token also requires its own AppContainer SID in the DACL.
         var appContainerSid = TryGetCurrentAppContainerSid();
         if (appContainerSid is not null)
         {
-            ps.AddAccessRule(new PipeAccessRule(appContainerSid, PipeAccessRights.FullControl, AccessControlType.Allow));
+            ps.AddAccessRule(new PipeAccessRule(
+                appContainerSid,
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
         }
 
         return ps;
+    }
+
+    private byte[] EnsureIpcSecretInitialized()
+    {
+        var current = Volatile.Read(ref _ipcSecretKey);
+        if (current is not null)
+        {
+            if (File.Exists(_ipcSecretPath))
+                return current;
+        }
+
+        lock (_ipcKeySync)
+        {
+            current = _ipcSecretKey;
+            if (current is not null && File.Exists(_ipcSecretPath))
+                return current;
+
+            current = IpcChannelProtocol.LoadOrCreateSecretKey(_ipcSecretPath, TryRestrictFileToCurrentUser);
+            Volatile.Write(ref _ipcSecretKey, current);
+            return current;
+        }
+    }
+
+    private static void TryRestrictFileToCurrentUser(string path)
+    {
+        try
+        {
+            var userSid = WindowsIdentity.GetCurrent().User;
+            if (userSid is null)
+                return;
+
+            var fi = new FileInfo(path);
+            var fs = fi.GetAccessControl();
+            fs.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            foreach (FileSystemAccessRule existingRule in fs.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                fs.RemoveAccessRuleSpecific(existingRule);
+            }
+            fs.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.FullControl, AccessControlType.Allow));
+            var appContainerSid = TryGetCurrentAppContainerSid();
+            if (appContainerSid is not null)
+            {
+                fs.AddAccessRule(new FileSystemAccessRule(appContainerSid, FileSystemRights.FullControl, AccessControlType.Allow));
+            }
+            fi.SetAccessControl(fs);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("BrowserBridge", "FileAcl", $"Could not restrict file ACL for '{Path.GetFileName(path)}'.", ex);
+        }
     }
 
     private static SecurityIdentifier? TryGetCurrentAppContainerSid()
@@ -803,8 +1211,8 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         {
             foreach (var origin in preserveOrigins)
             {
-                if (!string.IsNullOrWhiteSpace(origin))
-                    origins.Add(origin);
+                if (!string.IsNullOrWhiteSpace(origin) && IsValidChromiumExtensionOrigin(origin))
+                    origins.Add(origin.Trim().ToLowerInvariant());
             }
         }
 
@@ -827,7 +1235,7 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         var manifest = new
         {
             name = NativeHostName,
-            description = "MindTrack Local Privacy-First Browser Bridge",
+            description = "TYME Local Privacy-First Browser Bridge",
             path = _nativeHostExePath,
             type = "stdio",
             allowed_origins = origins.ToArray()
@@ -891,6 +1299,46 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         }
     }
 
+    public bool UnregisterNativeMessaging()
+    {
+        var success = true;
+        try { _registry.DeleteSubKeyTree(_chromeKeyPath); }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("BrowserBridge", "Unregister", "Failed deleting Chrome Native Messaging registry key.", ex);
+            success = false;
+        }
+
+        try { _registry.DeleteSubKeyTree(_edgeKeyPath); }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("BrowserBridge", "Unregister", "Failed deleting Edge Native Messaging registry key.", ex);
+            success = false;
+        }
+
+        try
+        {
+            var manifestPath = Path.Combine(_manifestDirectory, $"{NativeHostName}.json");
+            if (File.Exists(manifestPath))
+                File.Delete(manifestPath);
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("BrowserBridge", "Unregister", "Failed deleting Native Messaging manifest JSON.", ex);
+            success = false;
+        }
+
+        lock (_statusSync)
+        {
+            _status = _status with { IsNativeHostRegistered = CheckNativeHostRegistered() };
+        }
+        if (!_disposed)
+        {
+            StatusChanged?.Invoke(this, CurrentStatus);
+        }
+        return success;
+    }
+
     private bool CheckNativeHostRegistered()
     {
         try
@@ -952,6 +1400,20 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         }
     }
 
+    internal static bool IsValidChromiumExtensionOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin))
+            return false;
+
+        var trimmed = origin.Trim();
+        if (!trimmed.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
+            !trimmed.EndsWith("/", StringComparison.Ordinal))
+            return false;
+
+        var id = trimmed.Substring("chrome-extension://".Length, trimmed.Length - "chrome-extension://".Length - 1);
+        return IsValidChromiumExtensionId(id);
+    }
+
     internal static bool IsValidChromiumExtensionId(string? id)
     {
         if (string.IsNullOrWhiteSpace(id) || id.Length != 32)
@@ -975,11 +1437,47 @@ public sealed class BrowserBridgeServer : IBrowserBridgeService
         return Directory.Exists(local) ? local : candidate;
     }
 
+    private bool IsDuplicateRequest(string requestId, DateTimeOffset nowUtc)
+    {
+        lock (_dedupeSync)
+        {
+            PruneExpiredRequestIdsLocked(nowUtc);
+            return _recentRequestIds.ContainsKey(requestId);
+        }
+    }
+
+    private void MarkRequestCommitted(string requestId, DateTimeOffset nowUtc)
+    {
+        lock (_dedupeSync)
+        {
+            PruneExpiredRequestIdsLocked(nowUtc);
+            if (_recentRequestIds.TryAdd(requestId, nowUtc))
+            {
+                _recentRequestOrder.Enqueue((requestId, nowUtc));
+            }
+            while (_recentRequestOrder.Count > MaxRecentRequestIds)
+            {
+                var (oldId, _) = _recentRequestOrder.Dequeue();
+                _recentRequestIds.Remove(oldId);
+            }
+        }
+    }
+
+    private void PruneExpiredRequestIdsLocked(DateTimeOffset nowUtc)
+    {
+        while (_recentRequestOrder.TryPeek(out var head) && nowUtc - head.SeenUtc > RequestIdDedupeTtl)
+        {
+            _recentRequestOrder.Dequeue();
+            _recentRequestIds.Remove(head.Id);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
             return;
 
+        _usageTracker.TrackingStateChanged -= _trackerStateHandler;
         await StopAsync().ConfigureAwait(false);
         _disposed = true;
         if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)

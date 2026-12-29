@@ -11,6 +11,7 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel;
     private readonly ThemeService _themeService;
     private readonly EventHandler<Core.Models.AppThemeMode> _themeChangedHandler;
+    private bool _isClosed;
 
     public MainWindow(
         MainViewModel viewModel,
@@ -40,6 +41,23 @@ public partial class MainWindow : Window
             UpdateMaximizedMargin();
         };
 
+        Activated += (_, _) =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized)
+                _viewModel.SetWindowActive(true);
+        };
+
+        Deactivated += (_, _) =>
+        {
+            Dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                () =>
+                {
+                    if (!_isClosed)
+                        _viewModel.Overview.RefreshCurrentApplicationDisplay();
+                });
+        };
+
         IsVisibleChanged += (_, _) =>
         {
             _viewModel.SetWindowActive(IsVisible && WindowState != WindowState.Minimized);
@@ -53,6 +71,7 @@ public partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _isClosed = true;
             _themeService.ThemeChanged -= _themeChangedHandler;
             _viewModel.Dispose();
         };

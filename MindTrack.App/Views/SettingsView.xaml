@@ -3,9 +3,10 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:MindTrack.App.Controls">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,20,24,24" MaxWidth="860" HorizontalAlignment="Stretch">
+        <StackPanel Margin="28,22,28,28" MaxWidth="860" HorizontalAlignment="Stretch">
 
-            <controls:PageHeaderBar Title="Settings"
+            <controls:PageHeaderBar Eyebrow="PREFERENCES"
+                                    Title="Settings"
                                     Subtitle="Configure system startup, tracking rules, browser integration, backups, and privacy."/>
 
             <controls:StateFeedbackBar IsLoading="{Binding IsPageLoading}"
@@ -26,7 +27,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,16,0">
                             <TextBlock Text="Start with Windows" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
-                            <TextBlock Text="Launch MindTrack minimized to the system tray when you sign in" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
+                            <TextBlock Text="Launch TYME minimized to the system tray when you sign in" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
                         <CheckBox Grid.Column="1" Style="{StaticResource SwitchCheckBoxStyle}" VerticalAlignment="Center" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" AutomationProperties.Name="Start with Windows"/>
                     </Grid>
@@ -266,7 +267,7 @@
                     <TextBlock Text="PRIVACY" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
 
                     <Border Style="{StaticResource ElevatedCardStyle}" Margin="0,0,0,14">
-                        <TextBlock Text="All usage metrics stay strictly on your device in an unencrypted local SQLite database under your Windows profile. MindTrack never captures keystrokes, screenshots, passwords, or telemetry."
+                        <TextBlock Text="All usage metrics stay strictly on your device in an unencrypted local SQLite database under your Windows profile. TYME never captures keystrokes, screenshots, passwords, or telemetry."
                                    FontSize="{StaticResource FontSizeBody}"
                                    Foreground="{DynamicResource SecondaryTextBrush}"
                                    TextWrapping="Wrap"
@@ -280,7 +281,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,16,0">
                             <TextBlock Text="Local SQLite Database" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
-                            <TextBlock Text="{Binding DatabasePath}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
+                            <TextBlock Text="{Binding DatabasePath}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                         </StackPanel>
                         <Border Grid.Column="1" Background="{DynamicResource SecondaryCardBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="10,4" VerticalAlignment="Center">
                             <TextBlock Text="{Binding DatabaseSizeText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold"/>
@@ -348,14 +349,24 @@
                     <TextBlock Text="ABOUT" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
                     <Grid Margin="0,0,0,14">
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                            <TextBlock Text="MindTrack Digital Wellbeing" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"/>
-                            <TextBlock Text="Privacy-first screen time &amp; digital habits manager for Windows 10 &amp; 11." FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,4,0,0"/>
+                        <Image Grid.Column="0"
+                               Source="pack://application:,,,/MindTrack;component/Assets/Branding/tyme-logo-dark.png"
+                               Height="76"
+                               Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               Margin="0,0,16,0"
+                               VerticalAlignment="Center"
+                               AutomationProperties.Name="TYME logo"/>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="TYME" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold"/>
+                            <TextBlock Text="TYME is a Windows digital wellbeing application that helps you understand and manage your screen time." FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,4,0,0"/>
+                            <TextBlock Text="Understand your time. Take control of your day." FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,4,0,0"/>
                         </StackPanel>
-                        <Border Grid.Column="1" Background="{DynamicResource PrimaryAccentSoftBrush}" CornerRadius="6" Padding="10,4" VerticalAlignment="Center">
+                        <Border Grid.Column="2" Background="{DynamicResource PrimaryAccentSoftBrush}" BorderBrush="{DynamicResource PrimaryAccentBrush}" BorderThickness="1" CornerRadius="6" Padding="10,4" VerticalAlignment="Center">
                             <TextBlock Text="{Binding AppVersion}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
                         </Border>
                     </Grid>

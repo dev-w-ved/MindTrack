@@ -80,6 +80,7 @@ internal sealed class SessionRecoveryJournal
         {
             string? stagingDir = null;
             string? genDir = null;
+            string? prevTmp = null;
             string? tmpManifestPath = null;
             var manifestPromoted = false;
 
@@ -134,9 +135,10 @@ internal sealed class SessionRecoveryJournal
 
                     if (segmentBytes > _maxTotalBytes)
                     {
-                        var msg = $"Recovery journal size limit ({_maxTotalBytes} bytes) exceeded while preparing {orderedEntries.Count} entries; previous generation preserved untouched.";
+                        var (rejCount, rejActive) = ComputeRejectedDelta(orderedEntries, committed);
+                        var msg = $"Recovery journal size limit ({_maxTotalBytes} bytes) exceeded while preparing {orderedEntries.Count} entries ({rejCount} newer slice(s) / {rejActive}s not durably journaled); previous generation preserved untouched.";
                         MindTrackLogger.Error("Tracking", "RecoveryJournal", msg);
-                        return new JournalWriteResult(false, 0, LimitExceeded: true, msg);
+                        return new JournalWriteResult(false, 0, LimitExceeded: true, msg, rejCount, rejActive);
                     }
 
                     var fileName = $"{SegmentFilePrefix}{chunkIndex:D4}{JsonSuffix}";
@@ -159,9 +161,10 @@ internal sealed class SessionRecoveryJournal
 
                 if (segmentBytes + manifestBytes.Length > _maxTotalBytes)
                 {
-                    var msg = $"Recovery journal size limit ({_maxTotalBytes} bytes) exceeded while staging manifest for {orderedEntries.Count} entries; previous generation preserved untouched.";
+                    var (rejCount, rejActive) = ComputeRejectedDelta(orderedEntries, committed);
+                    var msg = $"Recovery journal size limit ({_maxTotalBytes} bytes) exceeded while staging manifest for {orderedEntries.Count} entries ({rejCount} newer slice(s) / {rejActive}s not durably journaled); previous generation preserved untouched.";
                     MindTrackLogger.Error("Tracking", "RecoveryJournal", msg);
-                    return new JournalWriteResult(false, 0, LimitExceeded: true, msg);
+                    return new JournalWriteResult(false, 0, LimitExceeded: true, msg, rejCount, rejActive);
                 }
 
                 // Step 1: Write and flush every segment into isolated staging directory for nextGenId.
@@ -208,10 +211,11 @@ internal sealed class SessionRecoveryJournal
                 // Step 3: Preserve previous valid manifest and write/validate temp manifest before atomic switch.
                 if (committed is not null && !committed.FromPrevManifest && File.Exists(_primaryPath))
                 {
-                    var prevTmp = Path.Combine(_directory, $"{TempManifestPrefix}prev.{Guid.NewGuid():N}.tmp");
+                    prevTmp = Path.Combine(_directory, $"{TempManifestPrefix}prev.{Guid.NewGuid():N}.tmp");
                     var prevBytes = File.ReadAllBytes(_primaryPath);
                     WriteAndFlushBytes(prevTmp, prevBytes, createNew: true);
                     File.Move(prevTmp, _prevManifestPath, overwrite: true);
+                    prevTmp = null;
                 }
 
                 tmpManifestPath = Path.Combine(_directory, $"{TempManifestPrefix}{nextGenId:D8}.{Guid.NewGuid():N}.tmp");
@@ -253,6 +257,7 @@ internal sealed class SessionRecoveryJournal
             {
                 if (!manifestPromoted)
                 {
+                    TryDeleteFileBestEffort(prevTmp);
                     TryDeleteFileBestEffort(tmpManifestPath);
                     TryDeleteDirectoryBestEffort(stagingDir);
                     TryDeleteDirectoryBestEffort(genDir);
@@ -285,27 +290,60 @@ internal sealed class SessionRecoveryJournal
         }
     }
 
-    public void RemoveAfterConfirmedPersist()
+    public void RemoveAfterConfirmedPersist() => _ = RemoveAfterConfirmedPersistWithResult();
+
+    public JournalCleanupResult RemoveAfterConfirmedPersistWithResult()
     {
         lock (_sync)
         {
             if (!Directory.Exists(_directory))
-                return;
+                return new JournalCleanupResult(true, Array.Empty<string>());
 
-            TryDeleteFileBestEffort(_primaryPath);
-            TryDeleteFileBestEffort(_prevManifestPath);
+            var failed = new List<string>();
+            TryDeleteFileTracked(_primaryPath, failed);
+            TryDeleteFileTracked(_prevManifestPath, failed);
 
             foreach (var tmpManifest in Directory.GetFiles(_directory, $"{TempManifestPrefix}*"))
-                TryDeleteFileBestEffort(tmpManifest);
+                TryDeleteFileTracked(tmpManifest, failed);
 
             foreach (var legacyFile in GetLegacyV1Files())
-                TryDeleteFileBestEffort(legacyFile);
+                TryDeleteFileTracked(legacyFile, failed);
 
             foreach (var genDir in Directory.GetDirectories(_directory, $"{GenerationDirPrefix}*"))
-                TryDeleteDirectoryBestEffort(genDir);
+                TryDeleteDirectoryTracked(genDir, failed);
 
             foreach (var stageDir in Directory.GetDirectories(_directory, $"{StagingDirPrefix}*"))
-                TryDeleteDirectoryBestEffort(stageDir);
+                TryDeleteDirectoryTracked(stageDir, failed);
+
+            if (failed.Count > 0)
+            {
+                MindTrackLogger.Warning("Tracking", "RecoveryJournal", $"Confirmed journal cleanup left {failed.Count} locked artifact(s) for later reconciliation.");
+            }
+            return new JournalCleanupResult(failed.Count == 0, failed);
+        }
+    }
+
+    public JournalCleanupResult ReconcileStaleGenerations()
+    {
+        lock (_sync)
+        {
+            if (!Directory.Exists(_directory))
+                return new JournalCleanupResult(true, Array.Empty<string>());
+
+            if (File.Exists(_primaryPath) && TryValidateGenerationManifestFile(_primaryPath, out var validV2, preserveCorrupt: false) && validV2 is not null)
+            {
+                var failed = new List<string>();
+                CleanupAbandonedArtifactsExcluding(validV2.GenerationId, failed);
+                return new JournalCleanupResult(failed.Count == 0, failed);
+            }
+
+            if (!File.Exists(_primaryPath) && !File.Exists(_prevManifestPath) && GetLegacyV1Files().Count == 0)
+            {
+                // No committed generation exists on disk; leave any unreferenced/uncommitted folders unless explicitly removed.
+                return new JournalCleanupResult(true, Array.Empty<string>());
+            }
+
+            return new JournalCleanupResult(false, new[] { _primaryPath });
         }
     }
 
@@ -408,14 +446,33 @@ internal sealed class SessionRecoveryJournal
             if (!Directory.Exists(genDir))
                 return false;
 
+            var canonicalGenDir = Path.GetFullPath(genDir);
+            if (!canonicalGenDir.EndsWith(Path.DirectorySeparatorChar))
+                canonicalGenDir += Path.DirectorySeparatorChar;
+
             var allEntries = new List<JournalEntry>();
             for (var i = 0; i < doc.Segments.Count; i++)
             {
                 var segMeta = doc.Segments[i];
-                if (segMeta.Index != i || string.IsNullOrWhiteSpace(segMeta.FileName))
+                var expectedFileName = $"{SegmentFilePrefix}{i:D4}{JsonSuffix}";
+                if (segMeta.Index != i ||
+                    string.IsNullOrWhiteSpace(segMeta.FileName) ||
+                    !string.Equals(segMeta.FileName, expectedFileName, StringComparison.Ordinal) ||
+                    segMeta.FileName.Contains('/') ||
+                    segMeta.FileName.Contains('\\') ||
+                    segMeta.FileName.Contains("..", StringComparison.Ordinal))
+                {
+                    MindTrackLogger.Warning("Tracking", "RecoveryJournal", $"Rejected unexpected recovery segment filename '{segMeta.FileName}'.");
                     return false;
+                }
 
-                var segPath = Path.Combine(genDir, segMeta.FileName);
+                var segPath = Path.GetFullPath(Path.Combine(genDir, segMeta.FileName));
+                if (!segPath.StartsWith(canonicalGenDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    MindTrackLogger.Warning("Tracking", "RecoveryJournal", $"Rejected escaping recovery segment path '{segMeta.FileName}'.");
+                    return false;
+                }
+
                 var segEntries = ValidateSegmentFileOnDisk(
                     segPath,
                     doc.GenerationId,
@@ -622,13 +679,13 @@ internal sealed class SessionRecoveryJournal
         return maxSeen + 1;
     }
 
-    private void CleanupAbandonedArtifactsExcluding(long activeGenerationId)
+    private void CleanupAbandonedArtifactsExcluding(long activeGenerationId, List<string>? failed = null)
     {
         if (!Directory.Exists(_directory))
             return;
 
         foreach (var tmpManifest in Directory.GetFiles(_directory, $"{TempManifestPrefix}*"))
-            TryDeleteFileBestEffort(tmpManifest);
+            TryDeleteFileTracked(tmpManifest, failed);
 
         var activeGenDirName = activeGenerationId > 0
             ? $"{GenerationDirPrefix}{activeGenerationId:D8}"
@@ -640,16 +697,16 @@ internal sealed class SessionRecoveryJournal
             if (activeGenDirName is not null && string.Equals(name, activeGenDirName, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            TryDeleteDirectoryBestEffort(dir);
+            TryDeleteDirectoryTracked(dir, failed);
         }
 
         foreach (var stageDir in Directory.GetDirectories(_directory, $"{StagingDirPrefix}*"))
-            TryDeleteDirectoryBestEffort(stageDir);
+            TryDeleteDirectoryTracked(stageDir, failed);
 
         foreach (var legacyFile in GetLegacyV1Files())
         {
             if (!string.Equals(Path.GetFullPath(legacyFile), Path.GetFullPath(_primaryPath), StringComparison.OrdinalIgnoreCase))
-                TryDeleteFileBestEffort(legacyFile);
+                TryDeleteFileTracked(legacyFile, failed);
         }
     }
 
@@ -669,7 +726,11 @@ internal sealed class SessionRecoveryJournal
         fs.Flush(flushToDisk: true);
     }
 
-    private static void TryDeleteFileBestEffort(string? path)
+    private static void TryDeleteFileBestEffort(string? path) => TryDeleteFileTracked(path, failed: null);
+
+    private static void TryDeleteDirectoryBestEffort(string? dirPath) => TryDeleteDirectoryTracked(dirPath, failed: null);
+
+    private static void TryDeleteFileTracked(string? path, List<string>? failed)
     {
         if (string.IsNullOrWhiteSpace(path))
             return;
@@ -680,11 +741,12 @@ internal sealed class SessionRecoveryJournal
         }
         catch (Exception ex)
         {
-            MindTrackLogger.Warning("Tracking", "RecoveryJournal", $"Failed deleting temporary journal file '{Path.GetFileName(path)}'.", ex);
+            failed?.Add(path);
+            MindTrackLogger.Warning("Tracking", "RecoveryJournal", $"Failed deleting journal file '{Path.GetFileName(path)}'.", ex);
         }
     }
 
-    private static void TryDeleteDirectoryBestEffort(string? dirPath)
+    private static void TryDeleteDirectoryTracked(string? dirPath, List<string>? failed)
     {
         if (string.IsNullOrWhiteSpace(dirPath))
             return;
@@ -695,7 +757,8 @@ internal sealed class SessionRecoveryJournal
         }
         catch (Exception ex)
         {
-            MindTrackLogger.Warning("Tracking", "RecoveryJournal", $"Failed deleting abandoned journal directory '{Path.GetFileName(dirPath)}'.", ex);
+            failed?.Add(dirPath);
+            MindTrackLogger.Warning("Tracking", "RecoveryJournal", $"Failed deleting journal directory '{Path.GetFileName(dirPath)}'.", ex);
         }
     }
 
@@ -792,11 +855,74 @@ internal sealed class SessionRecoveryJournal
         public Action<long>? BeforeManifestUpdate { get; set; }
     }
 
+    internal sealed record JournalCleanupResult(
+        bool Success,
+        IReadOnlyList<string> FailedPaths);
+
+    public static string ComputeCanonicalContentSignature(IReadOnlyList<UsageSession> sessions)
+    {
+        if (sessions.Count == 0)
+            return "EMPTY";
+
+        var canonical = sessions
+            .Select(JournalEntry.FromSession)
+            .OrderBy(e => e.SessionGroupId, StringComparer.Ordinal)
+            .ThenBy(e => e.LocalDate, StringComparer.Ordinal)
+            .ThenBy(e => e.LocalHour)
+            .ThenBy(e => e.ExecutableName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(e => e.StartUtc.UtcTicks)
+            .ThenBy(e => e.EndUtc.UtcTicks)
+            .ToList();
+
+        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(canonical, JsonOptions);
+        var hash = SHA256.HashData(jsonBytes);
+        return Convert.ToHexString(hash);
+    }
+
+    private static (int RejectedSlices, long RejectedActiveSeconds) ComputeRejectedDelta(
+        IReadOnlyList<JournalEntry> orderedEntries,
+        ResolvedGeneration? committed)
+    {
+        var committedMap = new Dictionary<(string GroupId, string LocalDate, int LocalHour), int>();
+        if (committed is not null)
+        {
+            foreach (var c in committed.Entries)
+                committedMap[(c.SessionGroupId, c.LocalDate, c.LocalHour)] = c.ActiveSeconds;
+        }
+
+        var rejectedSlices = 0;
+        long rejectedActive = 0;
+        foreach (var e in orderedEntries)
+        {
+            var key = (e.SessionGroupId, e.LocalDate, e.LocalHour);
+            if (!committedMap.TryGetValue(key, out var priorActive))
+            {
+                rejectedSlices++;
+                rejectedActive += Math.Max(0, e.ActiveSeconds);
+            }
+            else if (e.ActiveSeconds > priorActive)
+            {
+                rejectedSlices++;
+                rejectedActive += e.ActiveSeconds - priorActive;
+            }
+        }
+
+        if (rejectedSlices == 0 && orderedEntries.Count > 0)
+        {
+            rejectedSlices = orderedEntries.Count;
+            rejectedActive = orderedEntries.Sum(e => (long)Math.Max(0, e.ActiveSeconds));
+        }
+
+        return (rejectedSlices, rejectedActive);
+    }
+
     internal sealed record JournalWriteResult(
         bool Success,
         int SavedEntries,
         bool LimitExceeded,
-        string? ErrorMessage);
+        string? ErrorMessage,
+        int RejectedSlices = 0,
+        long RejectedActiveSeconds = 0);
 
     internal sealed record JournalSegmentDescriptor(
         int Index,
@@ -838,7 +964,9 @@ internal sealed class SessionRecoveryJournal
         int ActiveSeconds,
         int IdleSeconds,
         SessionEndReason EndReason,
-        bool AllowMetricOverwrite)
+        bool AllowMetricOverwrite,
+        string? PackageFamilyName = null,
+        string? IdentityKey = null)
     {
         public static JournalEntry FromSession(UsageSession s) => new(
             s.SessionGroupId,
@@ -853,6 +981,8 @@ internal sealed class SessionRecoveryJournal
             s.ActiveSeconds,
             s.IdleSeconds,
             s.EndReason,
-            s.AllowMetricOverwrite);
+            s.AllowMetricOverwrite,
+            s.PackageFamilyName,
+            s.IdentityKey);
     }
 }

@@ -42,7 +42,6 @@ public sealed class AnalyticsAppRowViewModel
     public double ShareValue { get; init; }
     public int LongestSeconds { get; init; }
     public string ActiveText { get; init; } = "0m";
-    public string IdleText { get; init; } = "0m";
     public string ShareText { get; init; } = "0%";
     public int Sessions { get; init; }
     public string LongestText { get; init; } = "0m";
@@ -68,6 +67,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private int _refreshGeneration;
 
     private AnalyticsReport? _currentReport;
+    private DateOnly _lastPresetAnchorDate = DateOnly.FromDateTime(DateTime.Today);
     private string _selectedPreset = "7D";
     private DateTime _fromDateTime = DateTime.Today.AddDays(-6);
     private DateTime _toDateTime = DateTime.Today;
@@ -82,6 +82,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private string _productiveTimeText = "0m";
     private string _unproductiveTimeText = "0m";
     private string _productiveRatioText = "0% productive";
+    private System.Windows.GridLength _constructiveSegment = new(1, System.Windows.GridUnitType.Star);
+    private System.Windows.GridLength _otherSegment = new(1, System.Windows.GridUnitType.Star);
     private string _sessionCountText = "0";
     private string _focusCountText = "0 sessions";
     private string _exportStatusMessage = string.Empty;
@@ -101,11 +103,12 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private readonly List<AnalyticsAppRowViewModel> _rawApps = [];
     private readonly List<SessionRowViewModel> _rawSessions = [];
 
+    private string[] _lastTrendAxisLabels = [];
     private ISeries[] _trendSeries = [];
     private Axis[] _trendXAxes = [];
     private Axis[] _trendYAxes = [];
     private ISeries[] _categorySeries = [];
-    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1C, 0x1E));
+    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x20, 0x20, 0x20));
     private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF5, 0xF5, 0xF5));
 
     public ScreenTimeViewModel(
@@ -192,6 +195,8 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     public string ProductiveTimeText { get => _productiveTimeText; private set => SetProperty(ref _productiveTimeText, value); }
     public string UnproductiveTimeText { get => _unproductiveTimeText; private set => SetProperty(ref _unproductiveTimeText, value); }
     public string ProductiveRatioText { get => _productiveRatioText; private set => SetProperty(ref _productiveRatioText, value); }
+    public System.Windows.GridLength ConstructiveSegment { get => _constructiveSegment; private set => SetProperty(ref _constructiveSegment, value); }
+    public System.Windows.GridLength OtherSegment { get => _otherSegment; private set => SetProperty(ref _otherSegment, value); }
     public string SessionCountText { get => _sessionCountText; private set => SetProperty(ref _sessionCountText, value); }
     public string FocusCountText { get => _focusCountText; private set => SetProperty(ref _focusCountText, value); }
     public string ExportStatusMessage { get => _exportStatusMessage; private set => SetProperty(ref _exportStatusMessage, value); }
@@ -239,6 +244,20 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                         return;
                 }
 
+        var currentToday = DateTime.Today;
+        var currentTodayDateOnly = DateOnly.FromDateTime(currentToday);
+        if (!IsCustomRange && _lastPresetAnchorDate != currentTodayDateOnly)
+        {
+            _lastPresetAnchorDate = currentTodayDateOnly;
+            FromDateTime = _selectedPreset switch
+            {
+                "Today" => currentToday,
+                "30D" => currentToday.AddDays(-29),
+                _ => currentToday.AddDays(-6)
+            };
+            ToDateTime = currentToday;
+        }
+
         var from = DateOnly.FromDateTime(FromDateTime.Date);
         var to = DateOnly.FromDateTime(ToDateTime.Date);
         if (to < from)
@@ -269,6 +288,18 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
             : 0.0;
         ProductiveRatioText = $"{prodPct:0}% constructive";
 
+        var segTotal = report.ProductiveSeconds + report.UnproductiveSeconds;
+        if (segTotal > 0)
+        {
+            ConstructiveSegment = new System.Windows.GridLength(Math.Max(0.01, (double)report.ProductiveSeconds / segTotal), System.Windows.GridUnitType.Star);
+            OtherSegment = new System.Windows.GridLength(Math.Max(0.01, (double)report.UnproductiveSeconds / segTotal), System.Windows.GridUnitType.Star);
+        }
+        else
+        {
+            ConstructiveSegment = new System.Windows.GridLength(1, System.Windows.GridUnitType.Star);
+            OtherSegment = new System.Windows.GridLength(1, System.Windows.GridUnitType.Star);
+        }
+
         SessionCountText = report.TotalSessions.ToString();
         FocusCountText = report.FocusSummary.CompletedSessions == 1
             ? "1 focus session"
@@ -286,7 +317,6 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                 Category = app.Category,
                 ActiveSeconds = app.ActiveSeconds,
                 ActiveText = DurationFormatter.FormatCompact(app.ActiveSeconds),
-                IdleText = DurationFormatter.FormatCompact(app.IdleSeconds),
                 ShareValue = app.PercentageOfTotal,
                 ShareText = $"{app.PercentageOfTotal:0.#}%",
                 Sessions = app.SessionCount,
@@ -308,12 +338,13 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                 ShareText = $"{cat.Percentage:0.#}%"
             });
 
+            var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
             pieSeriesList.Add(new PieSeries<double>
             {
                 Values = [Math.Round(cat.ActiveSeconds / 60.0, 1)],
                 Name = cat.Category.ToString(),
-                Fill = new SolidColorPaint(GetCategoryColor(cat.Category)),
-                InnerRadius = 52,
+                Fill = new SolidColorPaint(GetCategoryColor(cat.Category, isDark)),
+                InnerRadius = 54,
                 AnimationsSpeed = TimeSpan.Zero,
                 ToolTipLabelFormatter = p => $"{DurationFormatter.FormatCompact(cat.ActiveSeconds)} ({cat.Percentage:0.#}%)"
             });
@@ -461,24 +492,33 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
 
     private void SetTrendChart(double[] values, string[] axisLabels, string[] tooltipLabels)
     {
+        _lastTrendAxisLabels = axisLabels;
+        var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
+
         TrendSeries =
         [
             new ColumnSeries<double>
             {
                 Values = values,
                 Name = "Active",
-                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5)),
-                Rx = 4,
-                Ry = 4,
+                Fill = new SolidColorPaint(isDark ? new SKColor(0xC4, 0xF0, 0x6A) : new SKColor(0x4D, 0x7C, 0x0F)),
+                Rx = 3,
+                Ry = 3,
                 MaxBarWidth = values.Length <= 10 ? 28 : 16,
                 AnimationsSpeed = TimeSpan.Zero,
+                XToolTipLabelFormatter = p =>
+                {
+                    var idx = (int)Math.Round(p.Coordinate.SecondaryValue);
+                    return idx >= 0 && idx < tooltipLabels.Length && !string.IsNullOrWhiteSpace(tooltipLabels[idx])
+                        ? tooltipLabels[idx]
+                        : string.Empty;
+                },
                 YToolTipLabelFormatter = p =>
                     DurationFormatter.FormatCompact((long)Math.Round(p.Coordinate.PrimaryValue * 60))
             }
         ];
 
-        var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA3, 0xA3, 0xA3) : new SKColor(0x66, 0x66, 0x66));
 
         TrendXAxes =
         [
@@ -497,14 +537,46 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     private void UpdateChartThemes()
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA3, 0xA3, 0xA3) : new SKColor(0x66, 0x66, 0x66));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x24, 0x24, 0x24) : new SKColor(0xEA, 0xEA, 0xEA))
         {
             StrokeThickness = 1
         };
 
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x20, 0x20, 0x20) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x17, 0x17, 0x17));
+
+        var barPaint = new SolidColorPaint(isDark ? new SKColor(0xC4, 0xF0, 0x6A) : new SKColor(0x4D, 0x7C, 0x0F));
+        foreach (var series in TrendSeries)
+        {
+            if (series is ColumnSeries<double> col)
+                col.Fill = barPaint;
+        }
+
+        foreach (var series in CategorySeries)
+        {
+            if (series is PieSeries<double> pie &&
+                Enum.TryParse<AppCategory>(pie.Name, out var cat))
+            {
+                pie.Fill = new SolidColorPaint(GetCategoryColor(cat, isDark));
+            }
+        }
+
+        if (_lastTrendAxisLabels.Length > 0)
+        {
+            TrendXAxes =
+            [
+                new Axis
+                {
+                    Labels = _lastTrendAxisLabels,
+                    LabelsPaint = labelPaint,
+                    TextSize = 12,
+                    ForceStepToMin = true,
+                    MinStep = 1,
+                    SeparatorsPaint = null
+                }
+            ];
+        }
 
         TrendYAxes =
         [
@@ -523,6 +595,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
     {
         _selectedPreset = preset;
         var today = DateTime.Today;
+        _lastPresetAnchorDate = DateOnly.FromDateTime(today);
 
         switch (preset)
         {
@@ -576,7 +649,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                 return;
 
             var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            var path = Path.Combine(docs, $"MindTrack-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.csv");
+            var path = Path.Combine(docs, $"{BrandInfo.ProductName}-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.csv");
             await ReportExporter.ExportCsvAsync(_currentReport, path);
             ExportStatusMessage = $"CSV report saved to {path}";
         }
@@ -598,7 +671,7 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
                 return;
 
             var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            var path = Path.Combine(docs, $"MindTrack-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.pdf");
+            var path = Path.Combine(docs, $"{BrandInfo.ProductName}-Report-{_currentReport.FromDate:yyyyMMdd}-{_currentReport.ToDate:yyyyMMdd}.pdf");
             ReportExporter.ExportPdf(_currentReport, path);
             ExportStatusMessage = $"PDF report saved to {path}";
         }
@@ -609,15 +682,15 @@ public sealed class ScreenTimeViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static SKColor GetCategoryColor(AppCategory category) => category switch
+    private static SKColor GetCategoryColor(AppCategory category, bool isDark) => category switch
     {
-        AppCategory.Productive => new SKColor(0x64, 0x88, 0xF5),
-        AppCategory.Entertainment => new SKColor(0x74, 0x74, 0x7B),
-        AppCategory.Social => new SKColor(0xF5, 0x9E, 0x0B),
-        AppCategory.Communication => new SKColor(0x93, 0xC5, 0xFD),
-        AppCategory.Education => new SKColor(0x34, 0xD3, 0x99),
-        AppCategory.Gaming => new SKColor(0xEF, 0x44, 0x44),
-        _ => new SKColor(0x48, 0x48, 0x4F)
+        AppCategory.Productive => isDark ? new SKColor(0xC4, 0xF0, 0x6A) : new SKColor(0x4D, 0x7C, 0x0F),
+        AppCategory.Entertainment => isDark ? new SKColor(0xA3, 0xA3, 0xA3) : new SKColor(0x73, 0x73, 0x73),
+        AppCategory.Social => isDark ? new SKColor(0xD5, 0xA4, 0x5C) : new SKColor(0x9A, 0x63, 0x15),
+        AppCategory.Communication => isDark ? new SKColor(0x8B, 0x9B, 0xC7) : new SKColor(0x4A, 0x5D, 0x8F),
+        AppCategory.Education => isDark ? new SKColor(0x78, 0xB9, 0x87) : new SKColor(0x2F, 0x7A, 0x47),
+        AppCategory.Gaming => isDark ? new SKColor(0xD5, 0x8B, 0x78) : new SKColor(0xA8, 0x44, 0x32),
+        _ => isDark ? new SKColor(0x5C, 0x5C, 0x60) : new SKColor(0xB3, 0xB3, 0xB8)
     };
 
     public void Dispose()

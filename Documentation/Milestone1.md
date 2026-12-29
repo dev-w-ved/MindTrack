@@ -1,8 +1,8 @@
-# MindTrack — Milestone 1 Documentation
+# TYME — Milestone 1 Documentation
 
 ## Overview
 
-Milestone 1 establishes the core MindTrack architecture and delivers a functioning native Windows desktop application with live foreground application tracking, inactivity detection, persistent SQLite storage, a Dark/Light WPF design system, and system tray integration.
+Milestone 1 establishes the core TYME desktop architecture (internally organized under legacy `MindTrack.*` namespaces and projects) and delivers a functioning native Windows desktop application with live foreground application tracking, inactivity detection, persistent SQLite storage, a Dark/Light WPF design system, and system tray integration.
 
 ## Implemented Projects & Responsibilities
 
@@ -10,17 +10,17 @@ Milestone 1 establishes the core MindTrack architecture and delivers a functioni
 - **`MindTrack.Data`** (`net8.0`): `Microsoft.Data.Sqlite` persistence with WAL mode, `DatabaseMigrator` (`001_InitialCoreSchema`), `SqliteUsageRepository` (checkpoint-safe session slice upserts + `DailyUsage` recalculation + online SQLite backup), and `SqliteSettingsRepository`.
 - **`MindTrack.Tracking`** (`net8.0-windows`):
   - `Win32EventHost`: Dedicated Win32 message-loop thread hosting `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`, `WTSRegisterSessionNotification` (session lock/unlock), and `WM_POWERBROADCAST` (system suspend/resume).
-  - `WindowProcessResolver`: Resolves foreground executables via `GetForegroundWindow`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `QueryFullProcessImageName`, and UWP child window resolution for `ApplicationFrameHost.exe`. Automatically excludes MindTrack itself and lock-screen processes (`lockapp.exe`, `logonui.exe`).
+  - `WindowProcessResolver`: Resolves foreground executables via `GetForegroundWindow`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `QueryFullProcessImageName`, and UWP child window resolution for `ApplicationFrameHost.exe`. Automatically excludes TYME itself and lock-screen processes (`lockapp.exe`, `logonui.exe`).
   - `Win32IdleDetector`: Uses `GetLastInputInfo` and unsigned 32-bit tick arithmetic to handle 49.7-day tick wraparound cleanly.
   - `SessionTimeAccumulator` & `UsageTrackingEngine`: Separates active screen time from idle time, splits usage cleanly across clock-hour and midnight boundaries, clamps sleep gaps, ignores backwards clock adjustments, and batches writes to SQLite every 30 seconds (and on lock/suspend/shutdown).
   - `RegistryStartupManager`: Manages optional Windows user-session startup (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 - **`MindTrack.Intelligence`** (`net8.0`): `Milestone1InsightsService` generating factual observations strictly from recorded database and live usage data (or an empty-state message when under 1 minute is recorded).
 - **`MindTrack.App`** (`net8.0-windows`, WPF):
-  - `DarkTheme.xaml` & `LightTheme.xaml` implementing the MindTrack color palette (`#101114`, `#15171B`, `#1C1F25`, `#8B7CFF`, `#54D6B5`, `#F4F4F5`, `#92949D`, `#F5B85B`, `#F16C75`) with runtime theme switching and DWM dark/light titlebar integration.
+  - `DarkTheme.xaml` & `LightTheme.xaml` implementing the initial Milestone 1 color palette (`#101114`, `#15171B`, `#1C1F25`, `#8B7CFF`, `#54D6B5`, `#F4F4F5`, `#92949D`, `#F5B85B`, `#F16C75`) with runtime theme switching and DWM dark/light titlebar integration.
   - Collapsible left sidebar with all 9 navigation sections (`Overview`, `Screen Time`, `Applications`, `Websites`, `Focus`, `Limits`, `Breaks`, `Insights`, `Settings`), tracking status indicator, theme switcher, and version footer.
   - Live `Overview` dashboard with Today's Active vs Elapsed/Idle Screen Time, yesterday comparison, daily goal progress bar, Usage Summary horizontal segmented bar, Top 5 Most Used Applications with extracted native icons (`SHGetFileInfo`), LiveCharts2 24-hour activity chart, data-backed Smart Insights, and Quick Actions (`Start Focus Session`, `View Applications`, `Set Screen-Time Goal` modal, `Take a Break` countdown modal).
   - Functional `Screen Time` (per-date session slice log), `Applications` (search, category filter, live category editing, exclusion toggle, detail panel), and `Settings` (startup, tray close behavior, idle threshold, goal slider, database backup, CSV export, history deletion).
-  - `TrayIconService`: Lightweight Win32 `Shell_NotifyIconW` tray host with themed WPF context menu (`Open MindTrack`, `View Today's Screen Time`, `Start Focus Mode`, `Pause/Resume Tracking`, `Exit Application`).
+  - `TrayIconService`: Lightweight Win32 `Shell_NotifyIconW` tray host with themed WPF context menu (`Open TYME`, `View Today's Screen Time`, `Start Focus Mode`, `Pause/Resume Tracking`, `Exit Application`).
   - Single-instance enforcement via Mutex and `EventWaitHandle` activation.
 - **`MindTrack.Tests`** (`net8.0-windows`, xUnit): Automated unit and integration tests for time accumulation, midnight splitting, sleep-gap clamping, tick wraparound, SQLite checkpoint idempotency, settings persistence, backups, categorization, insights, and tracking engine lifecycle.
 

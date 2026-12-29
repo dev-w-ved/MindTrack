@@ -45,6 +45,10 @@ public sealed class AppIconService
         if (string.IsNullOrWhiteSpace(executablePath))
             return null;
 
+        // Block outbound SMB/NTLM lookups when foreground process ran from a UNC share.
+        if (executablePath.StartsWith(@"\\", StringComparison.Ordinal))
+            return null;
+
         if (_cache.TryGetValue(executablePath, out var cached))
             return cached;
 

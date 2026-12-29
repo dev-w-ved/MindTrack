@@ -1,3 +1,5 @@
+using MindTrack.Core.Services;
+
 namespace MindTrack.Core.Models;
 
 public sealed record ForegroundAppInfo(
@@ -5,7 +7,14 @@ public sealed record ForegroundAppInfo(
     string ExecutableName,
     string DisplayName,
     string? ExecutablePath,
-    DateTimeOffset ObservedUtc);
+    DateTimeOffset ObservedUtc,
+    string? IdentityKey = null,
+    string? PackageFamilyName = null)
+{
+    public string EffectiveIdentityKey => !string.IsNullOrWhiteSpace(IdentityKey)
+        ? IdentityKey
+        : AppIdentityHelper.ComputeIdentityKey(ExecutableName, ExecutablePath, PackageFamilyName);
+}
 
 public sealed record TopAppUsageItem(
     long AppId,

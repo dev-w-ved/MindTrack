@@ -1,16 +1,31 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace MindTrack.NativeHost;
 
 internal static class Program
 {
-    private const int MaxMessageBytes = 64 * 1024;
-    private static readonly string PipeName = BuildPipeName();
+    internal const int MaxMessageBytes = 64 * 1024;
+    private static readonly string PipeName = IpcChannelProtocol.BuildDefaultPipeName();
 
-    private static async Task Main()
+    private static async Task Main(string[] args)
     {
+        if (args.Length > 0)
+        {
+            var first = args[0];
+            if (!string.IsNullOrWhiteSpace(first) &&
+                (!first.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
+                 !first.EndsWith("/", StringComparison.Ordinal) ||
+                 first.Length != "chrome-extension://".Length + 32 + 1))
+            {
+                Environment.ExitCode = 2;
+                return;
+            }
+        }
+
         using var stdin = Console.OpenStandardInput();
         using var stdout = Console.OpenStandardOutput();
         await using var bridge = new PersistentPipeBridgeClient(PipeName);
@@ -47,13 +62,21 @@ internal static class Program
     internal sealed class PersistentPipeBridgeClient : IAsyncDisposable
     {
         private readonly string _pipeName;
+        private readonly string _ipcSecretPath;
         private readonly SemaphoreSlim _sendLock = new(1, 1);
         private NamedPipeClientStream? _pipe;
+        private BufferedStream? _pipeReadStream;
         private StreamWriter? _writer;
+        private string? _sessionId;
+        private byte[]? _secretKey;
+        private long _sequence;
 
-        public PersistentPipeBridgeClient(string pipeName)
+        public PersistentPipeBridgeClient(string pipeName, string? ipcSecretPathOverride = null)
         {
             _pipeName = pipeName;
+            _ipcSecretPath = string.IsNullOrWhiteSpace(ipcSecretPathOverride)
+                ? IpcChannelProtocol.ResolveDefaultSecretPath()
+                : ipcSecretPathOverride;
         }
 
         public async Task<string> ForwardAsync(string json, CancellationToken ct = default)
@@ -61,22 +84,33 @@ internal static class Program
             await _sendLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var cleanJson = json.Replace("\r", string.Empty).Replace("\n", string.Empty);
+                var cleanJson = (json ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
 
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
                     try
                     {
                         using var callCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        callCts.CancelAfter(TimeSpan.FromSeconds(3));
+                        callCts.CancelAfter(TimeSpan.FromMilliseconds(2500));
 
                         await EnsureConnectedAsync(callCts.Token).ConfigureAwait(false);
-                        await _writer!.WriteLineAsync(cleanJson.AsMemory(), callCts.Token).ConfigureAwait(false);
-                        var response = await ReadBoundedResponseLineAsync(_pipe!, MaxMessageBytes, callCts.Token).ConfigureAwait(false);
+                        var seq = ++_sequence;
+                        var mac = IpcChannelProtocol.ComputeMessageMacBase64(_secretKey!, _sessionId!, seq, cleanJson);
+                        var envelopeJson = JsonSerializer.Serialize(new
+                        {
+                            protocolVersion = IpcChannelProtocol.ProtocolVersion,
+                            sessionId = _sessionId,
+                            seq,
+                            hmac = mac,
+                            payload = cleanJson
+                        });
+
+                        await _writer!.WriteLineAsync(envelopeJson.AsMemory(), callCts.Token).ConfigureAwait(false);
+                        var response = await ReadBoundedResponseLineAsync(_pipeReadStream!, MaxMessageBytes, callCts.Token).ConfigureAwait(false);
 
                         if (string.IsNullOrWhiteSpace(response))
                         {
-                            // Broken pipe EOF on reused handle: reconnect once before failing.
+                            // Broken pipe EOF on reused handle: reconnect and re-authenticate once before failing.
                             await ResetPipeAsync().ConfigureAwait(false);
                             if (attempt == 0)
                                 continue;
@@ -85,6 +119,11 @@ internal static class Program
                         }
 
                         return response;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        await ResetPipeAsync().ConfigureAwait(false);
+                        return """{"ok":false,"reason":"ipc_auth_failed","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
                     }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
@@ -117,10 +156,13 @@ internal static class Program
 
         private async Task EnsureConnectedAsync(CancellationToken ct)
         {
-            if (_pipe is { IsConnected: true } && _writer is not null)
+            if (_pipe is { IsConnected: true } && _writer is not null && _secretKey is not null && !string.IsNullOrWhiteSpace(_sessionId))
                 return;
 
             await ResetPipeAsync().ConfigureAwait(false);
+
+            var secretKey = IpcChannelProtocol.TryReadValidKey(_ipcSecretPath)
+                ?? throw new UnauthorizedAccessException("TYME IPC authentication secret unavailable.");
 
             var pipe = new NamedPipeClientStream(
                 ".",
@@ -129,8 +171,84 @@ internal static class Program
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             await pipe.ConnectAsync(750, ct).ConfigureAwait(false);
 
-            _pipe = pipe;
-            _writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            try
+            {
+                var readStream = new BufferedStream(pipe, 4096);
+                var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+
+                var challengeLine = await ReadBoundedResponseLineAsync(readStream, MaxMessageBytes, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(challengeLine))
+                    throw new UnauthorizedAccessException("Missing IPC challenge.");
+
+                using var challengeDoc = JsonDocument.Parse(challengeLine);
+                var cRoot = challengeDoc.RootElement;
+                if (!cRoot.TryGetProperty("kind", out var cKind) ||
+                    !string.Equals(cKind.GetString(), "auth_challenge", StringComparison.Ordinal) ||
+                    !cRoot.TryGetProperty("protocolVersion", out var cVer) ||
+                    !cVer.TryGetInt32(out var protoVer) ||
+                    protoVer != IpcChannelProtocol.ProtocolVersion ||
+                    !cRoot.TryGetProperty("sessionId", out var cSid) ||
+                    !cRoot.TryGetProperty("nonce", out var cNonce))
+                {
+                    throw new UnauthorizedAccessException("Invalid IPC challenge schema.");
+                }
+
+                var sessionId = cSid.GetString();
+                var serverNonce = cNonce.GetString();
+                if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(serverNonce))
+                    throw new UnauthorizedAccessException("Empty IPC challenge parameters.");
+
+                var clientNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
+                var mac = IpcChannelProtocol.ComputeHandshakeMacBase64(
+                    secretKey,
+                    sessionId,
+                    serverNonce,
+                    clientNonce,
+                    (uint)Environment.ProcessId);
+
+                var responseJson = JsonSerializer.Serialize(new
+                {
+                    kind = "auth_response",
+                    protocolVersion = IpcChannelProtocol.ProtocolVersion,
+                    sessionId,
+                    clientNonce,
+                    hmac = mac
+                });
+                await writer.WriteLineAsync(responseJson.AsMemory(), ct).ConfigureAwait(false);
+
+                var authResultLine = await ReadBoundedResponseLineAsync(readStream, MaxMessageBytes, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(authResultLine))
+                    throw new UnauthorizedAccessException("Missing IPC auth acknowledgement.");
+
+                using var authDoc = JsonDocument.Parse(authResultLine);
+                var aRoot = authDoc.RootElement;
+                if (!aRoot.TryGetProperty("ok", out var okProp) || okProp.ValueKind != JsonValueKind.True ||
+                    !aRoot.TryGetProperty("authenticated", out var authProp) || authProp.ValueKind != JsonValueKind.True)
+                {
+                    throw new UnauthorizedAccessException("IPC handshake rejected by server.");
+                }
+
+                if (!aRoot.TryGetProperty("serverHmac", out var srvMacProp) ||
+                    srvMacProp.ValueKind != JsonValueKind.String ||
+                    !IpcChannelProtocol.VerifyMacBase64(
+                        IpcChannelProtocol.ComputeServerHandshakeMacBase64(secretKey, sessionId, serverNonce, clientNonce),
+                        srvMacProp.GetString()))
+                {
+                    throw new UnauthorizedAccessException("Server IPC mutual authentication failed.");
+                }
+
+                _pipe = pipe;
+                _pipeReadStream = readStream;
+                _writer = writer;
+                _secretKey = secretKey;
+                _sessionId = sessionId;
+                _sequence = 0;
+            }
+            catch
+            {
+                await pipe.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
 
         private static async Task<string?> ReadBoundedResponseLineAsync(Stream stream, int maxBytes, CancellationToken ct)
@@ -160,12 +278,20 @@ internal static class Program
         private async Task ResetPipeAsync()
         {
             try { _writer?.Dispose(); } catch { }
+            if (_pipeReadStream is not null)
+            {
+                try { await _pipeReadStream.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
             if (_pipe is not null)
             {
                 try { await _pipe.DisposeAsync().ConfigureAwait(false); } catch { }
             }
             _writer = null;
+            _pipeReadStream = null;
             _pipe = null;
+            _sessionId = null;
+            _secretKey = null;
+            _sequence = 0;
         }
 
         public async ValueTask DisposeAsync()
@@ -190,7 +316,13 @@ internal static class Program
 
     internal static async Task WriteNativeMessageAsync(Stream stdout, string json, CancellationToken ct = default)
     {
-        var payload = Encoding.UTF8.GetBytes(json);
+        var payload = Encoding.UTF8.GetBytes(json ?? string.Empty);
+        if (payload.Length > MaxMessageBytes)
+        {
+            const string oversizedResp = """{"ok":false,"reason":"response_too_large","websiteTrackingEnabled":false,"blockedDomains":[],"limitReachedDomains":[]}""";
+            payload = Encoding.UTF8.GetBytes(oversizedResp);
+        }
+
         var lenPrefix = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(lenPrefix, payload.Length);
         await stdout.WriteAsync(lenPrefix, ct).ConfigureAwait(false);
@@ -198,9 +330,5 @@ internal static class Program
         await stdout.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    private static string BuildPipeName()
-    {
-        var sanitized = new string(Environment.UserName.Where(char.IsLetterOrDigit).ToArray());
-        return $"MindTrack_BrowserBridge_{sanitized}";
-    }
+    private static string BuildPipeName() => IpcChannelProtocol.BuildDefaultPipeName();
 }

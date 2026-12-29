@@ -7,6 +7,7 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
         <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+        <conv:FocusStatusToBrushConverter x:Key="FocusStatusToBrush"/>
 
         <Style x:Key="FocusPillButtonStyle" TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
             <Setter Property="MinWidth" Value="68"/>
@@ -19,9 +20,10 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled"
                       Visibility="{Binding IsSessionRunning, Converter={StaticResource InvBoolToVis}}">
-            <StackPanel Margin="24,18,24,24">
+            <StackPanel Margin="28,22,28,28">
 
-                <controls:PageHeaderBar Title="Focus Mode"
+                <controls:PageHeaderBar Eyebrow="DEEP WORK"
+                                        Title="Focus Mode"
                                         Subtitle="Block distracting apps and stay locked in on your primary objective."/>
 
                 <controls:StateFeedbackBar IsLoading="{Binding IsLoading}"
@@ -31,13 +33,13 @@
                                            LoadingLabel="Loading Focus Mode"/>
 
                 <!-- Hero Centerpiece: One Large Timer & Primary Start Action -->
-                <Border Style="{StaticResource HeroSurfaceCardStyle}" Margin="0,0,0,16" Padding="24">
+                <Border Style="{StaticResource HeroSurfaceCardStyle}" Margin="0,0,0,16" Padding="28">
                     <StackPanel HorizontalAlignment="Center">
                         <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
                                 CornerRadius="{StaticResource PillCornerRadius}"
                                 Padding="12,4"
                                 HorizontalAlignment="Center"
-                                Margin="0,0,0,14">
+                                Margin="0,0,0,16">
                             <TextBlock Text="{Binding ObjectiveInput}"
                                        FontSize="{StaticResource FontSizeCaption}"
                                        FontWeight="SemiBold"
@@ -46,19 +48,19 @@
                                        TextTrimming="None"/>
                         </Border>
 
-                        <Grid Width="178" Height="178" HorizontalAlignment="Center" Margin="0,0,0,18">
+                        <Grid Width="178" Height="178" HorizontalAlignment="Center" Margin="0,0,0,20">
                             <Ellipse Width="166" Height="166"
                                      Fill="{DynamicResource CardBackgroundBrush}"
                                      Stroke="{DynamicResource TrackTrackBgBrush}"
-                                     StrokeThickness="10"/>
+                                     StrokeThickness="7"/>
                             <Ellipse Width="166" Height="166"
                                      Stroke="{DynamicResource PrimaryAccentBrush}"
-                                     StrokeThickness="10"/>
+                                     StrokeThickness="7"/>
                             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                                 <TextBlock Text="{Binding IdleCountdownText}"
                                            FontFamily="{StaticResource DisplayFontFamily}"
                                            FontSize="32"
-                                           FontWeight="SemiBold"
+                                           FontWeight="Light"
                                            HorizontalAlignment="Center"/>
                                 <TextBlock Text="Ready to focus"
                                            FontSize="{StaticResource FontSizeCaption}"
@@ -194,7 +196,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Slider Grid.Column="0" Style="{StaticResource ModernSliderStyle}" Minimum="5" Maximum="180" TickFrequency="5" IsSnapToTickEnabled="True"
+                                <Slider Grid.Column="0" Style="{StaticResource ModernSliderStyle}" Minimum="5" Maximum="240" TickFrequency="5" IsSnapToTickEnabled="True"
                                         Value="{Binding CustomDurationMinutes, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,12,0"
                                         AutomationProperties.Name="Custom Focus Duration Minutes"/>
                                 <TextBlock Grid.Column="1" Text="{Binding CustomDurationMinutes, StringFormat='{}{0} min'}"
@@ -208,9 +210,9 @@
                                         <Style TargetType="Button" BasedOn="{StaticResource FocusPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsBreak0}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource SecondaryAccentSoftBrush}"/>
-                                                    <Setter Property="BorderBrush" Value="{DynamicResource SecondaryAccentBrush}"/>
-                                                    <Setter Property="Foreground" Value="{DynamicResource SecondaryAccentTextBrush}"/>
+                                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -221,9 +223,9 @@
                                         <Style TargetType="Button" BasedOn="{StaticResource FocusPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsBreak5}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource SecondaryAccentSoftBrush}"/>
-                                                    <Setter Property="BorderBrush" Value="{DynamicResource SecondaryAccentBrush}"/>
-                                                    <Setter Property="Foreground" Value="{DynamicResource SecondaryAccentTextBrush}"/>
+                                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -234,9 +236,9 @@
                                         <Style TargetType="Button" BasedOn="{StaticResource FocusPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsBreak10}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource SecondaryAccentSoftBrush}"/>
-                                                    <Setter Property="BorderBrush" Value="{DynamicResource SecondaryAccentBrush}"/>
-                                                    <Setter Property="Foreground" Value="{DynamicResource SecondaryAccentTextBrush}"/>
+                                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -247,9 +249,9 @@
                                         <Style TargetType="Button" BasedOn="{StaticResource FocusPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsBreak15}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource SecondaryAccentSoftBrush}"/>
-                                                    <Setter Property="BorderBrush" Value="{DynamicResource SecondaryAccentBrush}"/>
-                                                    <Setter Property="Foreground" Value="{DynamicResource SecondaryAccentTextBrush}"/>
+                                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -310,10 +312,10 @@
                                         <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                                   Cursor="Hand"
                                                   AutomationProperties.Name="{Binding DisplayName, StringFormat='Block {0}'}">
-                                            <StackPanel Orientation="Horizontal" Margin="8,0,0,0">
+                                            <StackPanel Orientation="Horizontal">
                                                 <Image Source="{Binding Icon}" Width="16" Height="16" Margin="0,0,8,0" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
                                                 <TextBlock Text="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" VerticalAlignment="Center"/>
-                                                <TextBlock Text="{Binding ExecutableName, StringFormat=' ({0})'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding ExecutableName, StringFormat=' ({0})'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </CheckBox>
                                     </DataTemplate>
@@ -325,7 +327,7 @@
                                      Text="{Binding BlockedWebsitesInput, UpdateSourceTrigger=PropertyChanged}"
                                      Tag="e.g. youtube.com, reddit.com"
                                      AutomationProperties.Name="Websites to Block"/>
-                            <TextBlock Text="Enforced in Chrome &amp; Edge during Strict Focus Mode when the MindTrack extension is connected."
+                            <TextBlock Text="Enforced in Chrome &amp; Edge during Strict Focus Mode when the TYME extension is connected."
                                        FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" TextWrapping="Wrap" TextTrimming="None" Margin="0,8,0,0"/>
                         </StackPanel>
                     </Border>
@@ -371,8 +373,11 @@
                                         <TextBlock Grid.Column="1" Text="{Binding DateText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,8,0"/>
                                         <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Margin="0,0,8,0"/>
                                         <TextBlock Grid.Column="3" Text="{Binding ModeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,8,0"/>
-                                        <TextBlock Grid.Column="4" Text="{Binding StatusText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryAccentTextBrush}" Margin="0,0,8,0"/>
-                                        <TextBlock Grid.Column="5" Text="{Binding BlockedAttempts, StringFormat='{}{0} blocked'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}"/>
+                                        <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                            <Ellipse Width="6" Height="6" Fill="{Binding StatusText, Converter={StaticResource FocusStatusToBrush}}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding StatusText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="Medium" Foreground="{Binding StatusText, Converter={StaticResource FocusStatusToBrush}}"/>
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="5" Text="{Binding BlockedAttempts, StringFormat='{}{0} blocked'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
@@ -393,17 +398,40 @@
                     VerticalAlignment="Center"
                     Padding="32">
                 <StackPanel HorizontalAlignment="Center">
-                    <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
-                            CornerRadius="{StaticResource PillCornerRadius}"
+                    <Border CornerRadius="{StaticResource PillCornerRadius}"
                             Padding="12,4"
                             HorizontalAlignment="Center"
-                            Margin="0,0,0,16">
-                        <TextBlock Text="{Binding StateBadgeText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
+                            Margin="0,0,0,16"
+                            BorderThickness="1">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding StateBadgeText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </Border>
 
                     <TextBlock Text="{Binding ActiveObjective}"
                                FontFamily="{StaticResource DisplayFontFamily}"
-                               FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold"
+                               FontSize="{StaticResource FontSizeTitle}" FontWeight="Medium"
                                TextWrapping="Wrap"
                                TextTrimming="None"
                                HorizontalAlignment="Center" Margin="0,0,0,24"/>
@@ -413,17 +441,17 @@
                         <Ellipse Width="196" Height="196"
                                  Fill="{DynamicResource CardBackgroundBrush}"
                                  Stroke="{DynamicResource TrackTrackBgBrush}"
-                                 StrokeThickness="10"/>
+                                 StrokeThickness="7"/>
                         <Path Width="220" Height="220"
                               Data="{Binding ProgressRingGeometry}"
                               Stroke="{DynamicResource PrimaryAccentBrush}"
-                              StrokeThickness="10"
+                              StrokeThickness="7"
                               StrokeStartLineCap="Round"
                               StrokeEndLineCap="Round"/>
                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                             <TextBlock Text="{Binding CountdownText}"
                                        FontFamily="{StaticResource DisplayFontFamily}"
-                                       FontSize="{StaticResource FontSizeHero}" FontWeight="SemiBold"
+                                       FontSize="{StaticResource FontSizeHero}" FontWeight="Light"
                                        HorizontalAlignment="Center"/>
                             <TextBlock Text="{Binding BlockedAttempts, StringFormat='{}{0} distractions blocked'}"
                                        FontSize="{StaticResource FontSizeCaption}"

@@ -13,9 +13,10 @@
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,18,24,24">
+        <StackPanel Margin="28,22,28,28">
 
-            <controls:PageHeaderBar Title="Applications"
+            <controls:PageHeaderBar Eyebrow="DIRECTORY"
+                                    Title="Applications"
                                     Subtitle="Manage tracked applications, inspect 30-day usage history, and organize categories.">
                 <controls:PageHeaderBar.ActionContent>
                     <Button Style="{StaticResource IconButtonStyle}"
@@ -150,16 +151,25 @@
                                             </StackPanel>
                                         </Grid>
 
-                                        <TextBlock Grid.Column="1" Text="{Binding TodayText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding TodayText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                         <TextBlock Grid.Column="2" Text="{Binding WeekText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                        <TextBlock Grid.Column="3" Text="{Binding DailyAverageText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding DailyAverageText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
 
                                         <ComboBox Grid.Column="4"
                                                   Style="{StaticResource ModernComboBoxStyle}"
                                                   FontSize="{StaticResource FontSizeCaption}"
                                                   ItemsSource="{Binding DataContext.AvailableCategories, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                   SelectedItem="{Binding Category, Mode=TwoWay}"
-                                                  AutomationProperties.Name="{Binding DisplayName, StringFormat='Category for {0}'}"/>
+                                                  AutomationProperties.Name="{Binding DisplayName, StringFormat='Category for {0}'}">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Ellipse Width="7" Height="7" Fill="{Binding Converter={StaticResource CategoryToBrush}}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                        <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
@@ -181,24 +191,45 @@
 
                         <StackPanel Visibility="{Binding SelectedApp, Converter={StaticResource NotNullToVis}}">
                             <StackPanel DataContext="{Binding SelectedApp}">
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
-                                    <Border Width="44" Height="44" CornerRadius="10" Background="{DynamicResource SidebarBackgroundBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Margin="0,0,12,0">
+                                <Grid Margin="0,0,0,16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="44" Height="44" CornerRadius="10" Background="{DynamicResource SidebarBackgroundBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Margin="0,0,12,0">
                                         <Grid>
                                             <Image Source="{Binding Icon}" Width="26" Height="26" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
-                                            <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                            <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
                                         </Grid>
                                     </Border>
-                                    <StackPanel VerticalAlignment="Center">
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
                                         <TextBlock Text="{Binding DisplayName}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="SemiBold"/>
                                         <TextBlock Text="{Binding ExecutableName}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
                                     </StackPanel>
-                                </StackPanel>
+                                    <Border Grid.Column="2"
+                                            Background="{DynamicResource SecondaryCardBrush}"
+                                            BorderBrush="{DynamicResource CardBorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="{StaticResource PillCornerRadius}"
+                                            Padding="10,4"
+                                            VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="7" Height="7" Fill="{Binding Category, Converter={StaticResource CategoryToBrush}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <TextBlock Text="{Binding Category}" FontSize="{StaticResource FontSizeCaption}" FontWeight="Medium"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
 
                                 <!-- Metrics Grid -->
                                 <UniformGrid Columns="3" Margin="0,0,0,14">
-                                    <Border Style="{StaticResource ElevatedCardStyle}" Margin="0,0,6,6" Padding="10,8">
+                                    <Border Style="{StaticResource ElevatedCardStyle}"
+                                            Background="{DynamicResource PrimaryAccentSoftBrush}"
+                                            BorderBrush="{DynamicResource PrimaryAccentBrush}"
+                                            Margin="0,0,6,6"
+                                            Padding="10,8">
                                         <StackPanel>
-                                            <TextBlock Text="TODAY" Style="{StaticResource SectionHeadingStyle}"/>
+                                            <TextBlock Text="TODAY" Style="{StaticResource SectionHeadingStyle}" Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
                                             <TextBlock Text="{Binding TodayText}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" Margin="0,4,0,0"/>
                                         </StackPanel>
                                     </Border>
@@ -236,13 +267,25 @@
                             </StackPanel>
 
                             <!-- 14-day Usage History Chart -->
-                            <TextBlock Text="14-DAY USAGE HISTORY"
-                                       Style="{StaticResource SectionHeadingStyle}"
-                                       Margin="0,4,0,8"/>
+                            <Grid Margin="0,4,0,8">
+                                <TextBlock Text="14-DAY USAGE HISTORY"
+                                           Style="{StaticResource SectionHeadingStyle}"
+                                           VerticalAlignment="Center"/>
+                                <Border HorizontalAlignment="Right"
+                                        Background="{DynamicResource PrimaryAccentSoftBrush}"
+                                        CornerRadius="{StaticResource PillCornerRadius}"
+                                        Padding="8,2">
+                                    <TextBlock Text="Minutes"
+                                               FontSize="{StaticResource FontSizeCaption}"
+                                               Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
+                                </Border>
+                            </Grid>
 
                             <Grid Height="155" Margin="0,0,0,16">
                                 <lvc:CartesianChart Background="Transparent"
                                                     AnimationsSpeed="00:00:00"
+                                                    TooltipPosition="Top"
+                                                    TooltipTextSize="12"
                                                     Series="{Binding DetailSeries}"
                                                     XAxes="{Binding DetailXAxes}"
                                                     YAxes="{Binding DetailYAxes}"
@@ -258,14 +301,33 @@
                             </Grid>
 
                             <StackPanel DataContext="{Binding SelectedApp}">
-                                <Border Style="{StaticResource ElevatedCardStyle}" Margin="0,0,0,12">
+                                <Border Margin="0,0,0,12">
+                                    <Border.Style>
+                                        <Style TargetType="Border" BasedOn="{StaticResource ElevatedCardStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsExcluded}" Value="True">
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                                            <TextBlock Text="Exclude from tracking" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium"/>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Exclude from tracking" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center"/>
+                                                <Border Background="{DynamicResource WarningSoftBrush}"
+                                                        CornerRadius="{StaticResource PillCornerRadius}"
+                                                        Padding="6,1"
+                                                        Margin="8,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        Visibility="{Binding IsExcluded, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="Excluded" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}"/>
+                                                </Border>
+                                            </StackPanel>
                                             <TextBlock Text="Hide this app from screen-time totals" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" TextTrimming="None"/>
                                         </StackPanel>
                                         <CheckBox Grid.Column="1"
@@ -279,7 +341,7 @@
                                 <TextBlock Text="EXECUTABLE PATH" Style="{StaticResource SectionHeadingStyle}"/>
                                 <TextBlock Text="{Binding ExecutablePath}"
                                            FontSize="{StaticResource FontSizeCaption}"
-                                           Foreground="{DynamicResource MutedTextBrush}"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
                                            TextWrapping="Wrap"
                                            TextTrimming="None"
                                            Margin="0,4,0,0"/>

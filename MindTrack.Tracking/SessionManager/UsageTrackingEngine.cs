@@ -17,6 +17,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private static readonly TimeSpan DefaultFlushRetryBaseDelay = TimeSpan.FromMilliseconds(120);
     private static readonly TimeSpan DefaultShutdownDeadline = TimeSpan.FromSeconds(5);
     private const int MaxFlushRetryAttempts = 3;
+    private const int MaxEvalQueueCapacity = 64;
+    private const int MaxCriticalQueueReserve = 192;
+    private const int MaxCoalescedLinksPerWorkItem = 2048;
 
     private readonly IForegroundMonitor _foregroundMonitor;
     private readonly IIdleDetector _idleDetector;
@@ -35,15 +38,25 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private readonly SemaphoreSlim _stateLock = new(1, 1);
     private readonly SemaphoreSlim _flushLock = new(1, 1);
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly SemaphoreSlim _evalQueueSignal = new(0);
+    private readonly LinkedList<EvaluationWorkItem> _evalQueue = new();
     private readonly object _evalChainSync = new();
     private readonly object _stopSync = new();
+
+    private static readonly AsyncLocal<bool> InEvalConsumer = new();
 
     private CancellationTokenSource? _cts;
     private CancellationTokenSource? _evalCancelCts;
     private Task? _loopTask;
-    private Task _evalChain = Task.CompletedTask;
+    private Task _evalConsumerTask = Task.CompletedTask;
+    private volatile Task? _inFlightStateEvalTask;
     private Task<FlushResult>? _inFlightStopTask;
     private Task? _disposeTask;
+    private bool _evalQueueAccepting;
+    private bool _evalQueueStopping;
+    private long _evalCoalescedCount;
+    private long _evalDroppedNonCriticalCount;
+    private long _evalCriticalOverflowCount;
     private UserSettings _settings = new();
     private ForegroundAppInfo? _latestForeground;
     private long _lastFlushMono = Stopwatch.GetTimestamp();
@@ -51,11 +64,16 @@ public sealed class UsageTrackingEngine : IUsageTracker
     private long _lastHookRetryMono = Stopwatch.GetTimestamp();
     private TrackingState _reportedState = TrackingState.Stopped;
     private FlushResult _lastFlushResult = new(FlushStatus.Empty, 0, 0, null);
+    private PersistenceHealthStatus _persistenceHealth = new(true, false, false, 0, 0, null);
     private int _consecutiveFlushFailures;
     private bool _hadMediaOrControllerKeepAlive;
     private bool _startupJournalPending;
     private bool _runtimeJournalActive;
-    private (int Count, long TotalActiveSeconds, long TotalIdleSeconds, DateTimeOffset MaxEndUtc) _lastJournalSignature;
+    private volatile bool _pausedByPersistenceFailure;
+    private volatile bool _staleJournalCleanupPending;
+    private string? _lastJournalContentHash;
+    private string? _failedJournalContentHash;
+    private bool _stopAttempted;
     private volatile bool _hookFaulted;
     private volatile bool _isLocked;
     private volatile bool _isSuspended;
@@ -82,7 +100,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
         IWebsiteRepository? websiteRepository = null,
         string? recoveryDirectory = null,
         TimeSpan? flushRetryBaseDelay = null,
-        TimeSpan? shutdownDeadline = null)
+        TimeSpan? shutdownDeadline = null,
+        long maxRecoveryJournalBytes = SessionRecoveryJournal.DefaultMaxTotalJournalBytes)
     {
         _foregroundMonitor = foregroundMonitor;
         _idleDetector = idleDetector;
@@ -97,7 +116,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
             ? recoveryDirectory
             : usageRepository.DatabaseDirectory;
         _recoveryJournal = !string.IsNullOrWhiteSpace(resolvedRecoveryDir)
-            ? new SessionRecoveryJournal(resolvedRecoveryDir)
+            ? new SessionRecoveryJournal(resolvedRecoveryDir, maxTotalBytes: maxRecoveryJournalBytes)
             : null;
         if (settingsService is not null)
         {
@@ -116,12 +135,69 @@ public sealed class UsageTrackingEngine : IUsageTracker
     public bool IsOnBreak => _isOnBreak;
     public DateTimeOffset? BreakEndsAtUtc => _isOnBreak ? _breakEndsAtUtc : null;
     public FlushResult LastFlushResult => _lastFlushResult;
+    public PersistenceHealthStatus PersistenceHealth => _persistenceHealth;
     internal SemaphoreSlim StateLockForTest => _stateLock;
     internal bool UnsafeBackgroundWorkActiveForTest => _backgroundWorkUnsafeToDispose;
+    internal int PendingEvalQueueCountForTest { get { lock (_evalChainSync) return _evalQueue.Count; } }
+    internal long CoalescedEvalCountForTest => Volatile.Read(ref _evalCoalescedCount);
+    internal long DroppedNonCriticalEvalCountForTest => Volatile.Read(ref _evalDroppedNonCriticalCount);
+    internal long CriticalOverflowEvalCountForTest => Volatile.Read(ref _evalCriticalOverflowCount);
+
+    public TrackingDiagnosticsSnapshot GetDiagnosticsSnapshot()
+    {
+        int pendingCount;
+        lock (_evalChainSync)
+        {
+            pendingCount = _evalQueue.Count;
+        }
+
+        return new TrackingDiagnosticsSnapshot(
+            ReportedState: _reportedState,
+            IsStarted: _started,
+            IsHookActive: _foregroundMonitor.IsHookActive,
+            IsHookFaulted: _hookFaulted,
+            ConsecutiveFlushFailures: _consecutiveFlushFailures,
+            PendingEvalQueueCount: pendingCount,
+            CoalescedEvalCount: Volatile.Read(ref _evalCoalescedCount),
+            DroppedNonCriticalEvalCount: Volatile.Read(ref _evalDroppedNonCriticalCount),
+            CriticalOverflowEvalCount: Volatile.Read(ref _evalCriticalOverflowCount),
+            UnattributedGapSeconds: _accumulator.UnattributedGapSeconds,
+            LastGapClassification: _accumulator.LastGapClassification,
+            RecoveryJournalExists: _recoveryJournal?.Exists ?? false,
+            LastFlushResult: _lastFlushResult,
+            PersistenceHealth: _persistenceHealth);
+    }
+
+    public sealed record TrackingDiagnosticsSnapshot(
+        TrackingState ReportedState,
+        bool IsStarted,
+        bool IsHookActive,
+        bool IsHookFaulted,
+        int ConsecutiveFlushFailures,
+        int PendingEvalQueueCount,
+        long CoalescedEvalCount,
+        long DroppedNonCriticalEvalCount,
+        long CriticalOverflowEvalCount,
+        long UnattributedGapSeconds,
+        GapClassification LastGapClassification,
+        bool RecoveryJournalExists,
+        FlushResult LastFlushResult,
+        PersistenceHealthStatus PersistenceHealth);
+
+    internal Task EnqueueEvaluateForTestAsync(
+        DateTimeOffset wallNowUtc,
+        long monotonicTicks,
+        bool hasAppOverride,
+        ForegroundAppInfo? appOverride,
+        bool flushImmediately,
+        bool isBoundary,
+        bool bypassStoppingCheck = false) =>
+        EnqueueEvaluateCapturedAsync(wallNowUtc, monotonicTicks, hasAppOverride, appOverride, flushImmediately, bypassStoppingCheck, isBoundary);
 
     public event EventHandler<TrackingState>? TrackingStateChanged;
     public event EventHandler<ForegroundAppInfo?>? CurrentAppChanged;
     public event EventHandler? UsageDataFlushed;
+    public event EventHandler<PersistenceHealthStatus>? PersistenceHealthChanged;
 
     public async Task StartAsync(CancellationToken ct = default)
     {
@@ -132,6 +208,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 return;
 
             _stopping = false;
+            _stopAttempted = false;
+            _failedJournalContentHash = null;
             lock (_stopSync)
             {
                 _inFlightStopTask = null;
@@ -148,7 +226,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 var existingApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
                 foreach (var app in existingApps)
                 {
-                    _appCache[app.ExecutableName] = app;
+                    _appCache[app.EffectiveIdentityKey] = app;
                 }
 
                 await ReplayRecoveryJournalAsync(ct).ConfigureAwait(false);
@@ -186,7 +264,36 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 _latestForeground = _foregroundMonitor.GetCurrentForegroundApp();
                 _evalCancelCts?.Dispose();
                 _evalCancelCts = new CancellationTokenSource();
-                await EvaluateStateAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), ct).ConfigureAwait(false);
+
+                EvaluationWorkItem initialWork;
+                lock (_evalChainSync)
+                {
+                    initialWork = new EvaluationWorkItem(
+                        DateTimeOffset.UtcNow,
+                        Stopwatch.GetTimestamp(),
+                        hasAppOverride: false,
+                        appOverride: null,
+                        flushImmediately: false,
+                        isStateBoundary: true,
+                        resetAnchorBeforeAdvance: false,
+                        _isSuspended,
+                        _isLocked,
+                        _isPaused,
+                        _isOnBreak,
+                        _breakEndsAtUtc,
+                        new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                }
+                await EvaluateStateAsync(initialWork, ct).ConfigureAwait(false);
+
+                lock (_evalChainSync)
+                {
+                    _evalQueue.Clear();
+                    _evalQueueStopping = false;
+                    _evalQueueAccepting = true;
+                    while (_evalQueueSignal.CurrentCount > 0)
+                        _evalQueueSignal.Wait(0);
+                    _evalConsumerTask = Task.Run(RunEvalConsumerLoopAsync);
+                }
 
                 _cts = new CancellationTokenSource();
                 _loopTask = Task.Run(() => RunBackgroundLoopAsync(_cts.Token));
@@ -336,6 +443,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
             var wasStarted = _started;
             _stopping = true;
+            _stopAttempted = true;
             _started = false;
             DetachTrackingEventsUnsafe();
 
@@ -355,7 +463,10 @@ public sealed class UsageTrackingEngine : IUsageTracker
             Task pendingEval;
             lock (_evalChainSync)
             {
-                pendingEval = _evalChain;
+                _evalQueueStopping = true;
+                _evalQueueAccepting = false;
+                pendingEval = _evalConsumerTask;
+                _evalQueueSignal.Release();
             }
 
             // Reserve dedicated budget so closure/flush/journaling always execute even if loop or eval stalls.
@@ -387,6 +498,16 @@ public sealed class UsageTrackingEngine : IUsageTracker
             else
             {
                 _backgroundWorkUnsafeToDispose = true;
+            }
+
+            // Cancel any queued callers that had not executed before shutdown drain closed.
+            lock (_evalChainSync)
+            {
+                while (_evalQueue.First is { } leftover)
+                {
+                    _evalQueue.RemoveFirst();
+                    CancelWorkItem(leftover.Value);
+                }
             }
 
             StopMonitorsUnsafe(forceStopForeground: wasStarted);
@@ -552,7 +673,12 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
         catch (TimeoutException)
         {
-            return task.IsCompleted ? BackgroundWaitOutcome.Completed : BackgroundWaitOutcome.Canceled;
+            if (task.IsCompleted)
+                return BackgroundWaitOutcome.Completed;
+
+            return callerCt.IsCancellationRequested
+                ? BackgroundWaitOutcome.Canceled
+                : BackgroundWaitOutcome.TimedOut;
         }
         catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
         {
@@ -571,58 +697,100 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     public async Task PauseAsync(CancellationToken ct = default)
     {
-        _isPaused = true;
         var updated = await _settingsService.UpdateAsync(s => s.TrackingEnabled = false, ct).ConfigureAwait(false);
         _settings = updated;
-        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false).ConfigureAwait(false);
+        await EnqueueStateEventAsync(
+            () => _isPaused = true,
+            hasAppOverride: false,
+            appOverride: null,
+            flushImmediately: true,
+            isBoundary: true).ConfigureAwait(false);
     }
 
     public async Task ResumeAsync(CancellationToken ct = default)
     {
-        _isPaused = false;
-        _isOnBreak = false;
-        _breakEndsAtUtc = null;
         var updated = await _settingsService.UpdateAsync(s => s.TrackingEnabled = true, ct).ConfigureAwait(false);
         _settings = updated;
         var fg = _foregroundMonitor.GetCurrentForegroundApp();
-        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+        await EnqueueStateEventAsync(
+            () =>
+            {
+                _isPaused = false;
+                _isOnBreak = false;
+                _breakEndsAtUtc = null;
+            },
+            hasAppOverride: true,
+            appOverride: fg,
+            flushImmediately: false,
+            isBoundary: true).ConfigureAwait(false);
     }
 
     public async Task PauseForMaintenanceAsync(CancellationToken ct = default)
     {
-        _isPaused = true;
-        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false).ConfigureAwait(false);
+        await EnqueueStateEventAsync(
+            () => _isPaused = true,
+            hasAppOverride: false,
+            appOverride: null,
+            flushImmediately: true,
+            isBoundary: true).ConfigureAwait(false);
     }
 
     public async Task ResumeFromMaintenanceAsync(CancellationToken ct = default)
     {
         var current = await _settingsService.GetCurrentAsync(ct).ConfigureAwait(false);
         _settings = current;
-        _isPaused = !current.TrackingEnabled;
-        if (_isPaused)
+        var isPausedNow = !current.TrackingEnabled;
+        if (isPausedNow)
+        {
+            lock (_evalChainSync) _isPaused = true;
             return;
+        }
 
         var fg = _foregroundMonitor.GetCurrentForegroundApp();
-        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+        await EnqueueStateEventAsync(
+            () => _isPaused = false,
+            hasAppOverride: true,
+            appOverride: fg,
+            flushImmediately: false,
+            isBoundary: true).ConfigureAwait(false);
     }
 
     public async Task StartBreakAsync(TimeSpan duration, CancellationToken ct = default)
     {
         var safeDuration = duration < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : duration;
-        _breakEndsAtUtc = DateTimeOffset.UtcNow + safeDuration;
-        _isOnBreak = true;
-        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false).ConfigureAwait(false);
+        await EnqueueStateEventAsync(
+            () =>
+            {
+                _breakEndsAtUtc = DateTimeOffset.UtcNow + safeDuration;
+                _isOnBreak = true;
+            },
+            hasAppOverride: false,
+            appOverride: null,
+            flushImmediately: true,
+            isBoundary: true).ConfigureAwait(false);
     }
 
     public async Task EndBreakAsync(CancellationToken ct = default)
     {
-        if (!_isOnBreak && _breakEndsAtUtc is null)
+        bool wasOnBreak;
+        lock (_evalChainSync)
+        {
+            wasOnBreak = _isOnBreak || _breakEndsAtUtc is not null;
+        }
+        if (!wasOnBreak)
             return;
 
-        _isOnBreak = false;
-        _breakEndsAtUtc = null;
         var fg = _foregroundMonitor.GetCurrentForegroundApp();
-        await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+        await EnqueueStateEventAsync(
+            () =>
+            {
+                _isOnBreak = false;
+                _breakEndsAtUtc = null;
+            },
+            hasAppOverride: true,
+            appOverride: fg,
+            flushImmediately: false,
+            isBoundary: true).ConfigureAwait(false);
     }
 
     public async Task ResetTrackedStateAfterHistoryDeleteAsync(CancellationToken ct = default)
@@ -635,6 +803,15 @@ public sealed class UsageTrackingEngine : IUsageTracker
             {
                 _accumulator.ResetAll();
                 _appCache.Clear();
+                _consecutiveFlushFailures = 0;
+                _pausedByPersistenceFailure = false;
+                _runtimeJournalActive = false;
+                _startupJournalPending = false;
+                _staleJournalCleanupPending = false;
+                _lastJournalContentHash = null;
+                _failedJournalContentHash = null;
+                _lastFlushResult = new FlushResult(FlushStatus.Empty, 0, 0, null);
+                UpdatePersistenceHealth(new PersistenceHealthStatus(true, false, false, 0, 0, null));
             }
             finally
             {
@@ -649,15 +826,24 @@ public sealed class UsageTrackingEngine : IUsageTracker
         if (_started && !_stopping && !_disposed)
         {
             var fg = _foregroundMonitor.GetCurrentForegroundApp();
-            await EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: fg, flushImmediately: false, bypassStoppingCheck: false).ConfigureAwait(false);
+            await EnqueueStateEventAsync(
+                static () => { },
+                hasAppOverride: true,
+                appOverride: fg,
+                flushImmediately: false,
+                isBoundary: true).ConfigureAwait(false);
         }
     }
 
     public void ReloadSettings(UserSettings settings)
     {
         _settings = settings;
-        _isPaused = !settings.TrackingEnabled;
-        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: false, bypassStoppingCheck: false);
+        ObserveBackgroundFault(EnqueueStateEventAsync(
+            () => _isPaused = !settings.TrackingEnabled,
+            hasAppOverride: false,
+            appOverride: null,
+            flushImmediately: false,
+            isBoundary: true));
     }
 
     private void OnSettingsChanged(object? sender, UserSettings settings)
@@ -715,6 +901,28 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
         try
         {
+            if (!InEvalConsumer.Value && !_stopping && !_disposed)
+            {
+                Task? drainTask = null;
+                lock (_evalChainSync)
+                {
+                    if (_evalQueue.Count > 0)
+                        drainTask = _evalQueue.Last!.Value.Completion.Task;
+                }
+                var activeEval = drainTask ?? _inFlightStateEvalTask;
+                if (activeEval is not null && !activeEval.IsCompleted)
+                {
+                    var waitMs = hasTimeout ? Math.Min(500.0, Math.Max(0.0, RemainingFlushBudget().TotalMilliseconds)) : 500.0;
+                    if (waitMs > 0)
+                    {
+                        try { await activeEval.WaitAsync(TimeSpan.FromMilliseconds(waitMs), effectiveCt).ConfigureAwait(false); }
+                        catch (TimeoutException) { }
+                        catch (OperationCanceledException) when (!callerCt.IsCancellationRequested && !hasTimeout) { }
+                        catch { /* Eval failures are surfaced independently; continue flushing accumulated slices. */ }
+                    }
+                }
+            }
+
             await _flushLock.WaitAsync(effectiveCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
@@ -756,6 +964,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
             var items = _accumulator.SnapshotForFlush();
             if (items.Count == 0)
             {
+                if (_staleJournalCleanupPending && !_startupJournalPending && !_runtimeJournalActive && _recoveryJournal is not null)
+                {
+                    var clean = _recoveryJournal.ReconcileStaleGenerations();
+                    _staleJournalCleanupPending = !clean.Success;
+                }
                 var empty = new FlushResult(FlushStatus.Empty, 0, 0, null);
                 _lastFlushResult = empty;
                 return empty;
@@ -764,6 +977,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
             var sessions = items.Select(i => i.Snapshot).ToList();
             Exception? lastException = null;
             var isTransient = true;
+            var retriedConstraint = false;
 
             for (var attempt = 1; attempt <= MaxFlushRetryAttempts; attempt++)
             {
@@ -785,16 +999,21 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
                     _accumulator.MarkFlushed(items);
                     Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
-                    if (_runtimeJournalActive && !_startupJournalPending)
+                    if ((_runtimeJournalActive || _staleJournalCleanupPending) && !_startupJournalPending && _recoveryJournal is not null)
                     {
-                        _recoveryJournal?.RemoveAfterConfirmedPersist();
+                        var cleanRes = _recoveryJournal.RemoveAfterConfirmedPersistWithResult();
+                        _staleJournalCleanupPending = !cleanRes.Success;
                         _runtimeJournalActive = false;
-                        _lastJournalSignature = default;
+                        _lastJournalContentHash = null;
                     }
+                    _failedJournalContentHash = null;
+                    _pausedByPersistenceFailure = false;
+                    UpdatePersistenceHealth(new PersistenceHealthStatus(true, false, false, 0, 0, null));
                     var hadFlushFailure = _consecutiveFlushFailures > 0;
                     _consecutiveFlushFailures = 0;
 
-                    if (hadFlushFailure && !_stopping && !_hookFaulted && !_isPaused && !_isOnBreak && !_isLocked && !_isSuspended)
+                    if ((hadFlushFailure || _reportedState == TrackingState.Error) &&
+                        !_stopping && !_hookFaulted && !_isPaused && !_isOnBreak && !_isLocked && !_isSuspended)
                     {
                         var fg = _latestForeground;
                         var eval = _idleDetector.EvaluateIdle(
@@ -815,6 +1034,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 }
                 catch (TimeoutException)
                 {
+                    Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
                     _backgroundWorkUnsafeToDispose = true;
                     var timedOut = new FlushResult(FlushStatus.TimedOut, 0, attempt, "Database persistence timed out past shutdown deadline.");
                     timedOut = PersistRuntimeFailureJournal(sessions, timedOut);
@@ -823,12 +1043,14 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 }
                 catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
                 {
+                    Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
                     var canceled = new FlushResult(FlushStatus.Canceled, 0, attempt, "Flush canceled.");
                     _lastFlushResult = canceled;
                     return canceled;
                 }
                 catch (OperationCanceledException)
                 {
+                    Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
                     var timedOut = new FlushResult(FlushStatus.TimedOut, 0, attempt, "Database persistence timed out past shutdown deadline.");
                     timedOut = PersistRuntimeFailureJournal(sessions, timedOut);
                     _lastFlushResult = timedOut;
@@ -836,6 +1058,27 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 }
                 catch (Exception ex)
                 {
+                    if (!retriedConstraint && IsForeignKeyConstraintException(ex))
+                    {
+                        retriedConstraint = true;
+                        try
+                        {
+                            sessions = await RebindMissingAppsForSessionsAsync(items, effectiveCt).ConfigureAwait(false);
+                            attempt--;
+                            continue;
+                        }
+                        catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
+                        {
+                            var canceled = new FlushResult(FlushStatus.Canceled, 0, attempt, "App rebind canceled.");
+                            _lastFlushResult = canceled;
+                            return canceled;
+                        }
+                        catch (Exception rebindEx)
+                        {
+                            ex = rebindEx;
+                        }
+                    }
+
                     lastException = ex;
                     isTransient = IsTransientPersistenceException(ex);
                     MindTrackLogger.Error(
@@ -846,11 +1089,15 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
                     if (!isTransient || attempt >= MaxFlushRetryAttempts)
                     {
+                        Volatile.Write(ref _lastFlushMono, Stopwatch.GetTimestamp());
                         _consecutiveFlushFailures++;
                         var failStatus = isTransient ? FlushStatus.TransientFailure : FlushStatus.PermanentFailure;
-                        UpdateReportedState(!isTransient || _consecutiveFlushFailures >= 3 ? TrackingState.Error : TrackingState.Recovering);
                         var failResult = new FlushResult(failStatus, 0, attempt, ex.Message);
-                        failResult = PersistRuntimeFailureJournal(sessions, failResult);
+                        failResult = PersistRuntimeFailureJournal(sessions, failResult, IsDiskFullException(ex));
+                        if (_pausedByPersistenceFailure || !isTransient || _consecutiveFlushFailures >= 3)
+                            UpdateReportedState(TrackingState.Error);
+                        else
+                            UpdateReportedState(TrackingState.Recovering);
                         _lastFlushResult = failResult;
                         return failResult;
                     }
@@ -910,21 +1157,30 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
     }
 
-    private FlushResult PersistRuntimeFailureJournal(IReadOnlyList<UsageSession> sessions, FlushResult baseResult)
+    internal FlushResult PersistRuntimeFailureJournalForTest(IReadOnlyList<UsageSession> sessions) =>
+        PersistRuntimeFailureJournal(sessions, new FlushResult(FlushStatus.TransientFailure, 0, 1, "Test failure"));
+
+    private FlushResult PersistRuntimeFailureJournal(IReadOnlyList<UsageSession> sessions, FlushResult baseResult, bool triggeredByDiskFull = false)
     {
         if (sessions.Count == 0 || _recoveryJournal is null)
             return baseResult with { JournaledToDisk = false };
 
-        var maxEndUtc = sessions.Max(s => s.EndUtc);
-        var signature = (
-            sessions.Count,
-            sessions.Sum(s => (long)s.ActiveSeconds),
-            sessions.Sum(s => (long)s.IdleSeconds),
-            maxEndUtc);
+        var signature = SessionRecoveryJournal.ComputeCanonicalContentSignature(sessions);
 
-        if (_runtimeJournalActive && !_startupJournalPending && signature == _lastJournalSignature && _recoveryJournal.Exists)
+        if (_runtimeJournalActive && !_startupJournalPending && string.Equals(signature, _lastJournalContentHash, StringComparison.Ordinal) && _recoveryJournal.Exists)
         {
             return baseResult with { JournaledToDisk = true };
+        }
+
+        if (_pausedByPersistenceFailure &&
+            !string.IsNullOrEmpty(_failedJournalContentHash) &&
+            string.Equals(signature, _failedJournalContentHash, StringComparison.Ordinal))
+        {
+            return baseResult with
+            {
+                JournaledToDisk = false,
+                ErrorMessage = _persistenceHealth.WarningMessage ?? baseResult.ErrorMessage
+            };
         }
 
         // Generation-based journal safely merges any committed prior generation with these pending slices
@@ -933,7 +1189,9 @@ public sealed class UsageTrackingEngine : IUsageTracker
         if (writeResult.Success)
         {
             _runtimeJournalActive = true;
-            _lastJournalSignature = signature;
+            _lastJournalContentHash = signature;
+            _failedJournalContentHash = null;
+            UpdatePersistenceHealth(new PersistenceHealthStatus(false, false, false, 0, 0, null));
             MindTrackLogger.Warning(
                 "Tracking",
                 "RuntimeJournal",
@@ -942,6 +1200,31 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
 
         var detail = writeResult.ErrorMessage ?? "Recovery journal write failed.";
+        var journalDiskFull = triggeredByDiskFull || IsDiskFullMessageOrError(detail);
+        if (writeResult.LimitExceeded || journalDiskFull)
+        {
+            _pausedByPersistenceFailure = true;
+            _failedJournalContentHash = signature;
+            UpdatePersistenceHealth(new PersistenceHealthStatus(
+                IsDatabaseHealthy: false,
+                IsJournalQuotaExceeded: writeResult.LimitExceeded,
+                IsTrackingPausedByPersistenceFailure: true,
+                UnprotectedSliceCount: writeResult.LimitExceeded ? writeResult.RejectedSlices : sessions.Count,
+                UnprotectedActiveSeconds: writeResult.LimitExceeded ? writeResult.RejectedActiveSeconds : sessions.Sum(s => (long)Math.Max(0, s.ActiveSeconds)),
+                WarningMessage: detail));
+            UpdateReportedState(TrackingState.Error);
+        }
+        else
+        {
+            UpdatePersistenceHealth(new PersistenceHealthStatus(
+                IsDatabaseHealthy: false,
+                IsJournalQuotaExceeded: false,
+                IsTrackingPausedByPersistenceFailure: _pausedByPersistenceFailure,
+                UnprotectedSliceCount: sessions.Count,
+                UnprotectedActiveSeconds: sessions.Sum(s => (long)Math.Max(0, s.ActiveSeconds)),
+                WarningMessage: detail));
+        }
+
         MindTrackLogger.Error("Tracking", "RuntimeJournal", $"Database flush failed and recovery journal write failed: {detail}");
         return baseResult with
         {
@@ -950,6 +1233,15 @@ public sealed class UsageTrackingEngine : IUsageTracker
                 ? detail
                 : $"{baseResult.ErrorMessage} (Journal: {detail})"
         };
+    }
+
+    private void UpdatePersistenceHealth(PersistenceHealthStatus next)
+    {
+        if (next == _persistenceHealth)
+            return;
+
+        _persistenceHealth = next;
+        PersistenceHealthChanged?.Invoke(this, next);
     }
 
     private async Task ReplayRecoveryJournalAsync(CancellationToken ct)
@@ -972,38 +1264,52 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
         try
         {
-            var resolvedByExe = new Dictionary<string, AppRecord>(StringComparer.OrdinalIgnoreCase);
+            var resolvedByIdentity = new Dictionary<string, AppRecord>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in entries)
             {
-                if (!resolvedByExe.ContainsKey(entry.ExecutableName))
+                var identityKey = !string.IsNullOrWhiteSpace(entry.IdentityKey)
+                    ? entry.IdentityKey
+                    : AppIdentityHelper.ComputeIdentityKey(entry.ExecutableName, entry.ExecutablePath, entry.PackageFamilyName);
+                if (!resolvedByIdentity.ContainsKey(identityKey))
                 {
-                    if (_appCache.TryGetValue(entry.ExecutableName, out var cached))
+                    if (_appCache.TryGetValue(identityKey, out var cached))
                     {
-                        resolvedByExe[entry.ExecutableName] = cached;
+                        resolvedByIdentity[identityKey] = cached;
                     }
                     else
                     {
                         var cat = entry.Category != AppCategory.Neutral
                             ? entry.Category
                             : AppCategorizer.GetDefaultCategory(entry.ExecutableName);
+                        var pfn = entry.PackageFamilyName ?? ExtractPackageFamilyFromIdentityKey(identityKey);
                         var app = await _usageRepository.UpsertApplicationAsync(
                             entry.ExecutableName,
                             entry.DisplayName,
                             entry.ExecutablePath,
                             cat,
                             entry.EndUtc,
+                            pfn,
                             ct).ConfigureAwait(false);
-                        _appCache[app.ExecutableName] = app;
-                        resolvedByExe[entry.ExecutableName] = app;
+                        app.PackageFamilyName ??= AppIdentityHelper.NormalizePackageFamilyName(pfn);
+                        _appCache[app.EffectiveIdentityKey] = app;
+                        resolvedByIdentity[identityKey] = app;
                     }
                 }
             }
 
             var sessions = entries
-                .Where(e => resolvedByExe.ContainsKey(e.ExecutableName))
                 .Select(e =>
                 {
-                    var app = resolvedByExe[e.ExecutableName];
+                    var key = !string.IsNullOrWhiteSpace(e.IdentityKey)
+                        ? e.IdentityKey
+                        : AppIdentityHelper.ComputeIdentityKey(e.ExecutableName, e.ExecutablePath, e.PackageFamilyName);
+                    return (Entry: e, Key: key);
+                })
+                .Where(x => resolvedByIdentity.ContainsKey(x.Key))
+                .Select(x =>
+                {
+                    var app = resolvedByIdentity[x.Key];
+                    var e = x.Entry;
                     return new UsageSession
                     {
                         SessionGroupId = e.SessionGroupId,
@@ -1011,6 +1317,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
                         ExecutableName = app.ExecutableName,
                         DisplayName = app.DisplayName,
                         ExecutablePath = app.ExecutablePath,
+                        PackageFamilyName = app.PackageFamilyName ?? e.PackageFamilyName,
+                        IdentityKey = app.EffectiveIdentityKey,
                         Category = app.Category,
                         StartUtc = e.StartUtc,
                         EndUtc = e.EndUtc,
@@ -1046,14 +1354,107 @@ public sealed class UsageTrackingEngine : IUsageTracker
         }
     }
 
+    private async Task<List<UsageSession>> RebindMissingAppsForSessionsAsync(
+        IReadOnlyList<SessionTimeAccumulator.PendingCommitItem> items,
+        CancellationToken ct)
+    {
+        _appCache.Clear();
+        var byKey = new Dictionary<string, AppRecord>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in items)
+        {
+            var app = item.Slice.App;
+            var key = app.EffectiveIdentityKey;
+            if (!byKey.TryGetValue(key, out var rebound))
+            {
+                var pfn = app.PackageFamilyName ?? ExtractPackageFamilyFromIdentityKey(key);
+                rebound = await _usageRepository.UpsertApplicationAsync(
+                    app.ExecutableName,
+                    app.DisplayName,
+                    app.ExecutablePath,
+                    app.Category,
+                    item.Snapshot.EndUtc,
+                    pfn,
+                    ct).ConfigureAwait(false);
+                rebound.PackageFamilyName ??= AppIdentityHelper.NormalizePackageFamilyName(pfn);
+                _appCache[rebound.EffectiveIdentityKey] = rebound;
+                byKey[key] = rebound;
+            }
+        }
+
+        await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            foreach (var item in items)
+            {
+                if (byKey.TryGetValue(item.Slice.App.EffectiveIdentityKey, out var rebound))
+                    item.Slice.UpdateAppRecord(rebound);
+            }
+
+            return items.Select(i => i.Slice.ToSessionSnapshot()).ToList();
+        }
+        finally
+        {
+            _stateLock.Release();
+        }
+    }
+
+    private static string? ExtractPackageFamilyFromIdentityKey(string? identityKey)
+    {
+        if (string.IsNullOrWhiteSpace(identityKey) ||
+            !identityKey.StartsWith("pkg:", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var pipe = identityKey.IndexOf('|');
+        return pipe > 4 ? identityKey[4..pipe] : null;
+    }
+
+    private static bool IsForeignKeyConstraintException(Exception ex)
+    {
+        if (ex is DbException dbEx)
+        {
+            var codeProp = dbEx.GetType().GetProperty("SqliteErrorCode");
+            var sqliteCode = codeProp?.GetValue(dbEx) is int c ? c : dbEx.ErrorCode;
+            return sqliteCode == 19;
+        }
+        return false;
+    }
+
+    private static bool IsDiskFullException(Exception ex)
+    {
+        if (ex is DbException dbEx)
+        {
+            var codeProp = dbEx.GetType().GetProperty("SqliteErrorCode");
+            var sqliteCode = codeProp?.GetValue(dbEx) is int c ? c : dbEx.ErrorCode;
+            if (sqliteCode == 13)
+                return true;
+        }
+
+        if (ex is IOException ioEx)
+        {
+            const int hrDiskFull = unchecked((int)0x80070070);
+            const int hrHandleDiskFull = unchecked((int)0x80070027);
+            if (ioEx.HResult == hrDiskFull || ioEx.HResult == hrHandleDiskFull)
+                return true;
+        }
+
+        return IsDiskFullMessageOrError(ex.Message);
+    }
+
+    private static bool IsDiskFullMessageOrError(string? message) =>
+        !string.IsNullOrWhiteSpace(message) &&
+        (message.Contains("disk is full", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("not enough space", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("SQLITE_FULL", StringComparison.OrdinalIgnoreCase));
+
     private static bool IsTransientPersistenceException(Exception ex)
     {
         if (ex is DbException dbEx)
         {
             var codeProp = dbEx.GetType().GetProperty("SqliteErrorCode");
             var sqliteCode = codeProp?.GetValue(dbEx) is int c ? c : dbEx.ErrorCode;
-            // SQLITE_FULL (13), SQLITE_READONLY (8), SQLITE_CORRUPT (11), SQLITE_CANTOPEN (14), SQLITE_AUTH (23), SQLITE_NOTADB (26) are permanent.
-            return sqliteCode is not (8 or 11 or 13 or 14 or 23 or 26);
+            // SQLITE_FULL (13), SQLITE_READONLY (8), SQLITE_CORRUPT (11), SQLITE_CANTOPEN (14), SQLITE_CONSTRAINT (19), SQLITE_AUTH (23), SQLITE_NOTADB (26) are permanent.
+            return sqliteCode is not (8 or 11 or 13 or 14 or 19 or 23 or 26);
         }
 
         if (ex is IOException ioEx)
@@ -1288,24 +1689,40 @@ public sealed class UsageTrackingEngine : IUsageTracker
     public async Task<long> GetTodayTotalActiveSecondsAsync(DateOnly date, CancellationToken ct = default)
     {
         var todayRows = await _usageRepository.GetDailyUsageAsync(date, ct).ConfigureAwait(false);
+        var allApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
+        var excludedIds = allApps.Where(a => a.IsExcluded).Select(a => a.Id).ToHashSet();
+
         var persisted = todayRows.Sum(r => r.TotalActiveSeconds);
-        var live = _accumulator.GetUnflushedLiveDeltas(date).Sum(d => d.ActiveSeconds);
+        var live = _accumulator.GetUnflushedLiveDeltas(date)
+            .Where(d => !excludedIds.Contains(d.AppId))
+            .Sum(d => d.ActiveSeconds);
         return Math.Max(0, persisted + live);
     }
 
     public async Task<IReadOnlyDictionary<string, long>> GetTodayActiveSecondsByAppAsync(DateOnly date, CancellationToken ct = default)
     {
         var rows = await _usageRepository.GetDailyUsageAsync(date, ct).ConfigureAwait(false);
+        var allApps = await _usageRepository.GetAllApplicationsAsync(ct).ConfigureAwait(false);
+        var excludedIds = allApps.Where(a => a.IsExcluded).Select(a => a.Id).ToHashSet();
         var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var row in rows)
         {
+            var identityKey = AppIdentityHelper.ComputeIdentityKey(row.ExecutableName, row.ExecutablePath);
+            map[identityKey] = map.GetValueOrDefault(identityKey) + row.TotalActiveSeconds;
             map[row.ExecutableName] = map.GetValueOrDefault(row.ExecutableName) + row.TotalActiveSeconds;
         }
 
         var liveDeltas = _accumulator.GetUnflushedLiveDeltas(date);
         foreach (var delta in liveDeltas)
         {
+            if (excludedIds.Contains(delta.AppId))
+                continue;
+
+            var identityKey = !string.IsNullOrWhiteSpace(delta.IdentityKey)
+                ? delta.IdentityKey
+                : AppIdentityHelper.ComputeIdentityKey(delta.ExecutableName, delta.ExecutablePath, delta.PackageFamilyName);
+            map[identityKey] = Math.Max(0, map.GetValueOrDefault(identityKey) + delta.ActiveSeconds);
             map[delta.ExecutableName] = Math.Max(0, map.GetValueOrDefault(delta.ExecutableName) + delta.ActiveSeconds);
         }
 
@@ -1344,6 +1761,22 @@ public sealed class UsageTrackingEngine : IUsageTracker
             }
         }
     }
+
+    internal Task EvaluateStepForTestAsync(
+        DateTimeOffset wallNowUtc,
+        long monotonicTicks,
+        bool hasAppOverride,
+        ForegroundAppInfo? appOverride,
+        bool flushImmediately = false,
+        bool isBoundary = false) =>
+        EnqueueEvaluateCapturedAsync(
+            wallNowUtc,
+            monotonicTicks,
+            hasAppOverride,
+            appOverride,
+            flushImmediately,
+            bypassStoppingCheck: false,
+            isBoundary: isBoundary);
 
     internal async Task RunBackgroundStepAsync(DateTimeOffset wallNow, long monoNow, CancellationToken ct = default)
     {
@@ -1387,7 +1820,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
             hasReconciledApp,
             reconciledApp,
             flushImmediately: flushDue,
-            bypassStoppingCheck: false).ConfigureAwait(false);
+            bypassStoppingCheck: false,
+            isBoundary: flushDue).ConfigureAwait(false);
     }
 
     private void OnHookFaulted(object? sender, string reason)
@@ -1395,38 +1829,97 @@ public sealed class UsageTrackingEngine : IUsageTracker
         _hookFaulted = true;
         Volatile.Write(ref _lastHookRetryMono, Stopwatch.GetTimestamp());
         MindTrackLogger.Warning("Tracking", "HookFaulted", $"Foreground hook fault reported ({reason}); entering fallback recovery mode.");
-        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: false, bypassStoppingCheck: false);
+        ObserveBackgroundFault(EnqueueStateEventAsync(
+            static () => { },
+            hasAppOverride: false,
+            appOverride: null,
+            flushImmediately: false,
+            isBoundary: false));
     }
 
     private void OnForegroundChanged(object? sender, ForegroundAppInfo? app)
     {
         Volatile.Write(ref _lastReconcileMono, Stopwatch.GetTimestamp());
         CurrentAppChanged?.Invoke(this, app);
-        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: true, appOverride: app, flushImmediately: false, bypassStoppingCheck: false);
+        ObserveBackgroundFault(EnqueueStateEventAsync(
+            static () => { },
+            hasAppOverride: true,
+            appOverride: app,
+            flushImmediately: false,
+            isBoundary: false));
     }
 
     private void OnSessionLockChanged(object? sender, bool isLocked)
     {
-        _isLocked = isLocked;
-        _ = EnqueueEvaluateCapturedAsync(DateTimeOffset.UtcNow, Stopwatch.GetTimestamp(), hasAppOverride: false, appOverride: null, flushImmediately: isLocked, bypassStoppingCheck: false);
+        ObserveBackgroundFault(EnqueueStateEventAsync(
+            () => _isLocked = isLocked,
+            hasAppOverride: false,
+            appOverride: null,
+            flushImmediately: isLocked,
+            isBoundary: true));
     }
 
     private void OnPowerStateChanged(object? sender, bool isSuspended)
     {
-        _isSuspended = isSuspended;
-        var now = DateTimeOffset.UtcNow;
-        var ticks = Stopwatch.GetTimestamp();
         if (!isSuspended)
         {
-            TimeZoneInfo.ClearCachedData();
-            _accumulator.ResetMonotonicAnchor(now, ticks);
             var resumedApp = _foregroundMonitor.GetCurrentForegroundApp();
-            _ = EnqueueEvaluateCapturedAsync(now, ticks, hasAppOverride: true, appOverride: resumedApp, flushImmediately: false, bypassStoppingCheck: false);
+            ObserveBackgroundFault(EnqueueStateEventAsync(
+                () => _isSuspended = false,
+                hasAppOverride: true,
+                appOverride: resumedApp,
+                flushImmediately: false,
+                isBoundary: true,
+                resetAnchorBeforeAdvance: true));
         }
         else
         {
-            _ = EnqueueEvaluateCapturedAsync(now, ticks, hasAppOverride: false, appOverride: null, flushImmediately: true, bypassStoppingCheck: false);
+            ObserveBackgroundFault(EnqueueStateEventAsync(
+                () => _isSuspended = true,
+                hasAppOverride: false,
+                appOverride: null,
+                flushImmediately: true,
+                isBoundary: true));
         }
+    }
+
+    private Task EnqueueStateEventAsync(
+        Action mutateFlags,
+        bool hasAppOverride,
+        ForegroundAppInfo? appOverride,
+        bool flushImmediately,
+        bool isBoundary,
+        bool resetAnchorBeforeAdvance = false)
+    {
+        lock (_evalChainSync)
+        {
+            mutateFlags();
+            return EnqueueEvaluateLockedAsync(
+                DateTimeOffset.UtcNow,
+                Stopwatch.GetTimestamp(),
+                hasAppOverride,
+                appOverride,
+                flushImmediately,
+                bypassStoppingCheck: false,
+                isBoundary,
+                resetAnchorBeforeAdvance);
+        }
+    }
+
+    private static void ObserveBackgroundFault(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            if (task.IsFaulted)
+                _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private Task EnqueueEvaluateCapturedAsync(
@@ -1435,86 +1928,446 @@ public sealed class UsageTrackingEngine : IUsageTracker
         bool hasAppOverride,
         ForegroundAppInfo? appOverride,
         bool flushImmediately,
-        bool bypassStoppingCheck)
+        bool bypassStoppingCheck,
+        bool isBoundary = false,
+        bool resetAnchorBeforeAdvance = false)
     {
         lock (_evalChainSync)
         {
-            if (_disposed || (_stopping && !bypassStoppingCheck))
-                return Task.CompletedTask;
-
-            _evalChain = _evalChain.ContinueWith(
-                _ => SafeEvaluateAndFlushAsync(wallNowUtc, monotonicTicks, hasAppOverride, appOverride, flushImmediately),
-                CancellationToken.None,
-                TaskContinuationOptions.None,
-                TaskScheduler.Default).Unwrap();
-            return _evalChain;
+            return EnqueueEvaluateLockedAsync(
+                wallNowUtc,
+                monotonicTicks,
+                hasAppOverride,
+                appOverride,
+                flushImmediately,
+                bypassStoppingCheck,
+                isBoundary,
+                resetAnchorBeforeAdvance);
         }
     }
 
-    private async Task SafeEvaluateAndFlushAsync(
+    private Task EnqueueEvaluateLockedAsync(
         DateTimeOffset wallNowUtc,
         long monotonicTicks,
         bool hasAppOverride,
         ForegroundAppInfo? appOverride,
-        bool flushImmediately)
+        bool flushImmediately,
+        bool bypassStoppingCheck,
+        bool isBoundary,
+        bool resetAnchorBeforeAdvance)
     {
-        if (_disposed || _stopping)
-            return;
+        var isCritical = flushImmediately || isBoundary;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        try
+        if (_disposed || _evalQueueStopping || (_stopping && !bypassStoppingCheck))
+            return Task.FromCanceled(new CancellationToken(true));
+
+        if (!_evalQueueAccepting)
         {
-            if (hasAppOverride)
-                _latestForeground = appOverride;
+            _evalQueueAccepting = true;
+            _evalConsumerTask = Task.Run(RunEvalConsumerLoopAsync);
+        }
 
-            var evalCt = _evalCancelCts?.Token ?? CancellationToken.None;
-            var requiresAdjustmentFlush = await EvaluateStateAsync(wallNowUtc, monotonicTicks, evalCt).ConfigureAwait(false);
-            if ((flushImmediately || requiresAdjustmentFlush) && !_stopping && !_disposed)
+        var capturedSuspended = _isSuspended;
+        var capturedLocked = _isLocked;
+        var capturedPaused = _isPaused;
+        var capturedOnBreak = _isOnBreak;
+        var capturedBreakEnd = _breakEndsAtUtc;
+
+        // Fast-path coalesce consecutive redundant non-critical ticks without losing completion propagation.
+        if (!isCritical && !hasAppOverride &&
+            _evalQueue.Last is { } tailNode &&
+            !tailNode.Value.IsCritical && !tailNode.Value.HasAppOverride)
+        {
+            var replacement = new EvaluationWorkItem(
+                wallNowUtc,
+                monotonicTicks,
+                hasAppOverride: false,
+                appOverride: null,
+                flushImmediately: false,
+                isStateBoundary: false,
+                resetAnchorBeforeAdvance: resetAnchorBeforeAdvance || tailNode.Value.ResetAnchorBeforeAdvance,
+                capturedSuspended,
+                capturedLocked,
+                capturedPaused,
+                capturedOnBreak,
+                capturedBreakEnd,
+                completion,
+                coalescedFromCount: tailNode.Value.CoalescedFromCount + 1);
+            MergeCompletionLinks(tailNode.Value, replacement);
+            tailNode.Value = replacement;
+            Interlocked.Increment(ref _evalCoalescedCount);
+            Interlocked.Increment(ref _evalDroppedNonCriticalCount);
+            return completion.Task;
+        }
+
+        if (_evalQueue.Count >= MaxEvalQueueCapacity)
+        {
+            // Always prefer evicting/coalescing ordinary updates rather than touching critical tracking boundaries.
+            var evictNode = FindOldestCoalescibleNode(_evalQueue);
+            if (evictNode is not null)
             {
-                await FlushPendingAsync(evalCt).ConfigureAwait(false);
+                var evicted = evictNode.Value;
+                _evalQueue.Remove(evictNode);
+
+                var effectiveHasApp = hasAppOverride || evicted.HasAppOverride;
+                var effectiveApp = hasAppOverride ? appOverride : evicted.AppOverride;
+                var item = new EvaluationWorkItem(
+                    wallNowUtc,
+                    monotonicTicks,
+                    effectiveHasApp,
+                    effectiveApp,
+                    flushImmediately,
+                    isBoundary,
+                    resetAnchorBeforeAdvance || evicted.ResetAnchorBeforeAdvance,
+                    capturedSuspended,
+                    capturedLocked,
+                    capturedPaused,
+                    capturedOnBreak,
+                    capturedBreakEnd,
+                    completion,
+                    coalescedFromCount: evicted.CoalescedFromCount + 1);
+                MergeCompletionLinks(evicted, item);
+
+                Interlocked.Increment(ref _evalCoalescedCount);
+                Interlocked.Increment(ref _evalDroppedNonCriticalCount);
+                _evalQueue.AddLast(item);
+                _evalQueueSignal.Release();
+                return completion.Task;
+            }
+
+            // Queue contains ONLY critical boundary items at capacity.
+            if (!isCritical)
+            {
+                // Never drop or delay critical events for an ordinary tick; coalesce onto tail critical item if safe.
+                if (!hasAppOverride && _evalQueue.Last is { } lastCritical)
+                {
+                    AttachFollowerCompletion(lastCritical.Value, completion);
+                    Interlocked.Increment(ref _evalCoalescedCount);
+                    Interlocked.Increment(ref _evalDroppedNonCriticalCount);
+                    return completion.Task;
+                }
+
+                // Ordinary foreground change while queue is saturated with critical events:
+                // fail/drop with explicit observability rather than evicting any critical boundary.
+                Interlocked.Increment(ref _evalDroppedNonCriticalCount);
+                return Task.FromException(new InvalidOperationException("Evaluation queue saturated with critical events; ordinary update dropped."));
+            }
+
+            // Critical boundary event: admit up to reserved critical ceiling to prevent boundary loss.
+            if (_evalQueue.Count >= MaxEvalQueueCapacity + MaxCriticalQueueReserve)
+            {
+                Interlocked.Increment(ref _evalCriticalOverflowCount);
+                MindTrackLogger.Warning("Tracking", "EvalQueueOverflow", $"Critical evaluation queue exceeded hard limit ({MaxEvalQueueCapacity + MaxCriticalQueueReserve}).");
+                return Task.FromException(new InvalidOperationException("Critical evaluation queue capacity exceeded."));
             }
         }
-        catch (Exception ex)
+
+        _evalQueue.AddLast(new EvaluationWorkItem(
+            wallNowUtc,
+            monotonicTicks,
+            hasAppOverride,
+            appOverride,
+            flushImmediately,
+            isBoundary,
+            resetAnchorBeforeAdvance,
+            capturedSuspended,
+            capturedLocked,
+            capturedPaused,
+            capturedOnBreak,
+            capturedBreakEnd,
+            completion));
+        _evalQueueSignal.Release();
+        return completion.Task;
+    }
+
+    private static LinkedListNode<EvaluationWorkItem>? FindOldestCoalescibleNode(LinkedList<EvaluationWorkItem> queue)
+    {
+        LinkedListNode<EvaluationWorkItem>? oldestNonApp = null;
+        LinkedListNode<EvaluationWorkItem>? oldestNonCritical = null;
+
+        for (var cur = queue.First; cur is not null; cur = cur.Next)
         {
-            MindTrackLogger.Error("Tracking", "EventEvaluate", "Failed evaluating tracking state from OS event.", ex);
-            UpdateReportedState(TrackingState.Recovering);
+            if (cur.Value.IsCritical)
+                continue;
+
+            if (!cur.Value.HasAppOverride)
+            {
+                oldestNonApp = cur;
+                break;
+            }
+
+            oldestNonCritical ??= cur;
+        }
+
+        return oldestNonApp ?? oldestNonCritical;
+    }
+
+    private static void MergeCompletionLinks(EvaluationWorkItem source, EvaluationWorkItem target)
+    {
+        AttachFollowerCompletion(target, source.Completion);
+        if (source.LinkedCompletions is null)
+            return;
+
+        foreach (var tcs in source.LinkedCompletions)
+        {
+            AttachFollowerCompletion(target, tcs);
         }
     }
 
-    private async Task<bool> EvaluateStateAsync(DateTimeOffset nowUtc, long monotonicTicks, CancellationToken ct)
+    private static void AttachFollowerCompletion(EvaluationWorkItem target, TaskCompletionSource follower)
+    {
+        var list = target.EnsureLinkedCompletions();
+        if (list.Count < MaxCoalescedLinksPerWorkItem)
+        {
+            list.Add(follower);
+        }
+        else
+        {
+            // Keep bounded memory if an extraordinary flood occurs: mark ancient follower as canceled/superseded.
+            follower.TrySetCanceled();
+        }
+    }
+
+    private static void CompleteWorkItemSuccess(EvaluationWorkItem item)
+    {
+        item.Completion.TrySetResult();
+        if (item.LinkedCompletions is null)
+            return;
+
+        foreach (var linked in item.LinkedCompletions)
+            linked.TrySetResult();
+    }
+
+    private static void CompleteWorkItemException(EvaluationWorkItem item, Exception ex)
+    {
+        item.Completion.TrySetException(ex);
+        if (item.LinkedCompletions is null)
+            return;
+
+        foreach (var linked in item.LinkedCompletions)
+            linked.TrySetException(ex);
+    }
+
+    private static void CancelWorkItem(EvaluationWorkItem item, CancellationToken token = default)
+    {
+        if (token.CanBeCanceled)
+        {
+            item.Completion.TrySetCanceled(token);
+            if (item.LinkedCompletions is not null)
+            {
+                foreach (var linked in item.LinkedCompletions)
+                    linked.TrySetCanceled(token);
+            }
+        }
+        else
+        {
+            item.Completion.TrySetCanceled();
+            if (item.LinkedCompletions is not null)
+            {
+                foreach (var linked in item.LinkedCompletions)
+                    linked.TrySetCanceled();
+            }
+        }
+    }
+
+    private async Task RunEvalConsumerLoopAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                await _evalQueueSignal.WaitAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+
+            EvaluationWorkItem? work = null;
+            lock (_evalChainSync)
+            {
+                if (_evalQueue.First is { } first)
+                {
+                    work = first.Value;
+                    _evalQueue.RemoveFirst();
+                }
+                else if (_evalQueueStopping || _stopping || _disposed)
+                {
+                    break;
+                }
+            }
+
+            if (work is null)
+                continue;
+
+            var evalCt = _evalCancelCts?.Token ?? CancellationToken.None;
+            InEvalConsumer.Value = true;
+            try
+            {
+                await ExecuteWorkItemAsync(work, evalCt).ConfigureAwait(false);
+                CompleteWorkItemSuccess(work);
+            }
+            catch (OperationCanceledException)
+            {
+                CancelWorkItem(work, evalCt);
+            }
+            catch (Exception ex)
+            {
+                MindTrackLogger.Error("Tracking", "EventEvaluate", "Failed evaluating tracking state from OS event.", ex);
+                if (_reportedState != TrackingState.Error && !_pausedByPersistenceFailure && _consecutiveFlushFailures < 3)
+                    UpdateReportedState(TrackingState.Recovering);
+                CompleteWorkItemException(work, ex);
+            }
+            finally
+            {
+                InEvalConsumer.Value = false;
+            }
+
+            lock (_evalChainSync)
+            {
+                if (_evalQueue.Count == 0 && (_evalQueueStopping || _stopping || _disposed))
+                    break;
+            }
+        }
+    }
+
+    private sealed class EvaluationWorkItem
+    {
+        public EvaluationWorkItem(
+            DateTimeOffset wallNowUtc,
+            long monotonicTicks,
+            bool hasAppOverride,
+            ForegroundAppInfo? appOverride,
+            bool flushImmediately,
+            bool isStateBoundary,
+            bool resetAnchorBeforeAdvance,
+            bool capturedIsSuspended,
+            bool capturedIsLocked,
+            bool capturedIsPaused,
+            bool capturedIsOnBreak,
+            DateTimeOffset? capturedBreakEndsAtUtc,
+            TaskCompletionSource completion,
+            int coalescedFromCount = 0)
+        {
+            WallNowUtc = wallNowUtc;
+            MonotonicTicks = monotonicTicks;
+            HasAppOverride = hasAppOverride;
+            AppOverride = appOverride;
+            FlushImmediately = flushImmediately;
+            IsStateBoundary = isStateBoundary;
+            ResetAnchorBeforeAdvance = resetAnchorBeforeAdvance;
+            CapturedIsSuspended = capturedIsSuspended;
+            CapturedIsLocked = capturedIsLocked;
+            CapturedIsPaused = capturedIsPaused;
+            CapturedIsOnBreak = capturedIsOnBreak;
+            CapturedBreakEndsAtUtc = capturedBreakEndsAtUtc;
+            Completion = completion;
+            CoalescedFromCount = coalescedFromCount;
+        }
+
+        public DateTimeOffset WallNowUtc { get; }
+        public long MonotonicTicks { get; }
+        public bool HasAppOverride { get; }
+        public ForegroundAppInfo? AppOverride { get; }
+        public bool FlushImmediately { get; }
+        public bool IsStateBoundary { get; }
+        public bool ResetAnchorBeforeAdvance { get; }
+        public bool CapturedIsSuspended { get; }
+        public bool CapturedIsLocked { get; }
+        public bool CapturedIsPaused { get; }
+        public bool CapturedIsOnBreak { get; }
+        public DateTimeOffset? CapturedBreakEndsAtUtc { get; }
+        public bool IsCritical => FlushImmediately || IsStateBoundary || ResetAnchorBeforeAdvance;
+        public TaskCompletionSource Completion { get; }
+        public int CoalescedFromCount { get; }
+        public List<TaskCompletionSource>? LinkedCompletions { get; private set; }
+
+        public List<TaskCompletionSource> EnsureLinkedCompletions() =>
+            LinkedCompletions ??= [];
+    }
+
+    private async Task ExecuteWorkItemAsync(EvaluationWorkItem work, CancellationToken evalCt)
+    {
+        if (_disposed || _stopping)
+            throw new OperationCanceledException(evalCt);
+
+        if (work.HasAppOverride)
+            _latestForeground = work.AppOverride;
+
+        var evalTask = EvaluateStateAsync(work, evalCt);
+        _inFlightStateEvalTask = evalTask;
+        bool requiresAdjustmentFlush;
+        try
+        {
+            requiresAdjustmentFlush = await evalTask.ConfigureAwait(false);
+        }
+        finally
+        {
+            if (ReferenceEquals(_inFlightStateEvalTask, evalTask))
+                _inFlightStateEvalTask = null;
+        }
+        if ((work.FlushImmediately || requiresAdjustmentFlush) && !_stopping && !_disposed)
+        {
+            var flushResult = await FlushPendingWithResultAsync(evalCt).ConfigureAwait(false);
+            if (flushResult.Status == FlushStatus.Canceled)
+                throw new OperationCanceledException(evalCt);
+
+            if (!flushResult.IsSuccess && flushResult.Status != FlushStatus.Empty)
+                throw new InvalidOperationException(flushResult.ErrorMessage ?? $"Pending usage flush failed with status {flushResult.Status}.");
+        }
+    }
+
+    private async Task<bool> EvaluateStateAsync(EvaluationWorkItem work, CancellationToken ct)
     {
         if (_disposed)
             return false;
 
+        var nowUtc = work.WallNowUtc;
+        var monotonicTicks = work.MonotonicTicks;
         TrackingState targetState;
         var shouldFlushAfterTransition = false;
 
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (work.ResetAnchorBeforeAdvance)
+            {
+                TimeZoneInfo.ClearCachedData();
+                _accumulator.ResetMonotonicAnchor(nowUtc, monotonicTicks);
+            }
+
             AppRecord? appRecord = null;
             var settingsSnapshot = _settings;
             var prevAccumulatorState = _accumulator.State;
             var idleThreshold = TimeSpan.FromSeconds(Math.Max(15, settingsSnapshot.IdleThresholdSeconds));
             IdleEvaluation? idleEval = null;
 
-            if (_isSuspended)
+            if (work.CapturedIsSuspended)
             {
                 targetState = TrackingState.Suspended;
             }
-            else if (_isLocked)
+            else if (work.CapturedIsLocked)
             {
                 targetState = TrackingState.Locked;
             }
-            else if (_isPaused)
+            else if (work.CapturedIsPaused)
             {
                 targetState = TrackingState.Paused;
             }
-            else if (_isOnBreak)
+            else if (_pausedByPersistenceFailure)
             {
-                if (_breakEndsAtUtc is DateTimeOffset breakEnd && nowUtc >= breakEnd)
+                targetState = TrackingState.Error;
+            }
+            else if (work.CapturedIsOnBreak)
+            {
+                if (work.CapturedBreakEndsAtUtc is DateTimeOffset breakEnd && nowUtc >= breakEnd)
                 {
-                    _isOnBreak = false;
-                    _breakEndsAtUtc = null;
+                    lock (_evalChainSync)
+                    {
+                        _isOnBreak = false;
+                        _breakEndsAtUtc = null;
+                    }
                     _latestForeground ??= _foregroundMonitor.GetCurrentForegroundApp();
                     var fgAfterBreak = _latestForeground;
                     if (fgAfterBreak is not null)
@@ -1602,7 +2455,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
             _hookFaulted = true;
         }
 
-        var effectiveUiState = _consecutiveFlushFailures >= 3
+        var effectiveUiState = _pausedByPersistenceFailure || _consecutiveFlushFailures >= 3
             ? TrackingState.Error
             : targetState == TrackingState.Unknown
                 ? TrackingState.Unknown
@@ -1625,7 +2478,8 @@ public sealed class UsageTrackingEngine : IUsageTracker
 
     private async Task<AppRecord> EnsureAppRecordAsync(ForegroundAppInfo info, CancellationToken ct)
     {
-        if (_appCache.TryGetValue(info.ExecutableName, out var cached))
+        var identityKey = info.EffectiveIdentityKey;
+        if (_appCache.TryGetValue(identityKey, out var cached))
             return cached;
 
         var defaultCategory = AppCategorizer.GetDefaultCategory(info.ExecutableName);
@@ -1635,9 +2489,11 @@ public sealed class UsageTrackingEngine : IUsageTracker
             info.ExecutablePath,
             defaultCategory,
             info.ObservedUtc,
+            info.PackageFamilyName,
             ct).ConfigureAwait(false);
 
-        _appCache[record.ExecutableName] = record;
+        record.PackageFamilyName ??= AppIdentityHelper.NormalizePackageFamilyName(info.PackageFamilyName);
+        _appCache[record.EffectiveIdentityKey] = record;
         return record;
     }
 
@@ -1646,7 +2502,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
         if (a is null && b is null) return true;
         if (a is null || b is null) return false;
         return a.ProcessId == b.ProcessId &&
-               string.Equals(a.ExecutableName, b.ExecutableName, StringComparison.OrdinalIgnoreCase);
+               string.Equals(a.EffectiveIdentityKey, b.EffectiveIdentityKey, StringComparison.OrdinalIgnoreCase);
     }
 
     public ValueTask DisposeAsync()
@@ -1668,7 +2524,10 @@ public sealed class UsageTrackingEngine : IUsageTracker
         if (_disposed)
             return;
 
-        await StopWithResultAsync().ConfigureAwait(false);
+        if (!(_stopAttempted && !_started && _backgroundWorkUnsafeToDispose))
+        {
+            await StopWithResultAsync().ConfigureAwait(false);
+        }
         _disposed = true;
         if (_ownsSettingsService && _settingsService is IDisposable disposableSettings)
         {
@@ -1678,6 +2537,7 @@ public sealed class UsageTrackingEngine : IUsageTracker
         // Only dispose synchronization primitives when no timed-out background tasks remain in flight.
         if (!_backgroundWorkUnsafeToDispose)
         {
+            _evalQueueSignal.Dispose();
             _flushLock.Dispose();
             _stateLock.Dispose();
             _lifecycleLock.Dispose();

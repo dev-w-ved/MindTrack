@@ -12,6 +12,8 @@ using MindTrack.Intelligence;
 using MindTrack.Intelligence.Analytics;
 using MindTrack.Intelligence.Predictions;
 using MindTrack.Intelligence.WellbeingScore;
+using MindTrack.Tracking.ForegroundMonitor;
+using MindTrack.Tracking.ProcessMonitor;
 using MindTrack.Tracking.SessionManager;
 using Xunit;
 
@@ -760,6 +762,208 @@ public sealed class Phase3TrackingAndLifecycleTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(res.ErrorMessage));
     }
 
+    [Fact]
+    public void Win32EventHost_StopAndDispose_CompletesRapidlyWithoutLockJoinStall()
+    {
+        using var host = new Win32EventHost(new WindowProcessResolver());
+        _ = host.TryStart(out _);
+
+        var sw = Stopwatch.StartNew();
+        host.Stop();
+        host.Dispose();
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1500), $"Win32EventHost.Stop()/Dispose() stalled: {sw.Elapsed}");
+    }
+
+    [Fact]
+    public void Win32EventHost_WhenForegroundHookFails_KeepsSystemEventsActiveAndRecoversCleanly()
+    {
+        using var host = new Win32EventHost(new WindowProcessResolver())
+        {
+            InstallHookOverrideForTest = () => IntPtr.Zero
+        };
+
+        var fgOk = host.TryStart(out var hookErr);
+        Assert.False(fgOk);
+        Assert.False(string.IsNullOrWhiteSpace(hookErr));
+        Assert.False(host.IsHookActive);
+        Assert.True(host.IsSystemEventsActive);
+
+        // ISystemEventMonitor.Start() must not throw merely because foreground WinEvent hook failed.
+        ((ISystemEventMonitor)host).Start();
+        Assert.True(host.IsSystemEventsActive);
+
+        // Hook recovery reuses the live window loop cleanly without tearing down system monitoring.
+        host.InstallHookOverrideForTest = () => new IntPtr(0x1234);
+        var recoveredOk = host.TryStart(out var recErr);
+        Assert.True(recoveredOk, recErr);
+        Assert.True(host.IsHookActive);
+        Assert.True(host.IsSystemEventsActive);
+
+        var sw = Stopwatch.StartNew();
+        host.Stop();
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(1500));
+        Assert.False(host.IsHookActive);
+        Assert.False(host.IsSystemEventsActive);
+    }
+
+    [Fact]
+    public void Accumulator_RecoverySnapshotWithUnclosedTail_SplitsAcrossHourAndMidnightWithResidualSpans()
+    {
+        var acc = new SessionTimeAccumulator(TimeZoneInfo.Utc);
+        var app = new AppRecord { Id = 1, ExecutableName = "code.exe", DisplayName = "VS Code", Category = AppCategory.Productive };
+
+        // Start 15.6 seconds before midnight UTC, advance at 23:59:50 (9.6s active -> 9s whole, 0.6s residual active).
+        var startUtc = new DateTimeOffset(2026, 12, 25, 23, 59, 40, 400, TimeSpan.Zero);
+        long mono0 = 10_000_000;
+        acc.AdvanceMonotonic(startUtc, mono0, TrackingState.Active, app);
+
+        var tickUtc = new DateTimeOffset(2026, 12, 25, 23, 59, 50, 0, TimeSpan.Zero);
+        var mono1 = mono0 + (long)(9.6 * Stopwatch.Frequency);
+        acc.AdvanceMonotonic(tickUtc, mono1, TrackingState.Active, app);
+
+        // Now jump directly to 00:00:15 next day without an intermediate tick (25s elapsed across midnight!).
+        var shutdownUtc = new DateTimeOffset(2026, 12, 26, 0, 0, 15, 0, TimeSpan.Zero);
+        var mono2 = mono1 + (25L * Stopwatch.Frequency);
+        var recovered = acc.SnapshotAllPendingIncludingLiveForRecovery(shutdownUtc, mono2, SessionEndReason.Shutdown);
+
+        var dec25 = Assert.Single(recovered, s => s.LocalDate == "2026-12-25" && s.LocalHour == 23);
+        var dec26 = Assert.Single(recovered, s => s.LocalDate == "2026-12-26" && s.LocalHour == 0);
+
+        Assert.Equal(19, dec25.ActiveSeconds); // 9.6s (23:59:40.4..50.0) + 10s (23:59:50..24:00:00) -> 19s whole (+0.6s sub-second carried forward)
+        Assert.Equal(15, dec26.ActiveSeconds); // 15s after midnight (2026-12-26 00:00:00..15)
+        Assert.Equal(SessionEndReason.MidnightSplit, dec25.EndReason);
+        Assert.Equal(SessionEndReason.Shutdown, dec26.EndReason);
+    }
+
+    [Fact]
+    public async Task UsageTrackingEngine_BoundedEvaluationQueue_CoalescesFloodWithoutUnboundedGrowth()
+    {
+        var dbDir = Path.Combine(_tempDir, "bounded_eval_queue");
+        var options = new DatabaseOptions(Path.Combine(dbDir, "queue.db"), Path.Combine(dbDir, "bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var innerRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        await innerRepo.InitializeAsync();
+
+        var firstStalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lastFloodProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockingRepo = new BlockingPersistUsageRepository(innerRepo, TimeSpan.Zero)
+        {
+            OnUpsertAppAsync = async exe =>
+            {
+                if (string.Equals(exe, "blocker.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    firstStalled.TrySetResult();
+                    await releaseStall.Task;
+                }
+                else if (string.Equals(exe, "flood_149.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastFloodProcessed.TrySetResult();
+                }
+            }
+        };
+
+        var fg = new LocalStubForegroundMonitor
+        {
+            Current = new ForegroundAppInfo(100, "initial.exe", "Initial", null, DateTimeOffset.UtcNow)
+        };
+        await using var engine = new UsageTrackingEngine(
+            fg, new ActiveStubIdleDetector(), new LocalStubSystemMonitor(),
+            blockingRepo, settingsRepo, new Milestone1InsightsService(),
+            shutdownDeadline: TimeSpan.FromSeconds(2));
+
+        await engine.StartAsync();
+
+        // Block consumer inside EnsureAppRecordAsync on blocker.exe, then flood 150 distinct foreground events.
+        fg.RaiseChanged(new ForegroundAppInfo(101, "blocker.exe", "Blocker", null, DateTimeOffset.UtcNow));
+        await firstStalled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        for (var i = 0; i < 150; i++)
+        {
+            fg.RaiseChanged(new ForegroundAppInfo(200 + i, $"flood_{i}.exe", $"Flood {i}", null, DateTimeOffset.UtcNow));
+        }
+
+        Assert.InRange(engine.PendingEvalQueueCountForTest, 1, 64);
+        Assert.True(engine.CoalescedEvalCountForTest >= 80, $"Expected coalescing under flood, got {engine.CoalescedEvalCountForTest}");
+
+        releaseStall.TrySetResult();
+        await lastFloodProcessed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await engine.StopWithResultAsync();
+        Assert.Equal("flood_149.exe", engine.CurrentApp?.ExecutableName);
+    }
+
+    [Fact]
+    public async Task UsageTrackingEngine_WhenJournalQuotaExceeded_SurfacesHealthWarningPausesNewTrackingAndRecoversOnDbRestore()
+    {
+        var dbDir = Path.Combine(_tempDir, "journal_quota_exhaustion");
+        var options = new DatabaseOptions(Path.Combine(dbDir, "quota.db"), Path.Combine(dbDir, "bak"));
+        var factory = new SqliteConnectionFactory(options);
+        var innerRepo = new SqliteUsageRepository(factory);
+        var settingsRepo = new SqliteSettingsRepository(factory);
+        await innerRepo.InitializeAsync();
+
+        var failDb = true;
+        var toggleableRepo = new BlockingPersistUsageRepository(
+            innerRepo,
+            TimeSpan.Zero,
+            alwaysThrowOnPersist: false,
+            injectedPersistExceptionFactory: null);
+        // Use a fault wrapper controlled by failDb flag:
+        var faultRepo = new ToggleableFaultUsageRepository(innerRepo) { FailPersist = () => failDb };
+
+        var fg = new LocalStubForegroundMonitor
+        {
+            Current = new ForegroundAppInfo(1, "app_a.exe", "App A", null, DateTimeOffset.UtcNow)
+        };
+
+        var observedWarnings = new List<PersistenceHealthStatus>();
+        await using var engine = new UsageTrackingEngine(
+            fg, new ActiveStubIdleDetector(), new LocalStubSystemMonitor(),
+            faultRepo, settingsRepo, new Milestone1InsightsService(),
+            flushRetryBaseDelay: TimeSpan.FromMilliseconds(5),
+            maxRecoveryJournalBytes: 1500);
+
+        engine.PersistenceHealthChanged += (_, status) => observedWarnings.Add(status);
+        await engine.StartAsync();
+
+        // First slice fits under 1500 bytes and commits baseline Gen 1 cleanly.
+        await Task.Delay(1100);
+        fg.RaiseChanged(new ForegroundAppInfo(2, "app_b.exe", "App B", null, DateTimeOffset.UtcNow));
+        await Task.Delay(100);
+        var firstFlush = await engine.FlushPendingWithResultAsync();
+        Assert.False(firstFlush.IsSuccess);
+        Assert.True(firstFlush.JournaledToDisk);
+
+        // Accumulate several more distinct slices so total exceeds 1500-byte journal cap.
+        for (var i = 0; i < 6; i++)
+        {
+            await Task.Delay(1050);
+            fg.RaiseChanged(new ForegroundAppInfo(10 + i, $"overflow_{i}.exe", $"OverflowApp{i}WithExtraPaddingName", null, DateTimeOffset.UtcNow));
+            await Task.Delay(60);
+        }
+
+        var quotaFail = await engine.FlushPendingWithResultAsync();
+        Assert.False(quotaFail.IsSuccess);
+        Assert.False(quotaFail.JournaledToDisk);
+        Assert.True(engine.PersistenceHealth.IsJournalQuotaExceeded);
+        Assert.True(engine.PersistenceHealth.IsTrackingPausedByPersistenceFailure);
+        Assert.True(engine.PersistenceHealth.UnprotectedSliceCount > 0);
+        Assert.Equal(TrackingState.Error, engine.CurrentState);
+        Assert.Contains(observedWarnings, w => w.IsJournalQuotaExceeded);
+
+        // Restoring DB availability commits all pending + recovers from paused error state cleanly.
+        failDb = false;
+        var recoveredFlush = await engine.FlushPendingWithResultAsync();
+        Assert.Equal(FlushStatus.Persisted, recoveredFlush.Status);
+        Assert.False(engine.PersistenceHealth.IsJournalQuotaExceeded);
+        Assert.False(engine.PersistenceHealth.IsTrackingPausedByPersistenceFailure);
+        Assert.Equal(0, engine.PersistenceHealth.UnprotectedSliceCount);
+    }
+
     public void Dispose()
     {
         try
@@ -975,6 +1179,44 @@ public sealed class Phase3TrackingAndLifecycleTests : IDisposable
             if (_persistDelay > TimeSpan.Zero)
                 await Task.Delay(_persistDelay, ct);
             await _inner.PersistSessionsBatchAsync(sessions, ct);
+        }
+
+        public Task<IReadOnlyList<DailyUsageSummary>> GetDailyUsageAsync(DateOnly date, CancellationToken ct = default) => _inner.GetDailyUsageAsync(date, ct);
+        public Task<IReadOnlyList<DailyUsageSummary>> GetUsageRangeAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct = default) => _inner.GetUsageRangeAsync(fromDate, toDate, ct);
+        public Task<IReadOnlyList<DailyUsageSummary>> GetApplicationDailyHistoryAsync(long appId, DateOnly fromDate, DateOnly toDate, CancellationToken ct = default) => _inner.GetApplicationDailyHistoryAsync(appId, fromDate, toDate, ct);
+        public Task<IReadOnlyList<UsageSession>> GetSessionsForDateAsync(DateOnly date, CancellationToken ct = default) => _inner.GetSessionsForDateAsync(date, ct);
+        public Task<IReadOnlyList<HourlyActivityPoint>> GetHourlyActivityAsync(DateOnly date, CancellationToken ct = default) => _inner.GetHourlyActivityAsync(date, ct);
+        public Task<FocusSummarySnapshot> GetFocusSummaryAsync(DateOnly date, CancellationToken ct = default) => _inner.GetFocusSummaryAsync(date, ct);
+        public Task<FocusSummarySnapshot> GetFocusSummaryRangeAsync(DateOnly fromDate, DateOnly toDate, CancellationToken ct = default) => _inner.GetFocusSummaryRangeAsync(fromDate, toDate, ct);
+        public Task<string> CreateDatabaseBackupAsync(string destinationDirectory, CancellationToken ct = default) => _inner.CreateDatabaseBackupAsync(destinationDirectory, ct);
+        public Task PurgeHistoryOlderThanAsync(DateOnly cutoffDate, CancellationToken ct = default) => _inner.PurgeHistoryOlderThanAsync(cutoffDate, ct);
+        public Task DeleteAllUsageHistoryAsync(CancellationToken ct = default) => _inner.DeleteAllUsageHistoryAsync(ct);
+        public Task<long> GetDatabaseSizeBytesAsync(CancellationToken ct = default) => _inner.GetDatabaseSizeBytesAsync(ct);
+    }
+
+    private sealed class ToggleableFaultUsageRepository : IUsageRepository
+    {
+        private readonly IUsageRepository _inner;
+        public ToggleableFaultUsageRepository(IUsageRepository inner) => _inner = inner;
+        public Func<bool> FailPersist { get; set; } = () => false;
+
+        public string? DatabaseDirectory => _inner.DatabaseDirectory;
+        public string? RecoveryNotice => _inner.RecoveryNotice;
+        public Task InitializeAsync(CancellationToken ct = default) => _inner.InitializeAsync(ct);
+        public Task<AppRecord> UpsertApplicationAsync(string executableName, string displayName, string? executablePath, AppCategory defaultCategory, DateTimeOffset seenUtc, CancellationToken ct = default) =>
+            _inner.UpsertApplicationAsync(executableName, displayName, executablePath, defaultCategory, seenUtc, ct);
+        public Task UpdateApplicationCategoryAsync(long appId, AppCategory category, bool userAssigned, CancellationToken ct = default) =>
+            _inner.UpdateApplicationCategoryAsync(appId, category, userAssigned, ct);
+        public Task UpdateApplicationExclusionAsync(long appId, bool isExcluded, CancellationToken ct = default) =>
+            _inner.UpdateApplicationExclusionAsync(appId, isExcluded, ct);
+        public Task<IReadOnlyList<AppRecord>> GetAllApplicationsAsync(CancellationToken ct = default) =>
+            _inner.GetAllApplicationsAsync(ct);
+
+        public Task PersistSessionsBatchAsync(IReadOnlyList<UsageSession> sessions, CancellationToken ct = default)
+        {
+            if (FailPersist())
+                throw new UnauthorizedAccessException("Simulated persistent storage failure.");
+            return _inner.PersistSessionsBatchAsync(sessions, ct);
         }
 
         public Task<IReadOnlyList<DailyUsageSummary>> GetDailyUsageAsync(DateOnly date, CancellationToken ct = default) => _inner.GetDailyUsageAsync(date, ct);

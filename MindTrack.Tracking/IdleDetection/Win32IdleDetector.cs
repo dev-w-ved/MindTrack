@@ -343,7 +343,8 @@ public sealed class Win32IdleDetector : IIdleDetector
                             {
                                 if (foregroundPid > 0 && sessionPid == (uint)foregroundPid)
                                 {
-                                    matchesForeground = true;
+                                    matchesForeground = string.IsNullOrWhiteSpace(foregroundExe) ||
+                                                        ProcessMatchesExecutableName((int)sessionPid, foregroundExe);
                                 }
                                 else if (!string.IsNullOrWhiteSpace(foregroundExe))
                                 {

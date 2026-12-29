@@ -6,12 +6,13 @@
     <UserControl.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
+        <conv:BreakActionToBrushConverter x:Key="BreakActionToBrush"/>
 
         <Style x:Key="BreakBarStyle" TargetType="ProgressBar">
             <Setter Property="Height" Value="6"/>
             <Setter Property="Maximum" Value="100"/>
             <Setter Property="Background" Value="{DynamicResource TrackTrackBgBrush}"/>
-            <Setter Property="Foreground" Value="{DynamicResource SecondaryAccentBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -26,10 +27,11 @@
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,18,24,24">
+        <StackPanel Margin="28,22,28,28">
 
             <!-- Header -->
-            <controls:PageHeaderBar Title="Break Reminders"
+            <controls:PageHeaderBar Eyebrow="RECOVERY"
+                                    Title="Break Reminders"
                                     Subtitle="Gentle active-time reminders for eye care, movement, hydration, and long sessions.">
                 <controls:PageHeaderBar.ActionContent>
                     <Button Style="{StaticResource IconButtonStyle}" Command="{Binding RefreshCommand}" ToolTip="Refresh break timers" AutomationProperties.Name="Refresh Break Reminders">
@@ -78,8 +80,18 @@
                                         <TextBlock Text="{Binding NextDueText}"
                                                    FontSize="{StaticResource FontSizeCaption}"
                                                    FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource SecondaryAccentTextBrush}"
-                                                   Margin="0,0,0,6"/>
+                                                   Margin="0,0,0,6">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsEnabled}" Value="False">
+                                                            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
                                         <ProgressBar Style="{StaticResource BreakBarStyle}"
                                                      Value="{Binding ProgressValue, Mode=OneWay}"
                                                      AutomationProperties.Name="{Binding Title, StringFormat='Timer progress for {0}'}"/>
@@ -202,7 +214,10 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="{Binding Title}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Margin="0,0,8,0"/>
                                     <TextBlock Grid.Column="1" Text="{Binding TimeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,8,0"/>
-                                    <TextBlock Grid.Column="2" Text="{Binding ActionText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentTextBrush}"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Fill="{Binding ActionText, Converter={StaticResource BreakActionToBrush}}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding ActionText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{Binding ActionText, Converter={StaticResource BreakActionToBrush}}"/>
+                                    </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>

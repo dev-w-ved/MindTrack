@@ -15,6 +15,11 @@ public interface IWebsiteRepository
     Task ClearWebsiteHistoryAsync(CancellationToken ct = default);
     Task ClearWebsiteHistoryAsync(bool deleteBackups, CancellationToken ct = default) =>
         ClearWebsiteHistoryAsync(ct);
+    async Task<DeleteHistoryResult> ClearWebsiteHistoryWithResultAsync(bool deleteBackups, CancellationToken ct = default)
+    {
+        await ClearWebsiteHistoryAsync(deleteBackups, ct).ConfigureAwait(false);
+        return new DeleteHistoryResult(true, 0, Array.Empty<BackupDeletionFailure>());
+    }
 }
 
 public interface IBrowserBridgeService : IAsyncDisposable
@@ -24,6 +29,9 @@ public interface IBrowserBridgeService : IAsyncDisposable
 
     Task StartAsync(CancellationToken ct = default);
     Task StopAsync(CancellationToken ct = default);
+    Task PauseForMaintenanceAsync(CancellationToken ct = default) => StopAsync(ct);
+    Task ResumeFromMaintenanceAsync(CancellationToken ct = default) => StartAsync(ct);
+    void ClearCachedStatus() { }
     bool RegisterNativeMessagingHosts(string? extensionId = null);
     Task<string> ProcessIncomingMessageJsonAsync(string json, CancellationToken ct = default);
 }

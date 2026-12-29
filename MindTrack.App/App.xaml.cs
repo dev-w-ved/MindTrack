@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using MindTrack.App.Services;
@@ -24,6 +27,8 @@ public partial class App : Application
     private const string MutexName = "Local\\MindTrack_SingleInstance_Mutex";
     private const string ShowEventName = "Local\\MindTrack_SingleInstance_ShowEvent";
 
+    private readonly SemaphoreSlim _windowLifecycleLock = new(1, 1);
+    private readonly object _alertSync = new();
     private ServiceProvider? _serviceProvider;
     private Mutex? _singleInstanceMutex;
     private bool _ownsMutex;
@@ -74,6 +79,7 @@ public partial class App : Application
 
         try
         {
+            EnsurePrivateDataDirectoryAcl(_serviceProvider.GetRequiredService<DatabaseOptions>());
             var usageRepo = _serviceProvider.GetRequiredService<IUsageRepository>();
             await usageRepo.InitializeAsync();
 
@@ -94,7 +100,7 @@ public partial class App : Application
             {
                 MessageBox.Show(
                     usageRepo.RecoveryNotice,
-                    "MindTrack Database Recovery",
+                    $"{BrandInfo.ProductName} Database Recovery",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
             }
@@ -136,6 +142,34 @@ public partial class App : Application
             tracker.UsageDataFlushed += (_, _) =>
                 Dispatcher.BeginInvoke(() => _ = RefreshBackgroundTrayAsync(tracker, trayService));
 
+            var lastPersistenceAlertUtc = DateTimeOffset.MinValue;
+            tracker.PersistenceHealthChanged += (_, health) =>
+            {
+                if (health.IsDatabaseHealthy)
+                    return;
+
+                var now = DateTimeOffset.UtcNow;
+                lock (_alertSync)
+                {
+                    if (now - lastPersistenceAlertUtc < TimeSpan.FromMinutes(1))
+                        return;
+                    lastPersistenceAlertUtc = now;
+                }
+
+                var title = health.IsJournalQuotaExceeded
+                    ? $"{BrandInfo.ProductName} — Recovery Storage Full"
+                    : $"{BrandInfo.ProductName} — Storage Unavailable";
+
+                Dispatcher.BeginInvoke(() =>
+                {
+                    trayService.ShowNotification(
+                        title,
+                        health.WarningMessage ?? $"Database unavailable ({health.UnprotectedSliceCount} slice(s) unprotected). Tracking paused safely.",
+                        isWarning: true);
+                    _ = RefreshBackgroundTrayAsync(tracker, trayService);
+                });
+            };
+
             StartSingleInstanceListener();
 
             if (settings.HasCompletedOnboarding)
@@ -152,7 +186,7 @@ public partial class App : Application
             else
             {
                 // Always display first-run consent UI and start no tracking before explicit user consent.
-                trayService.UpdateStatus("MindTrack — Setup Required", "Awaiting consent", isPaused: true);
+                trayService.UpdateStatus($"{BrandInfo.ProductName} — Setup Required", "Awaiting consent", isPaused: true);
                 await ShowOrCreateWindowAsync();
             }
         }
@@ -160,8 +194,8 @@ public partial class App : Application
         {
             LogException("OnStartup", ex);
             MessageBox.Show(
-                $"MindTrack failed to start:\n\n{ex.Message}",
-                "MindTrack Startup Error",
+                $"{BrandInfo.ProductName} could not start cleanly. Diagnostic details were written to the local logs folder.",
+                $"{BrandInfo.ProductName} Startup Error",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             await ShutdownApplicationAsync();
@@ -193,64 +227,84 @@ public partial class App : Application
         if (_serviceProvider is null || _isShuttingDown)
             return;
 
-        if (_activeWindow is null)
+        await _windowLifecycleLock.WaitAsync().ConfigureAwait(true);
+        try
         {
-            var windowScope = _serviceProvider.CreateScope();
-            _activeWindowScope = windowScope;
-            try
+            if (_serviceProvider is null || _isShuttingDown)
+                return;
+
+            if (_activeWindow is null)
             {
-                var scopedProvider = windowScope.ServiceProvider;
-                _activeViewModel = scopedProvider.GetRequiredService<MainViewModel>();
-                _activeViewModel.OnOnboardingAcceptedAsync = EnsureBackendServicesStartedAsync;
-                _activeViewModel.OnOnboardingDeclinedAsync = ShutdownApplicationAsync;
-                await _activeViewModel.InitializeAsync();
-
-                var window = scopedProvider.GetRequiredService<MainWindow>();
-                _activeWindow = window;
-                MainWindow = window;
-
-                window.Closed += async (_, _) =>
+                var windowScope = _serviceProvider.CreateScope();
+                _activeWindowScope = windowScope;
+                try
                 {
-                    var minimizeToTray = window.MinimizeToTrayOnClose;
-                    _activeWindow = null;
-                    _activeViewModel = null;
-                    MainWindow = null;
+                    var scopedProvider = windowScope.ServiceProvider;
+                    _activeViewModel = scopedProvider.GetRequiredService<MainViewModel>();
+                    _activeViewModel.OnOnboardingAcceptedAsync = EnsureBackendServicesStartedAsync;
+                    _activeViewModel.OnOnboardingDeclinedAsync = ShutdownApplicationAsync;
+                    await _activeViewModel.InitializeAsync().ConfigureAwait(true);
 
-                    var scopeToDispose = _activeWindowScope;
+                    if (_isShuttingDown || _serviceProvider is null)
+                    {
+                        _activeViewModel.Dispose();
+                        _activeViewModel = null;
+                        _activeWindowScope = null;
+                        windowScope.Dispose();
+                        return;
+                    }
+
+                    var window = scopedProvider.GetRequiredService<MainWindow>();
+                    _activeWindow = window;
+                    MainWindow = window;
+
+                    window.Closed += async (_, _) =>
+                    {
+                        var minimizeToTray = window.MinimizeToTrayOnClose;
+                        _activeWindow = null;
+                        _activeViewModel = null;
+                        MainWindow = null;
+
+                        var scopeToDispose = _activeWindowScope;
+                        _activeWindowScope = null;
+                        scopeToDispose?.Dispose();
+
+                        if (_isShuttingDown)
+                            return;
+
+                        if (minimizeToTray && _backendStarted)
+                        {
+                            return;
+                        }
+                        else
+                        {
+                            await ShutdownApplicationAsync();
+                        }
+                    };
+
+                    window.Show();
+                }
+                catch
+                {
                     _activeWindowScope = null;
-                    scopeToDispose?.Dispose();
-
-                    if (_isShuttingDown)
-                        return;
-
-                    if (minimizeToTray && _backendStarted)
-                    {
-                        return;
-                    }
-                    else
-                    {
-                        await ShutdownApplicationAsync();
-                    }
-                };
-
-                window.Show();
+                    _activeViewModel = null;
+                    windowScope.Dispose();
+                    throw;
+                }
             }
-            catch
+            else
             {
-                _activeWindowScope = null;
-                _activeViewModel = null;
-                windowScope.Dispose();
-                throw;
+                _activeWindow.ShowFromTray();
+            }
+
+            if (targetPage.HasValue && _activeViewModel is not null)
+            {
+                _activeViewModel.NavigateTo(targetPage.Value);
             }
         }
-        else
+        finally
         {
-            _activeWindow.ShowFromTray();
-        }
-
-        if (targetPage.HasValue && _activeViewModel is not null)
-        {
-            _activeViewModel.NavigateTo(targetPage.Value);
+            _windowLifecycleLock.Release();
         }
     }
 
@@ -267,14 +321,14 @@ public partial class App : Application
                 MindTrack.Core.Models.TrackingState.Paused => tracker.IsOnBreak ? "Break" : "Paused",
                 MindTrack.Core.Models.TrackingState.Locked => "Locked",
                 MindTrack.Core.Models.TrackingState.Recovering => "Recovering",
-                MindTrack.Core.Models.TrackingState.Error => "Error",
+                MindTrack.Core.Models.TrackingState.Error => tracker.PersistenceHealth.IsJournalQuotaExceeded ? "Storage Full" : "Error",
                 MindTrack.Core.Models.TrackingState.Suspended => "Suspended",
                 MindTrack.Core.Models.TrackingState.Unknown => "Unknown",
                 MindTrack.Core.Models.TrackingState.Stopped => "Stopped",
                 _ => "Unknown"
             };
             trayService.UpdateStatus(
-                $"MindTrack — Today: {activeStr} ({stateTag})",
+                $"{BrandInfo.ProductName} — Today: {activeStr} ({stateTag})",
                 $"{activeStr} active",
                 tracker.IsPaused);
         }
@@ -409,6 +463,10 @@ public partial class App : Application
             return;
         }
 
+        // Never create local backup copies before explicit user onboarding consent.
+        if (!settings.HasCompletedOnboarding)
+            return;
+
         var localNow = localNowOverride ?? DateTime.Now;
         if (settings.AutoBackupEnabled && dbOptions is { } backupOptions)
         {
@@ -418,7 +476,11 @@ public partial class App : Application
         if (settings.DataRetentionDays is >= 7 and < 3650)
         {
             var cutoff = DateOnly.FromDateTime(localNow).AddDays(-settings.DataRetentionDays);
-            await PurgeExpiredHistorySafeAsync(repo, cutoff, ct).ConfigureAwait(false);
+            var purged = await PurgeExpiredHistorySafeAsync(repo, cutoff, ct).ConfigureAwait(false);
+            if (purged > 0)
+            {
+                provider.GetService<IUsageTracker>()?.InvalidateAppCache();
+            }
         }
     }
 
@@ -445,7 +507,7 @@ public partial class App : Application
         }
     }
 
-    private static async Task PurgeExpiredHistorySafeAsync(IUsageRepository repo, DateOnly cutoff, CancellationToken ct = default)
+    private static async Task<int> PurgeExpiredHistorySafeAsync(IUsageRepository repo, DateOnly cutoff, CancellationToken ct = default)
     {
         try
         {
@@ -453,7 +515,9 @@ public partial class App : Application
             if (!result.Success)
             {
                 MindTrackLogger.Warning("Database", "RetentionPurge", $"Data retention cleanup failed: {result.ErrorMessage}");
+                return 0;
             }
+            return result.OrphanedAppsDeleted;
         }
         catch (OperationCanceledException)
         {
@@ -462,6 +526,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             MindTrack.Core.Services.MindTrackLogger.Warning("Database", "RetentionPurge", "Data retention cleanup failed.", ex);
+            return 0;
         }
     }
 
@@ -470,24 +535,55 @@ public partial class App : Application
         if (_isShuttingDown || _serviceProvider is null)
             return;
 
-        _isShuttingDown = true;
-        try { _maintenanceCts?.Cancel(); } catch { /* Best-effort cancellation on logoff. */ }
+        // Flush and pause cleanly on WM_QUERYENDSESSION without tearing down singletons yet, so if Windows
+        // or the user cancels logoff/shutdown, TYME stays healthy and can resume rather than wedging in zombie state.
+        var provider = _serviceProvider;
         try
         {
-            var finished = Task.Run(() => StopBackendServicesWithResultAsync(_serviceProvider, TimeSpan.FromMilliseconds(2200)));
-            if (!finished.Wait(TimeSpan.FromSeconds(3)))
+            var flushTask = Task.Run(async () =>
             {
-                MindTrackLogger.Error("App", "SessionEnding", "Session-ending shutdown reached 3s OS timeout waiting for backend stop.");
-            }
-            else if (!finished.Result.DataPreserved)
+                var tracker = provider.GetService<IUsageTracker>();
+                if (tracker is not null)
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2000));
+                    await tracker.PauseForMaintenanceAsync(cts.Token).ConfigureAwait(false);
+                }
+
+                if (provider.GetService<IFocusManager>() is { } focusMgr)
+                {
+                    using var fCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
+                    await focusMgr.FlushCheckpointAsync(fCts.Token).ConfigureAwait(false);
+                }
+            });
+
+            if (!flushTask.Wait(TimeSpan.FromMilliseconds(2800)))
             {
-                MindTrackLogger.Error("App", "SessionEnding", $"Session-ending persistence failed without recovery journal: {finished.Result.TrackerResult?.ErrorMessage}");
+                MindTrackLogger.Warning("App", "SessionEnding", "Session-ending checkpoint wait reached 2.8s OS query budget.");
             }
         }
         catch (Exception ex)
         {
             LogException("SessionEnding", ex);
         }
+
+        // If Windows logoff is vetoed and the process stays alive, resume tracking automatically once UI idles.
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(true);
+            if (_isShuttingDown || _serviceProvider is null || !_backendStarted)
+                return;
+
+            try
+            {
+                var tracker = _serviceProvider.GetService<IUsageTracker>();
+                if (tracker is not null)
+                    await tracker.ResumeFromMaintenanceAsync().ConfigureAwait(true);
+            }
+            catch (Exception resumeEx)
+            {
+                LogException("SessionEndingAbortResume", resumeEx);
+            }
+        });
     }
 
     internal sealed record ShutdownPersistenceResult(
@@ -751,7 +847,7 @@ public partial class App : Application
             {
                 MessageBox.Show(
                     "That action could not be completed. Details were saved to the local diagnostic log (Settings -> Open Diagnostic Logs).",
-                    "MindTrack Action Error",
+                    $"{BrandInfo.ProductName} Action Error",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
             });
@@ -771,8 +867,8 @@ public partial class App : Application
             {
                 args.Handled = false;
                 MessageBox.Show(
-                    "MindTrack encountered a critical unexpected error and needs to close.\n\nDiagnostic details were written to the local logs folder (Settings -> Open Diagnostic Logs).",
-                    "MindTrack Critical Error",
+                    $"{BrandInfo.ProductName} encountered a critical unexpected error and needs to close.\n\nDiagnostic details were written to the local logs folder (Settings -> Open Diagnostic Logs).",
+                    $"{BrandInfo.ProductName} Critical Error",
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
                 return;
@@ -823,6 +919,53 @@ public partial class App : Application
             }
         }
         return false;
+    }
+
+    private static void EnsurePrivateDataDirectoryAcl(DatabaseOptions dbOptions)
+    {
+        try
+        {
+            var userSid = WindowsIdentity.GetCurrent().User;
+            if (userSid is null)
+                return;
+
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+            var dataRoot = Path.GetDirectoryName(dbOptions.DatabasePath);
+            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(dataRoot))
+            {
+                targets.Add(dataRoot);
+                targets.Add(Path.Combine(dataRoot, "logs"));
+                targets.Add(Path.Combine(dataRoot, "recovery"));
+                targets.Add(Path.Combine(dataRoot, "cache"));
+            }
+            if (!string.IsNullOrWhiteSpace(dbOptions.BackupDirectory))
+                targets.Add(dbOptions.BackupDirectory);
+
+            foreach (var dir in targets)
+            {
+                Directory.CreateDirectory(dir);
+                var di = new DirectoryInfo(dir);
+                var security = di.GetAccessControl();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                foreach (FileSystemAccessRule existingRule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                {
+                    security.RemoveAccessRuleSpecific(existingRule);
+                }
+
+                const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                security.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(adminSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+                di.SetAccessControl(security);
+            }
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("App", "DataDirectoryAcl", "Could not harden local data directory permissions.", ex);
+        }
     }
 
     private static void LogException(string source, Exception ex)

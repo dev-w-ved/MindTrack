@@ -101,3 +101,87 @@ public sealed class ResourceKeyConverter : IValueConverter
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
         => Binding.DoNothing;
 }
+
+public sealed class InsightAccentToBrushConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        var isBar = string.Equals(parameter as string, "Bar", StringComparison.OrdinalIgnoreCase);
+        var kind = (value as string)?.Trim() ?? "Neutral";
+        var key = kind switch
+        {
+            "Primary" => isBar ? "PrimaryAccentBrush" : "PrimaryAccentTextBrush",
+            "Success" => isBar ? "SecondaryAccentBrush" : "SecondaryAccentTextBrush",
+            "Warning" => isBar ? "WarningBrush" : "WarningTextBrush",
+            "Danger" or "Error" => isBar ? "DangerBrush" : "DangerTextBrush",
+            "Secondary" or "Info" => isBar ? "InfoAccentBrush" : "InfoAccentTextBrush",
+            _ => isBar ? "SecondaryBorderBrush" : "SecondaryTextBrush"
+        };
+
+        return Application.Current?.TryFindResource(key) as Brush ?? Brushes.Gray;
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => Binding.DoNothing;
+}
+
+public sealed class FocusStatusToBrushConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        var status = (value as string)?.Trim() ?? string.Empty;
+        var key = status switch
+        {
+            "Completed" => "SecondaryAccentTextBrush",
+            "Paused" => "WarningTextBrush",
+            "Interrupted" or "Cancelled" => "DangerTextBrush",
+            "Active" or "Running" => "PrimaryAccentTextBrush",
+            _ => "SecondaryTextBrush"
+        };
+
+        return Application.Current?.TryFindResource(key) as Brush ?? Brushes.Gray;
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => Binding.DoNothing;
+}
+
+public sealed class BreakActionToBrushConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        var action = (value as string)?.Trim() ?? string.Empty;
+        var key = action switch
+        {
+            "Completed" => "SecondaryAccentTextBrush",
+            "Snoozed" => "WarningTextBrush",
+            "Dismissed" => "InfoAccentTextBrush",
+            _ => "SecondaryTextBrush"
+        };
+
+        return Application.Current?.TryFindResource(key) as Brush ?? Brushes.Gray;
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => Binding.DoNothing;
+}
+
+public sealed class LimitWarningToBrushConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        var isText = string.Equals(parameter as string, "Text", StringComparison.OrdinalIgnoreCase);
+        var state = value is LimitWarningState w ? w : LimitWarningState.None;
+        var key = state switch
+        {
+            LimitWarningState.Reached100 => isText ? "DangerTextBrush" : "DangerBrush",
+            LimitWarningState.Warn90 or LimitWarningState.Warn75 => isText ? "WarningTextBrush" : "WarningBrush",
+            _ => isText ? "SecondaryAccentTextBrush" : "SecondaryAccentBrush"
+        };
+
+        return Application.Current?.TryFindResource(key) as Brush ?? Brushes.Gray;
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => Binding.DoNothing;
+}

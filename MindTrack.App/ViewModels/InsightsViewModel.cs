@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using LiveChartsCore;
 using LiveChartsCore.Defaults;
 using LiveChartsCore.SkiaSharpView;
@@ -69,10 +70,11 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
     private double _challengePercent;
     private string _focusStreakText = "0 days";
 
+    private string[] _lastTrendLabels = [];
     private ISeries[] _trendSeries = [];
     private Axis[] _trendXAxes = [];
     private Axis[] _trendYAxes = [];
-    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x1C, 0x1C, 0x1E));
+    private SolidColorPaint _tooltipBgPaint = new(new SKColor(0x20, 0x20, 0x20));
     private SolidColorPaint _tooltipTextPaint = new(new SKColor(0xF5, 0xF5, 0xF5));
 
     public InsightsViewModel(
@@ -86,7 +88,7 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
         _orchestrator = orchestrator;
         _themeService = themeService;
 
-        _themeChangedHandler = (_, _) => RebuildAxes([]);
+        _themeChangedHandler = (_, _) => RebuildAxes(_lastTrendLabels);
         _themeService.ThemeChanged += _themeChangedHandler;
 
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
@@ -265,7 +267,14 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
         var trendRecords = hub.Wellbeing.MonthlyTrend;
         var vals = trendRecords.Select(r => new ObservableValue(r.Score)).ToArray();
         var labels = trendRecords.Select(r =>
-            DateOnly.TryParse(r.LocalDate, out var dt) ? dt.ToString("MMM d") : r.LocalDate).ToArray();
+            DateOnly.TryParseExact(r.LocalDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)
+                ? dt.ToString("MMM d")
+                : r.LocalDate).ToArray();
+        _lastTrendLabels = labels;
+        var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
+        var lineStroke = isDark ? new SKColor(0xC4, 0xF0, 0x6A) : new SKColor(0x4D, 0x7C, 0x0F);
+        var lineArea = isDark ? new SKColor(0xC4, 0xF0, 0x6A, 30) : new SKColor(0x4D, 0x7C, 0x0F, 22);
+        var pointFill = isDark ? new SKColor(0x17, 0x17, 0x17) : new SKColor(0xFF, 0xFF, 0xFF);
 
         TrendSeries =
         [
@@ -273,11 +282,11 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
             {
                 Values = vals,
                 Name = "Score",
-                Stroke = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5), 2.2f),
-                Fill = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5, 28)),
-                GeometrySize = 6,
-                GeometryFill = new SolidColorPaint(new SKColor(0xF5, 0xF5, 0xF5)),
-                GeometryStroke = new SolidColorPaint(new SKColor(0x64, 0x88, 0xF5), 2f),
+                Stroke = new SolidColorPaint(lineStroke, 2f),
+                Fill = new SolidColorPaint(lineArea),
+                GeometrySize = 5,
+                GeometryFill = new SolidColorPaint(pointFill),
+                GeometryStroke = new SolidColorPaint(lineStroke, 1.8f),
                 AnimationsSpeed = TimeSpan.Zero,
                 YToolTipLabelFormatter = p => $"{p.Coordinate.PrimaryValue:0} / 100"
             }
@@ -356,14 +365,28 @@ public sealed class InsightsViewModel : ObservableObject, IDisposable
     private void RebuildAxes(string[] labels)
     {
         var isDark = _themeService.CurrentTheme == AppThemeMode.Dark;
-        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA1, 0xA1, 0xA6) : new SKColor(0x52, 0x52, 0x5B));
-        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x22, 0x22, 0x26) : new SKColor(0xE6, 0xE6, 0xEB))
+        var labelPaint = new SolidColorPaint(isDark ? new SKColor(0xA3, 0xA3, 0xA3) : new SKColor(0x66, 0x66, 0x66));
+        var gridPaint = new SolidColorPaint(isDark ? new SKColor(0x24, 0x24, 0x24) : new SKColor(0xEA, 0xEA, 0xEA))
         {
             StrokeThickness = 1
         };
 
-        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x1C, 0x1C, 0x1E) : new SKColor(0xFF, 0xFF, 0xFF));
-        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x11, 0x11, 0x13));
+        var lineStroke = isDark ? new SKColor(0xC4, 0xF0, 0x6A) : new SKColor(0x4D, 0x7C, 0x0F);
+        var lineArea = isDark ? new SKColor(0xC4, 0xF0, 0x6A, 30) : new SKColor(0x4D, 0x7C, 0x0F, 22);
+        var pointFill = isDark ? new SKColor(0x17, 0x17, 0x17) : new SKColor(0xFF, 0xFF, 0xFF);
+        foreach (var series in TrendSeries)
+        {
+            if (series is LineSeries<ObservableValue> line)
+            {
+                line.Stroke = new SolidColorPaint(lineStroke, 2f);
+                line.Fill = new SolidColorPaint(lineArea);
+                line.GeometryFill = new SolidColorPaint(pointFill);
+                line.GeometryStroke = new SolidColorPaint(lineStroke, 1.8f);
+            }
+        }
+
+        TooltipBackgroundPaint = new SolidColorPaint(isDark ? new SKColor(0x20, 0x20, 0x20) : new SKColor(0xFF, 0xFF, 0xFF));
+        TooltipTextPaint = new SolidColorPaint(isDark ? new SKColor(0xF5, 0xF5, 0xF5) : new SKColor(0x17, 0x17, 0x17));
 
         var axisLabels = new string[labels.Length];
         if (labels.Length <= 8)

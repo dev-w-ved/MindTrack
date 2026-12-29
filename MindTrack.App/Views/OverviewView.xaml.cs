@@ -18,7 +18,7 @@ public partial class OverviewView : UserControl
     {
         var w = e.NewSize.Width;
 
-        var compactTop = w < 880;
+        var compactTop = w < 940;
         if (_isCompactTop != compactTop)
         {
             _isCompactTop = compactTop;
@@ -39,11 +39,11 @@ public partial class OverviewView : UserControl
             }
             else
             {
-                BentoTopGrid.ColumnDefinitions[0].Width = new GridLength(1.35, GridUnitType.Star);
-                TopSpacer1.Width = new GridLength(12);
-                BentoTopGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
-                TopSpacer2.Width = new GridLength(12);
-                BentoTopGrid.ColumnDefinitions[4].Width = new GridLength(1, GridUnitType.Star);
+                BentoTopGrid.ColumnDefinitions[0].Width = new GridLength(1.25, GridUnitType.Star);
+                TopSpacer1.Width = new GridLength(14);
+                BentoTopGrid.ColumnDefinitions[2].Width = new GridLength(1.1, GridUnitType.Star);
+                TopSpacer2.Width = new GridLength(14);
+                BentoTopGrid.ColumnDefinitions[4].Width = new GridLength(0.95, GridUnitType.Star);
                 TopSpacerRow1.Height = new GridLength(0);
                 TopSpacerRow2.Height = new GridLength(0);
 

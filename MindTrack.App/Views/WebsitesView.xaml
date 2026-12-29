@@ -7,13 +7,15 @@
         <conv:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
         <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+        <conv:CategoryToBrushConverter x:Key="CategoryToBrush"/>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,18,24,24">
+        <StackPanel Margin="28,22,28,28">
 
             <!-- Header -->
-            <controls:PageHeaderBar Title="Websites"
+            <controls:PageHeaderBar Eyebrow="COMPANION"
+                                    Title="Websites"
                                     Subtitle="Privacy-first domain usage from Chrome and Microsoft Edge without storing URLs or passwords.">
                 <controls:PageHeaderBar.ActionContent>
                     <WrapPanel VerticalAlignment="Center">
@@ -53,28 +55,28 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource HeroSurfaceCardStyle}" Padding="16,14">
+                <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource HeroSurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
                         <TextBlock Text="TODAY BROWSING" Style="{StaticResource SectionHeadingStyle}"/>
-                        <TextBlock Text="{Binding TodayBrowsingText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding TodayBrowsingText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="24" FontWeight="Light" Foreground="{DynamicResource PrimaryTextBrush}" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
-                <Border x:Name="StatCard2" Grid.Column="2" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="16,14">
+                <Border x:Name="StatCard2" Grid.Column="2" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
                         <TextBlock Text="7-DAY BROWSING" Style="{StaticResource SectionHeadingStyle}"/>
-                        <TextBlock Text="{Binding WeekBrowsingText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding WeekBrowsingText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="24" FontWeight="Light" Foreground="{DynamicResource PrimaryAccentTextBrush}" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
-                <Border x:Name="StatCard3" Grid.Column="4" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="16,14">
+                <Border x:Name="StatCard3" Grid.Column="4" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
                         <TextBlock Text="VISITS TODAY" Style="{StaticResource SectionHeadingStyle}"/>
-                        <TextBlock Text="{Binding TodayVisitsText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding TodayVisitsText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="24" FontWeight="Light" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
-                <Border x:Name="StatCard4" Grid.Column="6" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="16,14">
+                <Border x:Name="StatCard4" Grid.Column="6" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
                         <TextBlock Text="EXTENSION STATUS" Style="{StaticResource SectionHeadingStyle}"/>
-                        <TextBlock Text="{Binding ConnectionBadgeText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Margin="0,10,0,0" TextWrapping="Wrap" TextTrimming="None"/>
+                        <TextBlock Text="{Binding ConnectionBadgeText}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" Margin="0,10,0,0" TextWrapping="Wrap" TextTrimming="None"/>
                     </StackPanel>
                 </Border>
             </Grid>
@@ -86,7 +88,7 @@
                     Visibility="{Binding ShowSetupGuide, Converter={StaticResource BoolToVis}}">
                 <StackPanel>
                     <TextBlock Text="CHROME &amp; MICROSOFT EDGE SETUP GUIDE" Style="{StaticResource SectionHeadingStyle}" Foreground="{DynamicResource PrimaryAccentTextBrush}" Margin="0,0,0,8"/>
-                    <TextBlock Text="1. Click 'Register Browser Bridge' below to register MindTrack's local Native Messaging host (com.mindtrack.bridge) and enable Website Tracking."
+                    <TextBlock Text="1. Click 'Register Browser Bridge' below to register TYME's local Native Messaging host (com.mindtrack.bridge) and enable Website Tracking."
                                FontSize="{StaticResource FontSizeBody}" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,4"/>
                     <TextBlock Text="2. Open chrome://extensions (Chrome) or edge://extensions (Edge) and enable Developer Mode."
                                FontSize="{StaticResource FontSizeBody}" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,4"/>
@@ -100,8 +102,8 @@
                                    TextTrimming="None"/>
                     </Border>
 
-                    <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
-                            BorderBrush="{DynamicResource PrimaryAccentBrush}"
+                    <Border Background="{DynamicResource SecondaryCardBrush}"
+                            BorderBrush="{DynamicResource SecondaryBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="{StaticResource CompactCornerRadius}"
                             Padding="12,8"
@@ -211,10 +213,32 @@
                                         <Border Grid.Column="0" Width="30" Height="30" CornerRadius="{StaticResource CompactCornerRadius}" Background="{DynamicResource CardElevatedBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Margin="0,0,10,0">
                                             <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         </Border>
-                                        <TextBlock Grid.Column="1" Text="{Binding Domain}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Domain}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
+                                                        BorderBrush="{DynamicResource PrimaryAccentBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,1"
+                                                        Margin="8,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        Visibility="{Binding IsTopWebsite, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="Top" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <ProgressBar Height="3"
+                                                         Maximum="100"
+                                                         Value="{Binding DistributionPercent, Mode=OneWay}"
+                                                         Foreground="{Binding Category, Converter={StaticResource CategoryToBrush}}"
+                                                         Background="{DynamicResource TrackTrackBgBrush}"
+                                                         BorderThickness="0"
+                                                         Margin="0,4,16,0"
+                                                         AutomationProperties.Name="{Binding Domain, StringFormat='Usage distribution for {0}'}"/>
+                                        </StackPanel>
                                     </Grid>
 
-                                    <TextBlock Grid.Column="1" Text="{Binding TodayText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding TodayText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                     <TextBlock Grid.Column="2" Text="{Binding WeekText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                     <TextBlock Grid.Column="3" Text="{Binding TodayVisits}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
 
@@ -224,7 +248,16 @@
                                               ItemsSource="{Binding DataContext.AvailableCategories, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                               SelectedItem="{Binding Category, Mode=TwoWay}"
                                               AutomationProperties.Name="{Binding Domain, StringFormat='Category for {0}'}"
-                                              Margin="0,0,12,0"/>
+                                              Margin="0,0,12,0">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Ellipse Width="7" Height="7" Fill="{Binding Converter={StaticResource CategoryToBrush}}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
 
                                     <CheckBox Grid.Column="5"
                                               Style="{StaticResource SwitchCheckBoxStyle}"

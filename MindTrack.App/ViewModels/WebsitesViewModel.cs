@@ -21,6 +21,8 @@ public sealed class WebsiteRowViewModel : ObservableObject
         long weekSeconds,
         int todayVisits,
         int weekVisits,
+        bool isTopWebsite,
+        double distributionPercent,
         Func<long, AppCategory, Task> onCategoryChanged,
         Func<long, bool, Task> onExclusionChanged)
     {
@@ -30,6 +32,8 @@ public sealed class WebsiteRowViewModel : ObservableObject
         WeekSeconds = weekSeconds;
         TodayVisits = todayVisits;
         WeekVisits = weekVisits;
+        IsTopWebsite = isTopWebsite;
+        DistributionPercent = Math.Clamp(distributionPercent, 0.0, 100.0);
         _category = record.Category;
         _isExcluded = record.IsExcluded;
         _onCategoryChanged = onCategoryChanged;
@@ -43,6 +47,8 @@ public sealed class WebsiteRowViewModel : ObservableObject
     public long WeekSeconds { get; }
     public int TodayVisits { get; }
     public int WeekVisits { get; }
+    public bool IsTopWebsite { get; }
+    public double DistributionPercent { get; }
 
     public string TodayText => DurationFormatter.FormatCompact(TodaySeconds);
     public string WeekText => DurationFormatter.FormatCompact(WeekSeconds);
@@ -81,7 +87,6 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     private string _selectedCategoryFilter = "All";
     private bool _websiteTrackingEnabled;
     private bool _isConnected;
-    private bool _isNativeRegistered;
     private bool _showSetupGuide = true;
     private string _connectionBadgeText = "Experimental Setup Required";
     private string _customExtensionId = string.Empty;
@@ -97,6 +102,7 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     private string _errorMessage = string.Empty;
     private string _sortColumn = "Today";
     private bool _sortDescending = true;
+    private bool _disposed;
 
     public WebsitesViewModel(
         IWebsiteRepository websiteRepository,
@@ -114,10 +120,17 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
         SortCommand = new RelayCommand(param => SortBy(param as string ?? "Today"));
 
         _statusHandler = (_, status) =>
-            Application.Current?.Dispatcher.BeginInvoke(() => ApplyBridgeStatus(status));
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (_disposed)
+                    return;
+                ApplyBridgeStatus(status);
+            });
         _settingsChangedHandler = (_, updated) =>
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
+                if (_disposed)
+                    return;
                 _isLoading = true;
                 try
                 {
@@ -191,7 +204,6 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     }
 
     public bool IsConnected { get => _isConnected; private set => SetProperty(ref _isConnected, value); }
-    public bool IsNativeRegistered { get => _isNativeRegistered; private set => SetProperty(ref _isNativeRegistered, value); }
     public bool ShowSetupGuide { get => _showSetupGuide; set => SetProperty(ref _showSetupGuide, value); }
     public string ConnectionBadgeText { get => _connectionBadgeText; private set => SetProperty(ref _connectionBadgeText, value); }
     public string CustomExtensionId { get => _customExtensionId; set => SetProperty(ref _customExtensionId, value); }
@@ -247,18 +259,26 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
             WeekBrowsingText = DurationFormatter.FormatCompact(weekRows.Sum(r => r.TotalActiveSeconds));
             TodayVisitsText = todayRows.Sum(r => r.VisitCount).ToString();
 
+            var maxWeekSeconds = weekMap.Values.Select(v => v.Seconds).DefaultIfEmpty(0).Max();
+            var topSiteId = weekMap.OrderByDescending(kv => kv.Value.Seconds).FirstOrDefault().Key;
+
             _allSites.Clear();
             foreach (var site in allSites)
             {
                 todayMap.TryGetValue(site.Id, out var t);
                 weekMap.TryGetValue(site.Id, out var w);
+                var weekSecs = w?.Seconds ?? 0;
+                var isTop = maxWeekSeconds > 0 && site.Id == topSiteId && !site.IsExcluded;
+                var distPct = maxWeekSeconds > 0 ? (double)weekSecs / maxWeekSeconds * 100.0 : 0.0;
 
                 _allSites.Add(new WebsiteRowViewModel(
                     site,
                     t?.TotalActiveSeconds ?? 0,
-                    w?.Seconds ?? 0,
+                    weekSecs,
                     t?.VisitCount ?? 0,
                     w?.Visits ?? 0,
+                    isTop,
+                    distPct,
                     UpdateCategoryAsync,
                     UpdateExclusionAsync));
             }
@@ -330,7 +350,6 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     private void ApplyBridgeStatus(BrowserBridgeStatus status)
     {
         IsConnected = status.IsConnected;
-        IsNativeRegistered = status.IsNativeHostRegistered;
 
         if (status.IsConnected)
         {
@@ -387,9 +406,20 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
     private void OpenExtensionFolder()
     {
         var dir = _browserBridge.CurrentStatus.ExtensionDirectory;
-        if (Directory.Exists(dir))
+        if (!Directory.Exists(dir))
         {
-            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            SetupMessage = "Browser extension folder could not be located next to application.";
+            return;
+        }
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Websites", "OpenExtensionFolder", "Failed opening browser extension folder.", ex);
+            SetupMessage = $"Extension folder: {dir}";
         }
     }
 
@@ -431,6 +461,7 @@ public sealed class WebsitesViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _browserBridge.StatusChanged -= _statusHandler;
         _settingsService.SettingsChanged -= _settingsChangedHandler;
     }

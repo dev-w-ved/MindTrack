@@ -21,6 +21,14 @@ public sealed record FlushResult(
     public bool IsSuccess => Status is FlushStatus.Persisted or FlushStatus.Empty;
 }
 
+public sealed record PersistenceHealthStatus(
+    bool IsDatabaseHealthy,
+    bool IsJournalQuotaExceeded,
+    bool IsTrackingPausedByPersistenceFailure,
+    int UnprotectedSliceCount,
+    long UnprotectedActiveSeconds,
+    string? WarningMessage);
+
 public sealed record RetentionPurgeResult(
     bool Success,
     int UsageSessionsDeleted,

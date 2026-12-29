@@ -5,7 +5,14 @@
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <RootNamespace>MindTrack.NativeHost</RootNamespace>
     <AssemblyName>MindTrack.NativeHost</AssemblyName>
+    <AssemblyTitle>TYME Native Messaging Host</AssemblyTitle>
+    <Description>TYME Browser Companion Native Messaging Host</Description>
+    <DefineConstants>$(DefineConstants);NATIVE_HOST_STANDALONE</DefineConstants>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\MindTrack.Core\Services\IpcChannelProtocol.cs" Link="IpcChannelProtocol.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">

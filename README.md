@@ -1,8 +1,10 @@
-# MindTrack
+# TYME
 
-**Understand your digital habits. Take control of your time.**
+**Understand your time. Take control of your day.**
 
-MindTrack is a lightweight, privacy-first digital wellbeing and screen-time management desktop application for Windows 10 and Windows 11, built natively with C#, WPF, SQLite, and Win32 APIs.
+TYME is a Windows digital wellbeing application that helps you understand and manage your screen time. Built natively for Windows 10 and Windows 11 with C#, .NET 10, WPF, SQLite, and Win32 APIs.
+
+> **Rebranding note:** TYME was previously developed under the name **MindTrack**. To guarantee seamless upgrades without data loss, internal technical identifiers — including `%LocalAppData%\MindTrack\mindtrack.db`, `MindTrack.NativeHost.exe`, `com.mindtrack.bridge`, and the solution/project names — are intentionally preserved.
 
 ## Milestone 1 Status (Implemented)
 
@@ -11,14 +13,14 @@ MindTrack is a lightweight, privacy-first digital wellbeing and screen-time mana
   - Event-driven foreground monitoring via `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` on a dedicated message-loop host (`Win32EventHost`) paired with `GetForegroundWindow`, `GetWindowThreadProcessId`, `QueryFullProcessImageName`, and UWP child window resolution for `ApplicationFrameHost.exe`.
   - Inactivity detection via `GetLastInputInfo` with 32-bit tick wraparound protection and configurable idle threshold.
   - Windows session lock/unlock (`WTSRegisterSessionNotification`) and power suspend/resume (`WM_POWERBROADCAST`) handling.
-  - Automatic exclusion of MindTrack's own process and lock screen processes, midnight and clock-hour slice splitting, sleep-gap clamping, and batched SQLite writes.
+  - Automatic exclusion of TYME's own process and lock screen processes, midnight and clock-hour slice splitting, sleep-gap clamping, and batched SQLite writes.
 - **SQLite Persistence**:
   - Local-first database at `%LocalAppData%\MindTrack\mindtrack.db` using `Microsoft.Data.Sqlite` in WAL mode, with versioned `SchemaMigrations`, indexed tables (`Applications`, `UsageSessions`, `DailyUsage`, `FocusSessions`, `UserSettings`), CSV export, and online SQLite backup.
 - **Modern WPF UI & System Tray Integration**:
   - Default Dark theme (`#101114` / `#15171B` / `#1C1F25` / `#8B7CFF` / `#54D6B5`) and Light theme with live runtime switching.
   - Collapsible left sidebar with 9 sections (`Overview`, `Screen Time`, `Applications`, `Websites`, `Focus`, `Limits`, `Breaks`, `Insights`, `Settings`).
   - Overview dashboard with Today's Active vs Elapsed Screen Time, Yesterday comparison, Daily Goal progress, Usage Summary segmented bar, Top 5 Most Used Applications with real extracted icons, LiveCharts2 hourly activity graph, data-backed Smart Insights, and Quick Actions.
-  - Lightweight Win32 `Shell_NotifyIconW` system tray integration (`Open MindTrack`, `View Today's Screen Time`, `Start Focus Mode`, `Pause/Resume Tracking`, `Exit Application`).
+  - Lightweight Win32 `Shell_NotifyIconW` system tray integration (`Open TYME`, `View Today's Screen Time`, `Start Focus Mode`, `Pause/Resume Tracking`, `Exit Application`).
 
 ## Milestone 2 Status (Implemented)
 

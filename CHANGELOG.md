@@ -1,6 +1,14 @@
 # Changelog
 
-## v0.1.0 (2026-12-21)
+## v0.1.0 (TYME Rebranding — 2026-12-27)
+
+### Brand Identity & Compatibility
+- Rebranded user-facing product identity from **MindTrack** to **TYME** across the desktop window, sidebar, Welcome screen, About section, system tray menu/tooltips, notifications, dialogs, exported CSV/PDF reports, browser extension, installer, assembly metadata, and release documentation.
+- Integrated the official TYME halftone illustration and generated faithful multi-resolution Windows icons (`tyme-app.ico`, `tyme-tray.ico`, `tyme-installer.ico` at `16`–`256` px), primary logo variants (`tyme-logo-source.jpg`, `tyme-logo-original.webp`, `tyme-logo.png`, `tyme-logo-transparent.png`, `tyme-logo-dark.png`, `tyme-logo-light.png`, `tyme-mark.png`), and Chrome/Edge extension icons (`16`, `32`, `48`, `128`).
+- Preserved backward compatibility for upgrades from earlier MindTrack builds: same Inno Setup `AppId`, local SQLite directory (`%LocalAppData%\MindTrack\mindtrack.db`), startup `Run` key name (`MindTrack`), single-instance mutex, `com.mindtrack.bridge` Native Messaging host ID, `MindTrack.BrowserBridge.<user-hash>` pipe name, IPC Protocol v2 authentication, and Chrome/Edge extension ID.
+- Updated installer output naming to `TYME-Setup-0.1.0-x64.exe` and added legacy shortcut cleanup on in-place upgrades.
+
+## v0.1.0 (Earlier MindTrack History — 2026-12-21)
 
 ### Milestone 1 — Core Foundation & Live Tracking
 - Modular .NET WPF solution with SQLite WAL persistence and schema migrations.
@@ -39,3 +47,4 @@
 - Hardened SQLite backups with pre-commit integrity checks (`PRAGMA quick_check`), bounded retention for rolling backups (7 daily) and pre-restore snapshots (5), safe two-step atomic Restore, and periodic background maintenance.
 - Hardened idle/browser accuracy (`IAudioSessionControl` COM GUID fix, idle back-dating on Active -> Idle transition, maximized-window fullscreen exclusion + 3h media grace cap, synced desktop idle thresholds, persistent `connectNative` port with 500 ms debounce, history-generation invalidation, and `MindTrack.NativeHost` publish inclusion).
 - Expanded `MindTrackLogger` redaction (`file://`, user profile paths, secret pairs), added CSV formula-injection neutralization (`CsvSanitizer`), scoped DI ViewModels per window, removed forced `GC.Collect`/working-set trimming, and throttled idle UI refresh queries.
+- Final Production Hardening (Schema v5 & IPC v2): added `AppIdentityHelper` and Schema v5 `IdentityKey` migration preserving legacy data while separating distinct executable paths; guaranteed preservation of critical tracking boundaries and error propagation under evaluation queue saturation; hardened monotonic clock/DST/timezone-change attribution and `WM_TIMECHANGE` handling; replaced recovery journal aggregate deduplication with canonical SHA-256 content signatures; enforced Protocol v2 HMAC-SHA256 challenge-response, sequence replay protection, and client process validation on the named pipe IPC channel (`PRIVACY.md` updated); and standardized `BEGIN IMMEDIATE` transactions across SQLite WAL repositories.

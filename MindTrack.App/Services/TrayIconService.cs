@@ -94,12 +94,12 @@ public sealed class TrayIconService : INotificationService, IDisposable
     public event EventHandler? ViewScreenTimeRequested;
     public event EventHandler? ExitRequested;
 
-    public void Initialize(string initialTooltip = "MindTrack — Tracking Active")
+    public void Initialize(string initialTooltip = "TYME — Tracking Active")
     {
         if (_added || _disposed)
             return;
 
-        var parameters = new HwndSourceParameters("MindTrackTrayHost")
+        var parameters = new HwndSourceParameters("TymeTrayHost")
         {
             Width = 0,
             Height = 0,
@@ -115,14 +115,14 @@ public sealed class TrayIconService : INotificationService, IDisposable
         _hIcon = LoadTrayIconHandle();
         BuildContextMenu();
 
-        _lastTooltip = string.IsNullOrWhiteSpace(initialTooltip) ? "MindTrack" : initialTooltip;
+        _lastTooltip = string.IsNullOrWhiteSpace(initialTooltip) ? BrandInfo.ProductName : initialTooltip;
         var nid = CreateNotifyData(_lastTooltip);
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         _added = Shell_NotifyIcon(NIM_ADD, ref nid);
     }
 
     private uint _taskbarCreatedMsg;
-    private string _lastTooltip = "MindTrack";
+    private string _lastTooltip = BrandInfo.ProductName;
 
     public void UpdateStatus(string tooltip, string todaySummaryText, bool isPaused)
     {
@@ -191,7 +191,7 @@ public sealed class TrayIconService : INotificationService, IDisposable
             IsEnabled = false
         };
 
-        var openItem = new MenuItem { Header = "Open MindTrack" };
+        var openItem = new MenuItem { Header = $"Open {BrandInfo.ProductName}" };
         openItem.Click += (_, _) => OpenRequested?.Invoke(this, EventArgs.Empty);
 
         var focusItem = new MenuItem { Header = "Start Focus Mode" };
@@ -264,11 +264,19 @@ public sealed class TrayIconService : INotificationService, IDisposable
     {
         try
         {
-            var streamInfo = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/mindtrack.ico"));
+            var streamInfo = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/tyme-tray.ico"));
             if (streamInfo is not null)
             {
-                _tempIconPath = Path.Combine(Path.GetTempPath(), $"mindtrack_tray_{Environment.ProcessId}.ico");
-                using (var fs = File.Create(_tempIconPath))
+                var baseDir = Environment.GetEnvironmentVariable("MINDTRACK_DATA_DIR");
+                if (string.IsNullOrWhiteSpace(baseDir))
+                    baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MindTrack");
+
+                var cacheDir = Path.Combine(baseDir, "cache");
+                Directory.CreateDirectory(cacheDir);
+                CleanupStaleTrayIconFiles(cacheDir);
+
+                _tempIconPath = Path.Combine(cacheDir, $"tyme_tray_{Guid.NewGuid():N}.ico");
+                using (var fs = new FileStream(_tempIconPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     streamInfo.Stream.CopyTo(fs);
                 }
@@ -337,5 +345,29 @@ public sealed class TrayIconService : INotificationService, IDisposable
         _messageWindow?.RemoveHook(WndProc);
         _messageWindow?.Dispose();
         _messageWindow = null;
+    }
+
+    private static void CleanupStaleTrayIconFiles(string cacheDir)
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddMinutes(-5);
+            foreach (var file in Directory.EnumerateFiles(cacheDir, "tyme_tray_*.ico"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                        File.Delete(file);
+                }
+                catch
+                {
+                    // Ignore files held open by another process.
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup only.
+        }
     }
 }

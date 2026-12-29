@@ -18,7 +18,7 @@ public sealed class Milestone1InsightsService : IInsightsService
             [
                 new SmartInsightItem(
                     "Collecting Activity",
-                    "Keep using your computer as usual — MindTrack surfaces real habit insights once at least 1 minute of active usage is recorded.",
+                    "Keep using your computer as usual — TYME surfaces real habit insights once at least 1 minute of active usage is recorded.",
                     "Neutral")
             ];
         }

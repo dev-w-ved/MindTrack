@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using MindTrack.Core.Services;
 
 namespace MindTrack.Data.Database;
 
@@ -6,6 +7,8 @@ public sealed class SqliteConnectionFactory
 {
     private readonly DatabaseOptions _options;
     private readonly string _connectionString;
+
+    internal SemaphoreSlim DatabaseWriteGate { get; } = new(1, 1);
 
     public SqliteConnectionFactory(DatabaseOptions options)
     {
@@ -29,16 +32,32 @@ public sealed class SqliteConnectionFactory
     public string DatabasePath => _options.DatabasePath;
     public string BackupDirectory => _options.BackupDirectory;
 
+    /// <summary>
+    /// Begins a BEGIN IMMEDIATE transaction so SQLite acquires the write lock up front and
+    /// honors busy_timeout rather than failing immediately with SQLITE_BUSY on read-to-write upgrade.
+    /// </summary>
+    public static SqliteTransaction BeginImmediateTransaction(SqliteConnection connection) =>
+        connection.BeginTransaction(deferred: false);
+
     public async Task ConfigureDatabaseWalAsync(CancellationToken ct = default)
     {
         await using var connection = await OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
+        cmd.CommandText = "PRAGMA journal_mode = WAL;";
+        var mode = (await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))?.ToString();
+        if (!string.Equals(mode, "wal", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(_options.DatabasePath, ":memory:", StringComparison.OrdinalIgnoreCase))
+        {
+            MindTrackLogger.Warning("Database", "WalConfig", $"Expected WAL journal mode but SQLite reported '{mode ?? "null"}'.");
+        }
+
+        await using var pragmaCmd = connection.CreateCommand();
+        pragmaCmd.CommandText = """
+            PRAGMA foreign_keys = ON;
+            PRAGMA synchronous = FULL;
             PRAGMA busy_timeout = 5000;
             """;
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await pragmaCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     public async Task<SqliteConnection> OpenConnectionAsync(CancellationToken ct = default)
@@ -48,7 +67,11 @@ public sealed class SqliteConnectionFactory
         try
         {
             await using var cmd = connection.CreateCommand();
-            cmd.CommandText = "PRAGMA busy_timeout = 5000;";
+            cmd.CommandText = """
+                PRAGMA foreign_keys = ON;
+                PRAGMA busy_timeout = 5000;
+                PRAGMA synchronous = FULL;
+                """;
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             return connection;
         }
@@ -57,5 +80,15 @@ public sealed class SqliteConnectionFactory
             await connection.DisposeAsync().ConfigureAwait(false);
             throw;
         }
+    }
+
+    public static async Task ConfigureBackupDestinationAsync(SqliteConnection connection, CancellationToken ct = default)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            PRAGMA busy_timeout = 5000;
+            PRAGMA synchronous = FULL;
+            """;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 }

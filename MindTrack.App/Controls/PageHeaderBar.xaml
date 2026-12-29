@@ -1,21 +1,31 @@
 <UserControl x:Class="MindTrack.App.Controls.PageHeaderBar"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="clr-namespace:MindTrack.App.Converters"
              x:Name="Root">
-    <Grid Margin="0,0,0,16">
+    <UserControl.Resources>
+        <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
+    </UserControl.Resources>
+
+    <Grid Margin="0,0,0,20">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
 
         <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Eyebrow, ElementName=Root}"
+                       Style="{StaticResource EyebrowLabelStyle}"
+                       Margin="0,0,0,4"
+                       Visibility="{Binding Eyebrow, ElementName=Root, Converter={StaticResource NotNullToVis}}"/>
             <TextBlock Text="{Binding Title, ElementName=Root}" Style="{StaticResource PageTitleStyle}"/>
             <TextBlock Text="{Binding Subtitle, ElementName=Root}"
-                       FontSize="{StaticResource FontSizeCaption}"
+                       FontSize="{StaticResource FontSizeBody}"
                        Foreground="{DynamicResource SecondaryTextBrush}"
                        TextWrapping="Wrap"
                        TextTrimming="None"
-                       Margin="0,4,0,0"/>
+                       Margin="0,6,0,0"
+                       Visibility="{Binding Subtitle, ElementName=Root, Converter={StaticResource NotNullToVis}}"/>
         </StackPanel>
 
         <ContentPresenter Grid.Column="1"

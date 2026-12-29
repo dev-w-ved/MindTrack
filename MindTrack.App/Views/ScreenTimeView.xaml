@@ -12,116 +12,264 @@
         <conv:CategoryToBrushConverter x:Key="CategoryToBrush"/>
 
         <Style x:Key="PresetButtonStyle" TargetType="Button" BasedOn="{StaticResource PillButtonStyle}">
-            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="Padding" Value="13,0"/>
             <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Root"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource HoverBackgroundBrush}"/>
+                                <Setter TargetName="Root" Property="BorderBrush" Value="{DynamicResource CardBorderBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Root" Property="Opacity" Value="0.82"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Root" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HeaderIconButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Padding" Value="0"/>
         </Style>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,18,24,24">
+        <Grid Margin="28,22,28,28">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
 
-            <!-- Header & Export Actions -->
-            <controls:PageHeaderBar Title="Analytics &amp; Reports"
-                                    Subtitle="{Binding RangeTitle}">
-                <controls:PageHeaderBar.ActionContent>
-                    <WrapPanel VerticalAlignment="Center">
-                        <Button Style="{StaticResource SecondaryButtonStyle}"
-                                Content="Export CSV"
-                                Command="{Binding ExportCsvCommand}"
-                                AutomationProperties.Name="Export Report as CSV"
-                                Margin="0,0,8,4"/>
-                        <Button Style="{StaticResource PrimaryButtonStyle}"
-                                Content="Export PDF"
-                                Command="{Binding ExportPdfCommand}"
-                                AutomationProperties.Name="Export Report as PDF"
-                                Margin="0,0,8,4"/>
-                        <Button Style="{StaticResource IconButtonStyle}"
-                                Command="{Binding RefreshCommand}"
-                                ToolTip="Refresh analytics"
-                                AutomationProperties.Name="Refresh Screen Time Analytics"
-                                Margin="0,0,0,4">
-                            <Path Data="{StaticResource IconRefresh}" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.7" Width="15" Height="15" Stretch="Uniform"/>
-                        </Button>
-                    </WrapPanel>
-                </controls:PageHeaderBar.ActionContent>
-            </controls:PageHeaderBar>
+            <!-- Responsive Header & Export Actions -->
+            <Grid x:Name="HeaderGrid" Grid.Row="0" Margin="0,0,0,20">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition x:Name="HeaderActionCol" Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Column="0" Grid.Row="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                    <TextBlock Text="ANALYTICS"
+                               Style="{StaticResource EyebrowLabelStyle}"
+                               Margin="0,0,0,4"/>
+                    <TextBlock Text="Analytics &amp; Reports" Style="{StaticResource PageTitleStyle}"/>
+                    <TextBlock Text="{Binding RangeTitle}"
+                               FontSize="{StaticResource FontSizeBody}"
+                               Foreground="{DynamicResource SecondaryTextBrush}"
+                               TextWrapping="Wrap"
+                               TextTrimming="None"
+                               Margin="0,5,0,0"/>
+                </StackPanel>
+
+                <WrapPanel x:Name="HeaderActionsPanel"
+                           Grid.Column="1"
+                           Grid.Row="0"
+                           HorizontalAlignment="Right"
+                           VerticalAlignment="Center">
+                    <Button Style="{StaticResource SecondaryButtonStyle}"
+                            Content="Export CSV"
+                            Height="34"
+                            MinHeight="34"
+                            Padding="14,0"
+                            VerticalAlignment="Center"
+                            Command="{Binding ExportCsvCommand}"
+                            AutomationProperties.Name="Export Report as CSV"
+                            Margin="0,2,8,2"/>
+                    <Button Style="{StaticResource PrimaryButtonStyle}"
+                            Content="Export PDF"
+                            Height="34"
+                            MinHeight="34"
+                            Padding="14,0"
+                            VerticalAlignment="Center"
+                            Command="{Binding ExportPdfCommand}"
+                            AutomationProperties.Name="Export Report as PDF"
+                            Margin="0,2,8,2"/>
+                    <Button Style="{StaticResource HeaderIconButtonStyle}"
+                            VerticalAlignment="Center"
+                            Command="{Binding RefreshCommand}"
+                            ToolTip="Refresh analytics"
+                            AutomationProperties.Name="Refresh Screen Time Analytics"
+                            Margin="0,2,0,2">
+                        <Path Data="{StaticResource IconRefresh}"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.7"
+                              Width="15"
+                              Height="15"
+                              Stretch="Uniform"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center"/>
+                    </Button>
+                </WrapPanel>
+            </Grid>
 
             <!-- Unified State Banners -->
-            <controls:StateFeedbackBar IsLoading="{Binding IsLoading}"
+            <controls:StateFeedbackBar Grid.Row="1"
+                                       IsLoading="{Binding IsLoading}"
                                        HasError="{Binding HasError}"
                                        ErrorMessage="{Binding ErrorMessage}"
                                        StatusMessage="{Binding ExportStatusMessage}"
                                        RetryCommand="{Binding RefreshCommand}"
                                        LoadingLabel="Loading Screen Time Analytics"/>
 
-            <!-- Range Selector Strip -->
-            <WrapPanel Margin="0,0,0,16">
-                <Button Content="Today" Command="{Binding SelectPresetCommand}" CommandParameter="Today" AutomationProperties.Name="Filter Today" Margin="0,0,8,8">
-                    <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsTodayPreset}" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
-                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
-                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Button.Style>
-                </Button>
-                <Button Content="Last 7 Days" Command="{Binding SelectPresetCommand}" CommandParameter="7D" AutomationProperties.Name="Filter Last 7 Days" Margin="0,0,8,8">
-                    <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding Is7DaysPreset}" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
-                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
-                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Button.Style>
-                </Button>
-                <Button Content="Last 30 Days" Command="{Binding SelectPresetCommand}" CommandParameter="30D" AutomationProperties.Name="Filter Last 30 Days" Margin="0,0,8,8">
-                    <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding Is30DaysPreset}" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
-                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
-                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Button.Style>
-                </Button>
-                <Button Content="Custom Range" Command="{Binding SelectPresetCommand}" CommandParameter="Custom" AutomationProperties.Name="Filter Custom Date Range" Margin="0,0,16,8">
-                    <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsCustomPreset}" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
-                                    <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
-                                    <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Button.Style>
-                </Button>
+            <!-- Cohesive Single-Surface Date-Filter Toolbar -->
+            <Border Grid.Row="2"
+                    HorizontalAlignment="Left"
+                    Background="{DynamicResource CardBackgroundBrush}"
+                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="{StaticResource StandardCornerRadius}"
+                    Padding="8,6"
+                    Margin="0,0,0,16">
+                <WrapPanel VerticalAlignment="Center">
+                    <!-- Date Preset Strip -->
+                    <WrapPanel VerticalAlignment="Center" Margin="0,2,0,2">
+                        <Button Content="Today" Command="{Binding SelectPresetCommand}" CommandParameter="Today" AutomationProperties.Name="Filter Today" Margin="0,0,4,0">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsTodayPreset}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button Content="Last 7 Days" Command="{Binding SelectPresetCommand}" CommandParameter="7D" AutomationProperties.Name="Filter Last 7 Days" Margin="0,0,4,0">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Is7DaysPreset}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button Content="Last 30 Days" Command="{Binding SelectPresetCommand}" CommandParameter="30D" AutomationProperties.Name="Filter Last 30 Days" Margin="0,0,4,0">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Is30DaysPreset}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button Content="Custom Range" Command="{Binding SelectPresetCommand}" CommandParameter="Custom" AutomationProperties.Name="Filter Custom Date Range" Margin="0">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource PresetButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsCustomPreset}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                    </WrapPanel>
 
-                <StackPanel Orientation="Horizontal"
-                            Visibility="{Binding IsCustomRange, Converter={StaticResource BoolToVis}}"
-                            Margin="0,0,0,8">
-                    <TextBlock Text="From:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                    <DatePicker SelectedDate="{Binding FromDateTime, Mode=TwoWay}" AutomationProperties.Name="Range Start Date" Margin="0,0,12,0"/>
-                    <TextBlock Text="To:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                    <DatePicker SelectedDate="{Binding ToDateTime, Mode=TwoWay}" AutomationProperties.Name="Range End Date" Margin="0,0,8,0"/>
-                    <Button Style="{StaticResource SecondaryButtonStyle}" Content="Apply" Command="{Binding ApplyCustomRangeCommand}" AutomationProperties.Name="Apply Custom Date Range"/>
-                </StackPanel>
-            </WrapPanel>
+                    <!-- Inline / Wrapped Custom Date-Range Group -->
+                    <WrapPanel x:Name="CustomRangePanel"
+                               VerticalAlignment="Center"
+                               Visibility="{Binding IsCustomRange, Converter={StaticResource BoolToVis}}"
+                               Margin="4,2,2,2">
+                        <Border x:Name="ToolbarDivider"
+                                Width="1"
+                                Height="20"
+                                Background="{DynamicResource SubtleDividerBrush}"
+                                Margin="6,0,12,0"
+                                VerticalAlignment="Center"/>
 
-            <!-- Summary KPI Strip (4->2->4 Responsive Cards) -->
-            <Grid x:Name="SummaryGrid" Margin="0,0,0,16">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,12,2">
+                            <TextBlock Text="From"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,8,0"
+                                       FontSize="{StaticResource FontSizeCaption}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <DatePicker Style="{StaticResource ModernDatePickerStyle}"
+                                        SelectedDate="{Binding FromDateTime, Mode=TwoWay}"
+                                        Width="148"
+                                        Height="34"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.Name="Range Start Date"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,10,2">
+                            <TextBlock Text="To"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,8,0"
+                                       FontSize="{StaticResource FontSizeCaption}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                            <DatePicker Style="{StaticResource ModernDatePickerStyle}"
+                                        SelectedDate="{Binding ToDateTime, Mode=TwoWay}"
+                                        Width="148"
+                                        Height="34"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.Name="Range End Date"/>
+                        </StackPanel>
+
+                        <Button Style="{StaticResource PrimaryButtonStyle}"
+                                Content="Apply"
+                                Height="34"
+                                MinHeight="34"
+                                Padding="16,0"
+                                Margin="0,2,0,2"
+                                VerticalAlignment="Center"
+                                Command="{Binding ApplyCustomRangeCommand}"
+                                AutomationProperties.Name="Apply Custom Date Range"/>
+                    </WrapPanel>
+                </WrapPanel>
+            </Border>
+
+            <!-- Summary KPI Strip (4 -> 2x2 -> 1x4 Responsive Cards) -->
+            <Grid x:Name="SummaryGrid" Grid.Row="3" Margin="0,0,0,16">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="12"/>
@@ -135,47 +283,61 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition x:Name="SummarySpacerRow" Height="0"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition x:Name="SummarySpacerRow2" Height="0"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition x:Name="SummarySpacerRow3" Height="0"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource HeroSurfaceCardStyle}" Padding="16,14">
+                <Border Grid.Column="0" Grid.Row="0" Style="{StaticResource HeroSurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
-                        <TextBlock Text="ACTIVE SCREEN TIME" Style="{StaticResource SectionHeadingStyle}"/>
-                        <TextBlock Text="{Binding ActiveTimeText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryAccentTextBrush}" Margin="0,8,0,4"/>
-                        <TextBlock Text="{Binding DailyAverageText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text="ACTIVE SCREEN TIME" Style="{StaticResource SectionHeadingStyle}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding ActiveTimeText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="24" FontWeight="Light" Foreground="{DynamicResource SecondaryAccentTextBrush}" Margin="0,8,0,4" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding DailyAverageText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Border>
 
-                <Border x:Name="KpiCard2" Grid.Column="2" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="16,14">
+                <Border x:Name="KpiCard2" Grid.Column="2" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
-                        <TextBlock Text="CONSTRUCTIVE VS OTHER" Style="{StaticResource SectionHeadingStyle}"/>
-                        <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
-                            <TextBlock Text="{Binding ProductiveTimeText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
-                            <TextBlock Text=" / " FontSize="{StaticResource FontSizeSubhead}" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Bottom"/>
-                            <TextBlock Text="{Binding UnproductiveTimeText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="SemiBold" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Bottom"/>
-                        </StackPanel>
-                        <TextBlock Text="{Binding ProductiveRatioText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text="CONSTRUCTIVE VS OTHER" Style="{StaticResource SectionHeadingStyle}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock TextWrapping="Wrap" Margin="0,8,0,4">
+                            <Run Text="{Binding ProductiveTimeText, Mode=OneWay}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="24" FontWeight="Light" Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
+                            <Run Text=" / " FontSize="{StaticResource FontSizeSubhead}" Foreground="{DynamicResource MutedTextBrush}"/>
+                            <Run Text="{Binding UnproductiveTimeText, Mode=OneWay}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeSubhead}" FontWeight="Medium" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </TextBlock>
+                        <TextBlock Text="{Binding ProductiveRatioText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis"/>
+                        <Border CornerRadius="2.5" Height="5" Background="{DynamicResource TrackTrackBgBrush}" Margin="0,8,0,0" ClipToBounds="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="{Binding ConstructiveSegment}"/>
+                                    <ColumnDefinition Width="{Binding OtherSegment}"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Background="{DynamicResource CatProductiveBrush}"/>
+                                <Border Grid.Column="1" Background="{DynamicResource TrackTrackBgBrush}"/>
+                            </Grid>
+                        </Border>
                     </StackPanel>
                 </Border>
 
-                <Border x:Name="KpiCard3" Grid.Column="4" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="16,14">
+                <Border x:Name="KpiCard3" Grid.Column="4" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
-                        <TextBlock Text="IDLE &amp; ELAPSED" Style="{StaticResource SectionHeadingStyle}"/>
-                        <TextBlock Text="{Binding IdleTimeText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}" Margin="0,8,0,4"/>
-                        <TextBlock Text="{Binding ElapsedTimeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text="IDLE &amp; ELAPSED" Style="{StaticResource SectionHeadingStyle}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding IdleTimeText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="24" FontWeight="Light" Foreground="{DynamicResource WarningTextBrush}" Margin="0,8,0,4" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding ElapsedTimeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Border>
 
-                <Border x:Name="KpiCard4" Grid.Column="6" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="16,14">
+                <Border x:Name="KpiCard4" Grid.Column="6" Grid.Row="0" Style="{StaticResource SurfaceCardStyle}" Padding="18,16">
                     <StackPanel>
-                        <TextBlock Text="SESSIONS &amp; FOCUS" Style="{StaticResource SectionHeadingStyle}"/>
-                        <TextBlock Text="{Binding SessionCountText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="{StaticResource FontSizeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}" Margin="0,8,0,4"/>
-                        <TextBlock Text="{Binding FocusCountText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <TextBlock Text="SESSIONS &amp; FOCUS" Style="{StaticResource SectionHeadingStyle}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding SessionCountText}" FontFamily="{StaticResource DisplayFontFamily}" FontSize="24" FontWeight="Light" Foreground="{DynamicResource PrimaryTextBrush}" Margin="0,8,0,4" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding FocusCountText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Border>
             </Grid>
 
             <!-- Charts Row (Responsive Split) -->
-            <Grid x:Name="ChartsGrid" Margin="0,0,0,16">
+            <Grid x:Name="ChartsGrid" Grid.Row="4" Margin="0,0,0,16">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="1.3*"/>
                     <ColumnDefinition x:Name="ChartsSpacerCol" Width="16"/>
@@ -196,8 +358,18 @@
                         </Grid.RowDefinitions>
 
                         <Grid Grid.Row="0" Margin="0,0,0,12">
-                            <TextBlock Text="SCREEN-TIME TREND" Style="{StaticResource SectionHeadingStyle}"/>
-                            <Border HorizontalAlignment="Right"
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="SCREEN-TIME TREND"
+                                       Style="{StaticResource SectionHeadingStyle}"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       Margin="0,0,8,0"/>
+                            <Border Grid.Column="1"
+                                    HorizontalAlignment="Right"
                                     Background="{DynamicResource PrimaryAccentSoftBrush}"
                                     CornerRadius="{StaticResource PillCornerRadius}"
                                     Padding="10,3">
@@ -211,6 +383,8 @@
                                             Height="210"
                                             Background="Transparent"
                                             AnimationsSpeed="00:00:00"
+                                            TooltipPosition="Top"
+                                            TooltipTextSize="12"
                                             Series="{Binding TrendSeries}"
                                             XAxes="{Binding TrendXAxes}"
                                             YAxes="{Binding TrendYAxes}"
@@ -238,7 +412,7 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <TextBlock Grid.Row="0" Text="CATEGORY BREAKDOWN" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12"/>
+                        <TextBlock Grid.Row="0" Text="CATEGORY BREAKDOWN" Style="{StaticResource SectionHeadingStyle}" Margin="0,0,0,12" TextTrimming="CharacterEllipsis"/>
 
                         <TextBlock Grid.Row="1"
                                    Text="No category data recorded yet."
@@ -252,31 +426,35 @@
 
                         <Grid Grid.Row="1" Visibility="{Binding HasCategories, Converter={StaticResource BoolToVis}}">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="1.15*"/>
-                                <ColumnDefinition Width="1*"/>
+                                <ColumnDefinition Width="0.82*"/>
+                                <ColumnDefinition Width="1.38*"/>
                             </Grid.ColumnDefinitions>
 
                             <lvc:PieChart Grid.Column="0"
-                                          Height="205"
+                                          Height="200"
                                           Background="Transparent"
                                           AnimationsSpeed="00:00:00"
+                                          TooltipPosition="Top"
+                                          TooltipTextSize="12"
                                           Series="{Binding CategorySeries}"
                                           TooltipBackgroundPaint="{Binding TooltipBackgroundPaint}"
                                           TooltipTextPaint="{Binding TooltipTextPaint}"
                                           AutomationProperties.Name="Category Breakdown Pie Chart"/>
 
-                            <ItemsControl Grid.Column="1" ItemsSource="{Binding CategoryLegend}" VerticalAlignment="Center" Margin="12,0,0,0">
+                            <ItemsControl Grid.Column="1" ItemsSource="{Binding CategoryLegend}" VerticalAlignment="Center" Margin="8,0,0,0">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Grid Margin="0,5">
+                                        <Grid Margin="0,6">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="38"/>
                                             </Grid.ColumnDefinitions>
                                             <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{Binding Category, Converter={StaticResource CategoryToBrush}}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="{StaticResource FontSizeCaption}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Name}" ToolTip="{Binding Name}" FontSize="{StaticResource FontSizeCaption}" VerticalAlignment="Center" Margin="0,0,6,0" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding DurationText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding ShareText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
@@ -287,7 +465,7 @@
             </Grid>
 
             <!-- Sub-tab Table Card (Virtualized) -->
-            <Border Style="{StaticResource SurfaceCardStyle}" Padding="0">
+            <Border Grid.Row="5" Style="{StaticResource SurfaceCardStyle}" Padding="0">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -308,6 +486,7 @@
                                                 <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
                                                 <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
                                                 <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                                <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -321,6 +500,7 @@
                                                 <Setter Property="Background" Value="{DynamicResource PrimaryAccentSoftBrush}"/>
                                                 <Setter Property="BorderBrush" Value="{DynamicResource PrimaryAccentBrush}"/>
                                                 <Setter Property="Foreground" Value="{DynamicResource PrimaryAccentTextBrush}"/>
+                                                <Setter Property="FontWeight" Value="SemiBold"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -336,21 +516,33 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <Grid Grid.Row="0" Margin="16,12,16,8">
+                        <Grid Grid.Row="0" Margin="20,12,20,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="2*"/>
                                 <ColumnDefinition Width="1.2*"/>
                                 <ColumnDefinition Width="0.9*"/>
-                                <ColumnDefinition Width="0.7*"/>
-                                <ColumnDefinition Width="0.7*"/>
+                                <ColumnDefinition Width="0.75*"/>
+                                <ColumnDefinition Width="0.75*"/>
                                 <ColumnDefinition Width="0.9*"/>
                             </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0" Style="{StaticResource SortHeaderButtonStyle}" Content="APPLICATION ↕" Command="{Binding SortAppsCommand}" CommandParameter="App" AutomationProperties.Name="Sort by Application"/>
-                            <Button Grid.Column="1" Style="{StaticResource SortHeaderButtonStyle}" Content="CATEGORY ↕" Command="{Binding SortAppsCommand}" CommandParameter="Category" AutomationProperties.Name="Sort by Category"/>
-                            <Button Grid.Column="2" Style="{StaticResource SortHeaderButtonStyle}" Content="ACTIVE ↕" Command="{Binding SortAppsCommand}" CommandParameter="Active" AutomationProperties.Name="Sort by Active Time"/>
-                            <Button Grid.Column="3" Style="{StaticResource SortHeaderButtonStyle}" Content="SHARE ↕" Command="{Binding SortAppsCommand}" CommandParameter="Share" AutomationProperties.Name="Sort by Share"/>
-                            <Button Grid.Column="4" Style="{StaticResource SortHeaderButtonStyle}" Content="SESSIONS ↕" Command="{Binding SortAppsCommand}" CommandParameter="Sessions" AutomationProperties.Name="Sort by Sessions"/>
-                            <Button Grid.Column="5" Style="{StaticResource SortHeaderButtonStyle}" Content="LONGEST ↕" Command="{Binding SortAppsCommand}" CommandParameter="Longest" AutomationProperties.Name="Sort by Longest Session"/>
+                            <Button Grid.Column="0" Style="{StaticResource SortHeaderButtonStyle}" Padding="0,6" Command="{Binding SortAppsCommand}" CommandParameter="App" AutomationProperties.Name="Sort by Application">
+                                <TextBlock Text="APPLICATION ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="1" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortAppsCommand}" CommandParameter="Category" AutomationProperties.Name="Sort by Category">
+                                <TextBlock Text="CATEGORY ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="2" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortAppsCommand}" CommandParameter="Active" AutomationProperties.Name="Sort by Active Time">
+                                <TextBlock Text="ACTIVE ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="3" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortAppsCommand}" CommandParameter="Share" AutomationProperties.Name="Sort by Share">
+                                <TextBlock Text="SHARE ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="4" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortAppsCommand}" CommandParameter="Sessions" AutomationProperties.Name="Sort by Sessions">
+                                <TextBlock Text="SESSIONS ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="5" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortAppsCommand}" CommandParameter="Longest" AutomationProperties.Name="Sort by Longest Session">
+                                <TextBlock Text="LONGEST ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
                         </Grid>
 
                         <TextBlock Grid.Row="1"
@@ -380,8 +572,8 @@
                                             <ColumnDefinition Width="2*"/>
                                             <ColumnDefinition Width="1.2*"/>
                                             <ColumnDefinition Width="0.9*"/>
-                                            <ColumnDefinition Width="0.7*"/>
-                                            <ColumnDefinition Width="0.7*"/>
+                                            <ColumnDefinition Width="0.75*"/>
+                                            <ColumnDefinition Width="0.75*"/>
                                             <ColumnDefinition Width="0.9*"/>
                                         </Grid.ColumnDefinitions>
 
@@ -396,17 +588,27 @@
                                                     <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
                                                 </Grid>
                                             </Border>
-                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                         </Grid>
 
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                            <Ellipse Width="8" Height="8" Fill="{Binding Category, Converter={StaticResource CategoryToBrush}}" Margin="0,0,8,0"/>
-                                            <TextBlock Text="{Binding CategoryLabel}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                        </StackPanel>
-                                        <TextBlock Grid.Column="2" Text="{Binding ActiveText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="3" Text="{Binding ShareText}" FontSize="{StaticResource FontSizeBody}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="4" Text="{Binding Sessions}" FontSize="{StaticResource FontSizeBody}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="5" Text="{Binding LongestText}" FontSize="{StaticResource FontSizeBody}" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="1"
+                                                Background="{DynamicResource SecondaryCardBrush}"
+                                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="{StaticResource PillCornerRadius}"
+                                                Padding="8,3"
+                                                HorizontalAlignment="Left"
+                                                VerticalAlignment="Center"
+                                                Margin="0,0,8,0">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Ellipse Width="7" Height="7" Fill="{Binding Category, Converter={StaticResource CategoryToBrush}}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding CategoryLabel}" ToolTip="{Binding CategoryLabel}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource PrimaryTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <TextBlock Grid.Column="2" Text="{Binding ActiveText}" FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding ShareText}" FontSize="{StaticResource FontSizeBody}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding Sessions}" FontSize="{StaticResource FontSizeBody}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="5" Text="{Binding LongestText}" FontSize="{StaticResource FontSizeBody}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
@@ -420,7 +622,7 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <Grid Grid.Row="0" Margin="16,12,16,8">
+                        <Grid Grid.Row="0" Margin="20,12,20,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="1.8*"/>
                                 <ColumnDefinition Width="1.4*"/>
@@ -428,11 +630,21 @@
                                 <ColumnDefinition Width="0.8*"/>
                                 <ColumnDefinition Width="1*"/>
                             </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0" Style="{StaticResource SortHeaderButtonStyle}" Content="APPLICATION ↕" Command="{Binding SortSessionsCommand}" CommandParameter="App" AutomationProperties.Name="Sort Sessions by Application"/>
-                            <Button Grid.Column="1" Style="{StaticResource SortHeaderButtonStyle}" Content="TIME WINDOW ↕" Command="{Binding SortSessionsCommand}" CommandParameter="Time" AutomationProperties.Name="Sort Sessions by Time"/>
-                            <Button Grid.Column="2" Style="{StaticResource SortHeaderButtonStyle}" Content="ACTIVE ↕" Command="{Binding SortSessionsCommand}" CommandParameter="Active" AutomationProperties.Name="Sort Sessions by Active Duration"/>
-                            <Button Grid.Column="3" Style="{StaticResource SortHeaderButtonStyle}" Content="IDLE ↕" Command="{Binding SortSessionsCommand}" CommandParameter="Idle" AutomationProperties.Name="Sort Sessions by Idle Duration"/>
-                            <Button Grid.Column="4" Style="{StaticResource SortHeaderButtonStyle}" Content="REASON ↕" Command="{Binding SortSessionsCommand}" CommandParameter="Reason" AutomationProperties.Name="Sort Sessions by End Reason"/>
+                            <Button Grid.Column="0" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortSessionsCommand}" CommandParameter="App" AutomationProperties.Name="Sort Sessions by Application">
+                                <TextBlock Text="APPLICATION ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="1" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortSessionsCommand}" CommandParameter="Time" AutomationProperties.Name="Sort Sessions by Time">
+                                <TextBlock Text="TIME WINDOW ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="2" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortSessionsCommand}" CommandParameter="Active" AutomationProperties.Name="Sort Sessions by Active Duration">
+                                <TextBlock Text="ACTIVE ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="3" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortSessionsCommand}" CommandParameter="Idle" AutomationProperties.Name="Sort Sessions by Idle Duration">
+                                <TextBlock Text="IDLE ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                            <Button Grid.Column="4" Style="{StaticResource SortHeaderButtonStyle}" Command="{Binding SortSessionsCommand}" CommandParameter="Reason" AutomationProperties.Name="Sort Sessions by End Reason">
+                                <TextBlock Text="REASON ↕" TextTrimming="CharacterEllipsis"/>
+                            </Button>
                         </Grid>
 
                         <TextBlock Grid.Row="1"
@@ -477,13 +689,13 @@
                                                     <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
                                                 </Grid>
                                             </Border>
-                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" FontSize="{StaticResource FontSizeBody}" FontWeight="Medium" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                         </Grid>
 
-                                        <TextBlock Grid.Column="1" Text="{Binding TimeRangeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="2" Text="{Binding ActiveDurationText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="3" Text="{Binding IdleDurationText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center"/>
-                                        <TextBlock Grid.Column="4" Text="{Binding EndReasonText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding TimeRangeText}" ToolTip="{Binding TimeRangeText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding ActiveDurationText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding IdleDurationText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding EndReasonText}" ToolTip="{Binding EndReasonText}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
@@ -491,6 +703,6 @@
                     </Grid>
                 </Grid>
             </Border>
-        </StackPanel>
+        </Grid>
     </ScrollViewer>
 </UserControl>

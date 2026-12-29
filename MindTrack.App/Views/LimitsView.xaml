@@ -8,6 +8,7 @@
         <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True"/>
         <conv:NullToVisibilityConverter x:Key="NotNullToVis"/>
         <conv:NullToVisibilityConverter x:Key="NullToVis" Invert="True"/>
+        <conv:LimitWarningToBrushConverter x:Key="LimitWarningToBrush"/>
 
         <Style x:Key="LimitBarStyle" TargetType="ProgressBar">
             <Setter Property="Height" Value="8"/>
@@ -27,10 +28,11 @@
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,18,24,24">
+        <StackPanel Margin="28,22,28,28">
 
             <!-- Header -->
-            <controls:PageHeaderBar Title="Usage Limits"
+            <controls:PageHeaderBar Eyebrow="GUARDRAILS"
+                                    Title="Usage Limits"
                                     Subtitle="Set daily time budgets with 75%, 90%, and 100% advisory alerts plus extra-time grants (use Focus Mode Strict Shield for hard blocking).">
                 <controls:PageHeaderBar.ActionContent>
                     <Button Style="{StaticResource IconButtonStyle}" Command="{Binding RefreshCommand}" ToolTip="Refresh limits" AutomationProperties.Name="Refresh Usage Limits">
@@ -138,7 +140,7 @@
                                     <Border Grid.Column="0" Width="34" Height="34" CornerRadius="{StaticResource CompactCornerRadius}" Background="{DynamicResource CardElevatedBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Center">
                                         <Grid>
                                             <Image Source="{Binding Icon}" Width="20" Height="20" Visibility="{Binding Icon, Converter={StaticResource NotNullToVis}}"/>
-                                            <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
+                                            <TextBlock Text="{Binding Initial}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Icon, Converter={StaticResource NullToVis}}"/>
                                         </Grid>
                                     </Border>
 
@@ -155,11 +157,19 @@
                                                 <TextBlock Text="{Binding LimitText, StringFormat=' / {0}'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryTextBrush}"/>
                                                 <TextBlock Text="{Binding ExtraText, StringFormat=' ({0})'}" FontSize="{StaticResource FontSizeCaption}" Foreground="{DynamicResource SecondaryAccentTextBrush}" Visibility="{Binding ExtraText, Converter={StaticResource NotNullToVis}}"/>
                                             </WrapPanel>
-                                            <TextBlock Text="{Binding PercentText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <TextBlock Text="{Binding StatusLabel}"
+                                                           FontSize="11"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{Binding WarningState, Converter={StaticResource LimitWarningToBrush}, ConverterParameter=Text}"
+                                                           VerticalAlignment="Center"
+                                                           Margin="0,0,8,0"/>
+                                                <TextBlock Text="{Binding PercentText}" FontSize="{StaticResource FontSizeCaption}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </StackPanel>
                                         </Grid>
                                         <ProgressBar Style="{StaticResource LimitBarStyle}"
                                                      Value="{Binding PercentValue, Mode=OneWay}"
-                                                     Foreground="{Binding ProgressBrush}"
+                                                     Foreground="{Binding WarningState, Converter={StaticResource LimitWarningToBrush}}"
                                                      AutomationProperties.Name="{Binding DisplayName, StringFormat='Usage progress for {0}'}"/>
                                     </StackPanel>
 

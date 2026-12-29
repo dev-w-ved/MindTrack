@@ -7,7 +7,7 @@ param(
     [string]$SignCertThumbprint = $env:MINDTRACK_SIGN_CERT_THUMBPRINT,
     [string]$SignPfxPath = $env:MINDTRACK_SIGN_PFX_PATH,
     [string]$SignPfxPassword = $env:MINDTRACK_SIGN_PFX_PASSWORD,
-    [string]$TimestampUrl = "http://timestamp.digicert.com",
+    [string]$TimestampUrl = "https://timestamp.digicert.com",
     [switch]$SkipTests = $false
 )
 
@@ -30,10 +30,11 @@ if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$') {
 }
 $expectedFileVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 
-$portableDir = Join-Path $outputRoot "Portable\MindTrack"
-$zipPath = Join-Path $outputRoot "MindTrack-v$Version-win-x64-portable.zip"
-$setupPath = Join-Path $outputRoot "MindTrack-v$Version-win-x64-Setup.exe"
-$manifestOutPath = Join-Path $outputRoot "MindTrack-v$Version-manifest.json"
+$portableDir = Join-Path $outputRoot "Portable\TYME"
+$zipPath = Join-Path $outputRoot "TYME-v$Version-win-x64-portable.zip"
+$setupPath = Join-Path $outputRoot "TYME-Setup-$Version-x64.exe"
+$manifestOutPath = Join-Path $outputRoot "TYME-v$Version-manifest.json"
+$sha256OutPath = Join-Path $outputRoot "TYME-v$Version-SHA256SUMS.txt"
 
 function Find-SignTool {
     $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
@@ -58,9 +59,9 @@ if ($RequireSigning -and [string]::IsNullOrWhiteSpace((Find-SignTool))) {
     throw "Code signing was required (-RequireSigning), but signtool.exe was not found on this machine."
 }
 
-Write-Host "=== MindTrack Release Pipeline v$Version (FileVersion=$expectedFileVersion) ==="
+Write-Host "=== TYME Release Pipeline v$Version (FileVersion=$expectedFileVersion) ==="
 
-Write-Host "Stopping any running MindTrack processes..."
+Write-Host "Stopping any running TYME processes..."
 Get-Process MindTrack -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process MindTrack.NativeHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
@@ -70,11 +71,11 @@ if ($Clean) {
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
     if (Test-Path $setupPath) { Remove-Item -Force $setupPath }
     if (Test-Path $manifestOutPath) { Remove-Item -Force $manifestOutPath }
+    if (Test-Path $sha256OutPath) { Remove-Item -Force $sha256OutPath }
 }
 New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
 
-$commonProps = @("--disable-build-servers", "-m:1", "-p:Version=$Version")
-$restoreFlag = if ($NoRestore) { @("--no-restore") } else { @() }
+[string[]]$commonProps = @("--disable-build-servers", "-m:1", "-p:Version=$Version")
 
 # 3. Restore (when enabled)
 if (-not $NoRestore) {
@@ -85,18 +86,22 @@ if (-not $NoRestore) {
 
 # 4. Build Release & run automated tests
 Write-Host "Building solution in Release mode..."
-dotnet build $slnPath -c Release @restoreFlag @commonProps
+[string[]]$buildArgs = @("build", $slnPath, "-c", "Release")
+if ($NoRestore) { $buildArgs += "--no-restore" }
+$buildArgs += $commonProps
+& dotnet @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "Release build failed." }
 
 if (-not $SkipTests) {
     Write-Host "Running automated tests (Release)..."
-    dotnet test (Join-Path $root "MindTrack.Tests\MindTrack.Tests.csproj") -c Release --no-build @commonProps
+    [string[]]$testArgs = @("test", (Join-Path $root "MindTrack.Tests\MindTrack.Tests.csproj"), "-c", "Release", "--no-build") + $commonProps
+    & dotnet @testArgs
     if ($LASTEXITCODE -ne 0) { throw "Automated tests failed." }
 }
 
 # 5. Publish Desktop App and Native Host cleanly into $portableDir without duplicate builds
 $scFlag = if ($SelfContained) { "true" } else { "false" }
-$ridArgs = @("-r", "win-x64", "--self-contained", $scFlag)
+[string[]]$ridArgs = @("-r", "win-x64", "--self-contained", $scFlag)
 
 Write-Host "Publishing MindTrack.App (self-contained=$scFlag)..."
 dotnet publish (Join-Path $root "MindTrack.App\MindTrack.App.csproj") `
@@ -141,10 +146,7 @@ $requiredRelative = @(
     "CHANGELOG.md",
     "README.md",
     "MindTrack.BrowserExtension\manifest.json",
-    "MindTrack.BrowserExtension\background.js",
-    "runtimes\win-x64\native\e_sqlite3.dll",
-    "runtimes\win-x64\native\libSkiaSharp.dll",
-    "runtimes\win-x64\native\libHarfBuzzSharp.dll"
+    "MindTrack.BrowserExtension\background.js"
 )
 foreach ($rel in $requiredRelative) {
     $full = Join-Path $portableDir $rel
@@ -153,13 +155,36 @@ foreach ($rel in $requiredRelative) {
     }
 }
 
+foreach ($nativeDll in @("e_sqlite3.dll", "libSkiaSharp.dll", "libHarfBuzzSharp.dll")) {
+    $atRoot = Join-Path $portableDir $nativeDll
+    $atRid = Join-Path $portableDir "runtimes\win-x64\native\$nativeDll"
+    if (-not ((Test-Path $atRoot) -or (Test-Path $atRid))) {
+        throw "Required native release artifact missing: $nativeDll (checked root and runtimes\win-x64\native)."
+    }
+}
+
 $extManifest = Get-Content (Join-Path $portableDir "MindTrack.BrowserExtension\manifest.json") -Raw | ConvertFrom-Json
 if ($extManifest.manifest_version -ne 3) {
     throw "Browser extension manifest_version must be 3."
 }
 
-foreach ($binRel in @("MindTrack.exe", "MindTrack.dll", "MindTrack.NativeHost.exe", "MindTrack.NativeHost.dll")) {
-    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $portableDir $binRel))
+$firstPartyBinaries = @(
+    "MindTrack.exe",
+    "MindTrack.dll",
+    "MindTrack.Core.dll",
+    "MindTrack.Data.dll",
+    "MindTrack.Tracking.dll",
+    "MindTrack.Intelligence.dll",
+    "MindTrack.NativeHost.exe",
+    "MindTrack.NativeHost.dll"
+)
+
+foreach ($binRel in $firstPartyBinaries) {
+    $binFull = Join-Path $portableDir $binRel
+    if (-not (Test-Path $binFull)) {
+        throw "Required first-party binary missing: $binRel"
+    }
+    $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($binFull)
     if ($vi.FileVersion -ne $expectedFileVersion) {
         throw "Version mismatch in ${binRel}: expected FileVersion '$expectedFileVersion', found '$($vi.FileVersion)'."
     }
@@ -207,8 +232,8 @@ function Invoke-SignAndVerify([string]$filePath) {
 }
 
 if ($hasCertConfig) {
-    Write-Host "Signing release binaries..."
-    foreach ($relBin in @("MindTrack.exe", "MindTrack.dll", "MindTrack.NativeHost.exe", "MindTrack.NativeHost.dll")) {
+    Write-Host "Signing first-party release binaries..."
+    foreach ($relBin in $firstPartyBinaries) {
         $target = Join-Path $portableDir $relBin
         Invoke-SignAndVerify $target
         $signedArtifacts += $relBin
@@ -229,7 +254,24 @@ $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 $installerCreated = $false
 if (Test-Path $iscc) {
     Write-Host "Compiling Inno Setup installer for v$Version..."
-    & $iscc "/DMyAppVersion=$Version" (Join-Path $PSScriptRoot "MindTrack.iss")
+    $isccArgs = @("/DMyAppVersion=$Version", "/DMyAppFileVersion=$expectedFileVersion")
+    if ($hasCertConfig) {
+        $signtool = Find-SignTool
+        if ([string]::IsNullOrWhiteSpace($signtool)) {
+            throw "signtool.exe was not found for Inno Setup uninstaller/installer signing."
+        }
+        $tsPart = if (-not [string]::IsNullOrWhiteSpace($TimestampUrl)) { "/tr `"$TimestampUrl`" /td SHA256 " } else { "" }
+        $certPart = if (-not [string]::IsNullOrWhiteSpace($SignPfxPath)) {
+            $pwdPart = if (-not [string]::IsNullOrWhiteSpace($SignPfxPassword)) { "/p `"$SignPfxPassword`" " } else { "" }
+            "/f `"$SignPfxPath`" $pwdPart"
+        } else {
+            "/sha1 $($SignCertThumbprint.Trim()) "
+        }
+        $isccArgs += "/DMyUseSignTool=1"
+        $isccArgs += "/Sstandard=`"$signtool`" sign /fd SHA256 $tsPart$certPart`$f"
+    }
+    $isccArgs += (Join-Path $PSScriptRoot "MindTrack.iss")
+    & $iscc @isccArgs
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed." }
     if (-not (Test-Path $setupPath)) { throw "Expected installer output not found: $setupPath" }
     $installerCreated = $true
@@ -242,12 +284,11 @@ if (Test-Path $iscc) {
     Write-Host "Inno Setup 6 (ISCC.exe) not found; skipped .exe installer compilation. MindTrack.iss is ready."
 }
 
-# 11. Generate Release Manifest with SHA-256 hashes
-$artifactPaths = @(
-    $zipPath,
-    (Join-Path $portableDir "MindTrack.exe"),
-    (Join-Path $portableDir "MindTrack.NativeHost.exe")
-)
+# 11. Generate Release Manifest and SHA256SUMS with SHA-256 hashes
+$artifactPaths = @($zipPath)
+foreach ($relBin in $firstPartyBinaries) {
+    $artifactPaths += (Join-Path $portableDir $relBin)
+}
 if ($installerCreated) { $artifactPaths += $setupPath }
 
 $artifactHashes = foreach ($ap in $artifactPaths) {
@@ -259,8 +300,13 @@ $artifactHashes = foreach ($ap in $artifactPaths) {
     }
 }
 
+$shaLines = foreach ($entry in $artifactHashes) {
+    "$($entry.sha256.ToLowerInvariant()) *$($entry.name)"
+}
+$shaLines | Set-Content -Path $sha256OutPath -Encoding UTF8
+
 $manifestObj = [ordered]@{
-    product         = "MindTrack"
+    product         = "TYME"
     version         = $Version
     fileVersion     = $expectedFileVersion
     builtAtUtc      = [DateTimeOffset]::UtcNow.ToString("O")
@@ -271,3 +317,4 @@ $manifestObj = [ordered]@{
 }
 $manifestObj | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestOutPath -Encoding UTF8
 Write-Host "Release manifest written: $manifestOutPath"
+Write-Host "SHA-256 checksums written: $sha256OutPath"

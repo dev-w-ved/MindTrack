@@ -10,11 +10,12 @@ namespace MindTrack.Data.Repositories;
 public sealed class SqliteWebsiteRepository : IWebsiteRepository
 {
     private readonly SqliteConnectionFactory _connectionFactory;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock;
 
     public SqliteWebsiteRepository(SqliteConnectionFactory connectionFactory)
     {
         _connectionFactory = connectionFactory;
+        _writeLock = connectionFactory.DatabaseWriteGate;
     }
 
     public async Task<WebsiteRecord> UpsertWebsiteAsync(
@@ -142,7 +143,7 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
             try
             {
                 await using (var sessionCmd = conn.CreateCommand())
@@ -268,11 +269,23 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
 
     public async Task ClearWebsiteHistoryAsync(bool deleteBackups, CancellationToken ct = default)
     {
+        var result = await ClearWebsiteHistoryWithResultAsync(deleteBackups, ct).ConfigureAwait(false);
+        if (!result.Success && !string.IsNullOrWhiteSpace(result.ErrorMessage))
+        {
+            throw new InvalidOperationException(result.ErrorMessage);
+        }
+    }
+
+    public async Task<DeleteHistoryResult> ClearWebsiteHistoryWithResultAsync(bool deleteBackups, CancellationToken ct = default)
+    {
+        var deletedCount = 0;
+        var failures = new List<BackupDeletionFailure>();
+
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
             try
             {
                 await using var cmd = conn.CreateCommand();
@@ -287,25 +300,41 @@ public sealed class SqliteWebsiteRepository : IWebsiteRepository
             }
             catch
             {
-                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
 
             await using var walCmd = conn.CreateCommand();
-            walCmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+            walCmd.CommandText = """
+                PRAGMA wal_checkpoint(TRUNCATE);
+                VACUUM;
+                PRAGMA wal_checkpoint(TRUNCATE);
+                """;
             await walCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            await conn.CloseAsync().ConfigureAwait(false);
+            SqliteConnection.ClearAllPools();
 
             if (deleteBackups && Directory.Exists(_connectionFactory.BackupDirectory))
             {
-                foreach (var pattern in new[] { "mindtrack-backup-*.db*", "mindtrack-pre-restore-*.db*", ".mindtrack-backup-*.tmp", "mindtrack-pre-restore-*.tmp" })
+                foreach (var pattern in new[] { "mindtrack-backup-*.db*", "mindtrack-pre-restore-*.db*", ".mindtrack-backup-*.tmp*", "mindtrack-pre-restore-*.tmp*" })
                 {
                     foreach (var backupFile in Directory.GetFiles(_connectionFactory.BackupDirectory, pattern))
                     {
-                        try { File.Delete(backupFile); }
-                        catch (Exception ex) { MindTrackLogger.Warning("Database", "ClearWebsiteBackups", $"Failed removing backup '{Path.GetFileName(backupFile)}'.", ex); }
+                        try
+                        {
+                            File.Delete(backupFile);
+                            deletedCount++;
+                        }
+                        catch (Exception ex)
+                        {
+                            MindTrackLogger.Warning("Database", "ClearWebsiteBackups", $"Failed removing backup '{Path.GetFileName(backupFile)}'.", ex);
+                            failures.Add(new BackupDeletionFailure(backupFile, ex.Message));
+                        }
                     }
                 }
             }
+
+            return new DeleteHistoryResult(failures.Count == 0, deletedCount, failures);
         }
         finally
         {

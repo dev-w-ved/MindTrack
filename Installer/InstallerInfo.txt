@@ -1,7 +1,7 @@
-MindTrack Digital Wellbeing — Permissions & Privacy Summary
+TYME — Permissions & Privacy Summary
 
-Before installing MindTrack, please note:
-- Screen-Time Monitoring: MindTrack uses standard Windows foreground window and user-inactivity APIs locally to measure active application usage.
-- Privacy-First: All usage history stays on your device in %LocalAppData%\MindTrack\mindtrack.db. MindTrack never records keystrokes, screenshots, passwords, or microphone/camera input.
-- Optional Windows Startup: If selected during setup, MindTrack launches minimized to the Windows system tray when you sign in. You can toggle this anytime in Settings.
-- Clean Uninstall: Uninstalling stops any running MindTrack background process and removes startup and browser native-messaging registry entries.
+Before installing TYME, please note:
+- Screen-Time Monitoring: TYME uses standard Windows foreground window and user-inactivity APIs locally to measure active application usage.
+- Privacy-First & Upgrade-Safe: All usage history stays on your device in %LocalAppData%\MindTrack\mindtrack.db (retained for backward compatibility when upgrading from MindTrack). TYME never records keystrokes, screenshots, passwords, or microphone/camera input.
+- Optional Windows Startup: If selected during setup, TYME launches minimized to the Windows system tray when you sign in. You can toggle this anytime in Settings.
+- Clean Uninstall: Uninstalling stops any running TYME background process and removes startup and browser native-messaging registry entries without deleting your local usage database.

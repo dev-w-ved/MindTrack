@@ -16,7 +16,9 @@ internal static partial class NativeMethods
     internal const int WM_POWERBROADCAST = 0x0218;
     internal const int WM_WTSSESSION_CHANGE = 0x02B1;
     internal const int WM_ENDSESSION = 0x0016;
+    internal const int WM_TIMECHANGE = 0x001E;
     internal const int WM_APP_STOP = 0x8001;
+    internal const int WM_APP_RECOVER_HOOK = 0x8002;
 
     internal const int PBT_APMSUSPEND = 0x0004;
     internal const int PBT_APMRESUMESUSPEND = 0x0007;
@@ -318,4 +320,7 @@ internal static partial class NativeMethods
 
     [DllImport("xinput1_4.dll")]
     internal static extern uint XInputGetState(uint dwUserIndex, out XINPUT_STATE pState);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int GetPackageFamilyName(IntPtr hProcess, ref uint packageFamilyNameLength, [Out] char[]? packageFamilyName);
 }

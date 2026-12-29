@@ -9,11 +9,12 @@ namespace MindTrack.Data.Repositories;
 public sealed class SqliteSettingsRepository : ISettingsRepository
 {
     private readonly SqliteConnectionFactory _connectionFactory;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock;
 
     public SqliteSettingsRepository(SqliteConnectionFactory connectionFactory)
     {
         _connectionFactory = connectionFactory;
+        _writeLock = connectionFactory.DatabaseWriteGate;
     }
 
     public async Task<UserSettings> GetSettingsAsync(CancellationToken ct = default)
@@ -144,70 +145,22 @@ public sealed class SqliteSettingsRepository : ISettingsRepository
 
     public async Task SaveSettingsAsync(UserSettings settings, CancellationToken ct = default)
     {
-        var entries = new Dictionary<string, string>
-        {
-            [nameof(UserSettings.DailyGoalMinutes)] = settings.DailyGoalMinutes.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.DailyFocusGoalMinutes)] = settings.DailyFocusGoalMinutes.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.IdleThresholdSeconds)] = settings.IdleThresholdSeconds.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.ThemeMode)] = settings.ThemeMode.ToString(),
-            [nameof(UserSettings.TrackingEnabled)] = settings.TrackingEnabled.ToString(),
-            [nameof(UserSettings.WebsiteTrackingEnabled)] = settings.WebsiteTrackingEnabled.ToString(),
-            [nameof(UserSettings.StartWithWindows)] = settings.StartWithWindows.ToString(),
-            [nameof(UserSettings.MinimizeToTray)] = settings.MinimizeToTray.ToString(),
-            [nameof(UserSettings.DataRetentionDays)] = settings.DataRetentionDays.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.AutoBackupEnabled)] = settings.AutoBackupEnabled.ToString(),
-            [nameof(UserSettings.ShowBreakReminders)] = settings.ShowBreakReminders.ToString(),
-            [nameof(UserSettings.ShowLimitAlerts)] = settings.ShowLimitAlerts.ToString(),
-            [nameof(UserSettings.ShowFocusNotifications)] = settings.ShowFocusNotifications.ToString(),
-            [nameof(UserSettings.ShowDailySummaries)] = settings.ShowDailySummaries.ToString(),
-            [nameof(UserSettings.Language)] = settings.Language,
-            [nameof(UserSettings.BedtimeHour)] = settings.BedtimeHour.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.BedtimeMinute)] = settings.BedtimeMinute.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.WakeUpHour)] = settings.WakeUpHour.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.WakeUpMinute)] = settings.WakeUpMinute.ToString(CultureInfo.InvariantCulture),
-            [nameof(UserSettings.BedtimeRemindersEnabled)] = settings.BedtimeRemindersEnabled.ToString(),
-            [nameof(UserSettings.GamificationEnabled)] = settings.GamificationEnabled.ToString(),
-            [nameof(UserSettings.KeepActiveDuringMedia)] = settings.KeepActiveDuringMedia.ToString(),
-            [nameof(UserSettings.HasCompletedOnboarding)] = settings.HasCompletedOnboarding.ToString(),
-            [nameof(UserSettings.WebsiteHistoryGeneration)] = Math.Max(0, settings.WebsiteHistoryGeneration).ToString(CultureInfo.InvariantCulture)
-        };
-
+        var entries = BuildSettingsEntries(settings);
         var nowIso = DateTimeOffset.UtcNow.ToString("O");
 
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
             try
             {
-                await using var cmd = conn.CreateCommand();
-                cmd.Transaction = transaction;
-                cmd.CommandText = """
-                    INSERT INTO UserSettings (Key, Value, UpdatedUtc)
-                    VALUES ($key, $val, $updatedUtc)
-                    ON CONFLICT(Key) DO UPDATE SET
-                        Value = excluded.Value,
-                        UpdatedUtc = excluded.UpdatedUtc;
-                    """;
-
-                var pKey = cmd.Parameters.Add("$key", SqliteType.Text);
-                var pVal = cmd.Parameters.Add("$val", SqliteType.Text);
-                var pUpd = cmd.Parameters.Add("$updatedUtc", SqliteType.Text);
-                pUpd.Value = nowIso;
-
-                foreach (var kvp in entries)
-                {
-                    pKey.Value = kvp.Key;
-                    pVal.Value = kvp.Value;
-                    await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
-
+                await UpsertSettingsInTransactionAsync(conn, transaction, entries, nowIso, ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);
             }
             catch
             {
-                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
         }
@@ -217,21 +170,98 @@ public sealed class SqliteSettingsRepository : ISettingsRepository
         }
     }
 
-    public async Task ResetAllAsync(CancellationToken ct = default)
+    public Task ResetAllAsync(CancellationToken ct = default) =>
+        ResetAllAsync(new UserSettings(), ct);
+
+    public async Task ResetAllAsync(UserSettings seedSettings, CancellationToken ct = default)
     {
+        var entries = BuildSettingsEntries(seedSettings);
+        var nowIso = DateTimeOffset.UtcNow.ToString("O");
+
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DELETE FROM UserSettings;";
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
+            try
+            {
+                await using (var delCmd = conn.CreateCommand())
+                {
+                    delCmd.Transaction = transaction;
+                    delCmd.CommandText = "DELETE FROM UserSettings;";
+                    await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                await UpsertSettingsInTransactionAsync(conn, transaction, entries, nowIso, ct).ConfigureAwait(false);
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
         }
         finally
         {
             _writeLock.Release();
         }
+    }
 
-        await SaveSettingsAsync(new UserSettings(), ct).ConfigureAwait(false);
+    private static Dictionary<string, string> BuildSettingsEntries(UserSettings settings) => new()
+    {
+        [nameof(UserSettings.DailyGoalMinutes)] = settings.DailyGoalMinutes.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.DailyFocusGoalMinutes)] = settings.DailyFocusGoalMinutes.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.IdleThresholdSeconds)] = settings.IdleThresholdSeconds.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.ThemeMode)] = settings.ThemeMode.ToString(),
+        [nameof(UserSettings.TrackingEnabled)] = settings.TrackingEnabled.ToString(),
+        [nameof(UserSettings.WebsiteTrackingEnabled)] = settings.WebsiteTrackingEnabled.ToString(),
+        [nameof(UserSettings.StartWithWindows)] = settings.StartWithWindows.ToString(),
+        [nameof(UserSettings.MinimizeToTray)] = settings.MinimizeToTray.ToString(),
+        [nameof(UserSettings.DataRetentionDays)] = settings.DataRetentionDays.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.AutoBackupEnabled)] = settings.AutoBackupEnabled.ToString(),
+        [nameof(UserSettings.ShowBreakReminders)] = settings.ShowBreakReminders.ToString(),
+        [nameof(UserSettings.ShowLimitAlerts)] = settings.ShowLimitAlerts.ToString(),
+        [nameof(UserSettings.ShowFocusNotifications)] = settings.ShowFocusNotifications.ToString(),
+        [nameof(UserSettings.ShowDailySummaries)] = settings.ShowDailySummaries.ToString(),
+        [nameof(UserSettings.Language)] = settings.Language,
+        [nameof(UserSettings.BedtimeHour)] = settings.BedtimeHour.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.BedtimeMinute)] = settings.BedtimeMinute.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.WakeUpHour)] = settings.WakeUpHour.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.WakeUpMinute)] = settings.WakeUpMinute.ToString(CultureInfo.InvariantCulture),
+        [nameof(UserSettings.BedtimeRemindersEnabled)] = settings.BedtimeRemindersEnabled.ToString(),
+        [nameof(UserSettings.GamificationEnabled)] = settings.GamificationEnabled.ToString(),
+        [nameof(UserSettings.KeepActiveDuringMedia)] = settings.KeepActiveDuringMedia.ToString(),
+        [nameof(UserSettings.HasCompletedOnboarding)] = settings.HasCompletedOnboarding.ToString(),
+        [nameof(UserSettings.WebsiteHistoryGeneration)] = Math.Max(0, settings.WebsiteHistoryGeneration).ToString(CultureInfo.InvariantCulture)
+    };
+
+    private static async Task UpsertSettingsInTransactionAsync(
+        SqliteConnection conn,
+        SqliteTransaction transaction,
+        Dictionary<string, string> entries,
+        string nowIso,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            INSERT INTO UserSettings (Key, Value, UpdatedUtc)
+            VALUES ($key, $val, $updatedUtc)
+            ON CONFLICT(Key) DO UPDATE SET
+                Value = excluded.Value,
+                UpdatedUtc = excluded.UpdatedUtc;
+            """;
+
+        var pKey = cmd.Parameters.Add("$key", SqliteType.Text);
+        var pVal = cmd.Parameters.Add("$val", SqliteType.Text);
+        var pUpd = cmd.Parameters.Add("$updatedUtc", SqliteType.Text);
+        pUpd.Value = nowIso;
+
+        foreach (var kvp in entries)
+        {
+            pKey.Value = kvp.Key;
+            pVal.Value = kvp.Value;
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
     }
 }

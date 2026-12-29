@@ -5,7 +5,7 @@
         xmlns:views="clr-namespace:MindTrack.App.Views"
         xmlns:conv="clr-namespace:MindTrack.App.Converters"
         xmlns:behaviors="clr-namespace:MindTrack.App.Behaviors"
-        Title="MindTrack"
+        Title="TYME"
         Width="1240"
         Height="820"
         MinWidth="800"
@@ -13,7 +13,7 @@
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource AppBackgroundBrush}"
         Foreground="{DynamicResource PrimaryTextBrush}"
-        Icon="Assets/mindtrack.ico">
+        Icon="Assets/tyme-app.ico">
 
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="44"
@@ -80,8 +80,17 @@
                     <Border Grid.Row="0"
                             BorderBrush="{DynamicResource SubtleDividerBrush}"
                             BorderThickness="0,0,0,1"
-                            Margin="12,12,12,10"
-                            Padding="4,4,4,12">
+                            Margin="12,12,12,8">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Padding" Value="4,4,4,12"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsSidebarCollapsed}" Value="True">
+                                        <Setter Property="Padding" Value="0,4,0,12"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -92,48 +101,43 @@
                                         Orientation="Horizontal"
                                         VerticalAlignment="Center"
                                         Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InvBoolToVis}}">
-                                <Border Width="32" Height="32"
-                                        CornerRadius="8"
-                                        Background="{DynamicResource SecondaryCardBrush}"
-                                        BorderBrush="{DynamicResource SecondaryBorderBrush}"
-                                        BorderThickness="1"
-                                        Margin="0,0,10,0">
-                                    <Canvas Width="32" Height="32" SnapsToDevicePixels="True">
-                                        <Path Stroke="{DynamicResource PrimaryAccentBrush}"
-                                              StrokeThickness="2.1"
-                                              StrokeStartLineCap="Round"
-                                              StrokeEndLineCap="Round"
-                                              Data="M 22.8,8.0 A 10.5,10.5 0 1 0 26.3,18.2"/>
-                                        <Ellipse Canvas.Left="23.8" Canvas.Top="10.5"
-                                                 Width="3" Height="3"
-                                                 Fill="{DynamicResource SecondaryAccentBrush}"/>
-                                        <Path Stroke="{DynamicResource PrimaryTextBrush}"
-                                              StrokeThickness="2.2"
-                                              StrokeStartLineCap="Round"
-                                              StrokeEndLineCap="Round"
-                                              StrokeLineJoin="Round"
-                                              Data="M 10.8,20.5 L 10.8,11.5 L 16.0,16.8 L 21.2,11.5 L 21.2,20.5"/>
-                                    </Canvas>
-                                </Border>
+                                <Image Source="pack://application:,,,/MindTrack;component/Assets/Branding/tyme-mark.png"
+                                       Width="28" Height="28"
+                                       RenderOptions.BitmapScalingMode="HighQuality"
+                                       Margin="0,0,10,0"
+                                       AutomationProperties.Name="TYME logo"/>
                                 <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Text="MindTrack"
+                                    <TextBlock Text="TYME"
                                                FontFamily="{StaticResource DisplayFontFamily}"
                                                FontSize="{StaticResource FontSizeSubhead}"
                                                FontWeight="SemiBold"
                                                VerticalAlignment="Center"/>
                                     <TextBlock Text="DIGITAL WELLBEING"
-                                               FontSize="12"
-                                               Foreground="{DynamicResource MutedTextBrush}"/>
+                                               FontSize="10"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource SecondaryTextBrush}"/>
                                 </StackPanel>
                             </StackPanel>
 
-                            <Button Grid.Column="1"
-                                    VerticalAlignment="Center"
-                                    Style="{StaticResource IconButtonStyle}"
+                            <Button VerticalAlignment="Center"
                                     WindowChrome.IsHitTestVisibleInChrome="True"
                                     Command="{Binding ToggleSidebarCommand}"
                                     ToolTip="Collapse or expand navigation sidebar"
                                     AutomationProperties.Name="Toggle Navigation Sidebar">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                        <Setter Property="Grid.Column" Value="1"/>
+                                        <Setter Property="Grid.ColumnSpan" Value="1"/>
+                                        <Setter Property="HorizontalAlignment" Value="Right"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsSidebarCollapsed}" Value="True">
+                                                <Setter Property="Grid.Column" Value="0"/>
+                                                <Setter Property="Grid.ColumnSpan" Value="2"/>
+                                                <Setter Property="HorizontalAlignment" Value="Center"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
                                 <Path x:Name="CollapseIconPath"
                                       Stroke="{DynamicResource SecondaryTextBrush}"
                                       StrokeThickness="1.7"
@@ -160,7 +164,7 @@
                     <ScrollViewer Grid.Row="1"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
-                        <ItemsControl ItemsSource="{Binding NavItems}" Margin="0,4,0,8">
+                        <ItemsControl ItemsSource="{Binding NavItems}" Margin="0,6,0,8">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Button Command="{Binding DataContext.NavigateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -171,7 +175,8 @@
                                             Cursor="Hand"
                                             BorderThickness="0"
                                             Background="Transparent"
-                                            Margin="10,2">
+                                            Height="38"
+                                            Margin="10,3">
                                         <Button.Template>
                                             <ControlTemplate TargetType="Button">
                                                 <Border x:Name="ItemRoot"
@@ -179,7 +184,7 @@
                                                         BorderBrush="Transparent"
                                                         BorderThickness="1"
                                                         CornerRadius="{StaticResource CompactCornerRadius}"
-                                                        Padding="10,9">
+                                                        Padding="10,0">
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="Auto"/>
@@ -189,23 +194,25 @@
 
                                                         <Border x:Name="ActiveIndicator"
                                                                 Grid.Column="0"
-                                                                Width="3" Height="16"
-                                                                CornerRadius="1.5"
+                                                                Width="2.5" Height="16"
+                                                                CornerRadius="1.25"
                                                                 Background="{DynamicResource PrimaryAccentBrush}"
-                                                                Margin="0,0,10,0"
+                                                                Margin="0,0,9,0"
+                                                                VerticalAlignment="Center"
                                                                 Visibility="Collapsed"/>
 
                                                         <Path x:Name="NavIcon"
                                                               Grid.Column="1"
                                                               Data="{Binding IconKey, Converter={StaticResource ResourceKeyConverter}}"
                                                               Stroke="{DynamicResource SecondaryTextBrush}"
-                                                              StrokeThickness="1.65"
+                                                              StrokeThickness="1.55"
                                                               StrokeStartLineCap="Round"
                                                               StrokeEndLineCap="Round"
                                                               StrokeLineJoin="Round"
                                                               Fill="Transparent"
-                                                              Width="16" Height="16"
+                                                              Width="15" Height="15"
                                                               Stretch="Uniform"
+                                                              HorizontalAlignment="Left"
                                                               VerticalAlignment="Center"/>
 
                                                         <TextBlock x:Name="NavLabel"
@@ -220,14 +227,23 @@
                                                     </Grid>
                                                 </Border>
                                                 <ControlTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding DataContext.IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                                        <Setter TargetName="ItemRoot" Property="Padding" Value="0"/>
+                                                        <Setter TargetName="NavIcon" Property="Grid.Column" Value="0"/>
+                                                        <Setter TargetName="NavIcon" Property="Grid.ColumnSpan" Value="3"/>
+                                                        <Setter TargetName="NavIcon" Property="HorizontalAlignment" Value="Center"/>
+                                                        <Setter TargetName="ActiveIndicator" Property="Grid.ColumnSpan" Value="3"/>
+                                                        <Setter TargetName="ActiveIndicator" Property="HorizontalAlignment" Value="Left"/>
+                                                        <Setter TargetName="ActiveIndicator" Property="Margin" Value="4,0,0,0"/>
+                                                    </DataTrigger>
                                                     <Trigger Property="IsMouseOver" Value="True">
                                                         <Setter TargetName="ItemRoot" Property="Background" Value="{DynamicResource HoverBackgroundBrush}"/>
                                                         <Setter TargetName="NavLabel" Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
                                                         <Setter TargetName="NavIcon" Property="Stroke" Value="{DynamicResource PrimaryTextBrush}"/>
                                                     </Trigger>
                                                     <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                                        <Setter TargetName="ItemRoot" Property="Background" Value="{DynamicResource SecondaryCardBrush}"/>
-                                                        <Setter TargetName="ItemRoot" Property="BorderBrush" Value="{DynamicResource SecondaryBorderBrush}"/>
+                                                        <Setter TargetName="ItemRoot" Property="Background" Value="{DynamicResource NavSelectedBrush}"/>
+                                                        <Setter TargetName="ItemRoot" Property="BorderBrush" Value="{DynamicResource CardBorderBrush}"/>
                                                         <Setter TargetName="ActiveIndicator" Property="Visibility" Value="Visible"/>
                                                         <Setter TargetName="NavIcon" Property="Stroke" Value="{DynamicResource PrimaryAccentBrush}"/>
                                                         <Setter TargetName="NavLabel" Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
@@ -244,65 +260,24 @@
 
                     <!-- Sidebar Footer -->
                     <Border Grid.Row="2"
-                            BorderBrush="{DynamicResource SubtleDividerBrush}"
-                            BorderThickness="0,1,0,0"
-                            Padding="14,12,14,16">
-                        <StackPanel>
-                            <Border Background="{DynamicResource CardElevatedBrush}"
-                                    BorderBrush="{DynamicResource CardBorderBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="{StaticResource CompactCornerRadius}"
-                                    Padding="10,7"
-                                    ToolTip="{Binding TrackingStatusLabel}"
-                                    AutomationProperties.Name="{Binding TrackingStatusLabel}">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="8" Height="8"
-                                             Fill="{Binding TrackingState, Converter={StaticResource TrackingToBrush}}"
-                                             VerticalAlignment="Center"/>
-                                    <TextBlock Text="{Binding TrackingStatusLabel}"
-                                               FontSize="{StaticResource FontSizeCaption}"
-                                               FontWeight="Medium"
-                                               Foreground="{DynamicResource PrimaryTextBrush}"
-                                               Margin="8,0,0,0"
-                                               VerticalAlignment="Center"
-                                               Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InvBoolToVis}}"/>
-                                </StackPanel>
-                            </Border>
-
-                            <Grid Margin="2,10,0,0"
-                                  Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InvBoolToVis}}">
-                                <TextBlock Text="{Binding AppVersion}"
-                                           FontSize="{StaticResource FontSizeCaption}"
-                                           Foreground="{DynamicResource MutedTextBrush}"
-                                           VerticalAlignment="Center"/>
-
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button Style="{StaticResource IconButtonStyle}"
-                                            Command="{Binding ToggleThemeCommand}"
-                                            ToolTip="Toggle light or dark theme"
-                                            AutomationProperties.Name="Toggle Light or Dark Theme"
-                                            Margin="0,0,4,0">
-                                        <Path Data="{StaticResource IconTheme}"
-                                              Stroke="{DynamicResource SecondaryTextBrush}"
-                                              StrokeThickness="1.6"
-                                              Width="14" Height="14"
-                                              Stretch="Uniform"/>
-                                    </Button>
-
-                                    <Button Style="{StaticResource IconButtonStyle}"
-                                            Command="{Binding NavigateCommand}"
-                                            CommandParameter="{x:Static vm:NavPage.Settings}"
-                                            ToolTip="Settings"
-                                            AutomationProperties.Name="Open Settings">
-                                        <Path Data="{StaticResource IconSettings}"
-                                              Stroke="{DynamicResource SecondaryTextBrush}"
-                                              StrokeThickness="1.6"
-                                              Width="14" Height="14"
-                                              Stretch="Uniform"/>
-                                    </Button>
-                                </StackPanel>
-                            </Grid>
-                        </StackPanel>
+                            Padding="18,8,18,16">
+                        <TextBlock Text="{Binding AppVersion}"
+                                   FontSize="{StaticResource FontSizeCaption}"
+                                   Foreground="{DynamicResource MutedTextBrush}"
+                                   VerticalAlignment="Center"
+                                   ToolTip="{Binding AppVersion, StringFormat='TYME {0}'}"
+                                   AutomationProperties.Name="{Binding AppVersion}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="HorizontalAlignment" Value="Left"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSidebarCollapsed}" Value="True">
+                                            <Setter Property="HorizontalAlignment" Value="Center"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </Border>
                 </Grid>
             </Border>
@@ -327,7 +302,7 @@
                         </Grid.ColumnDefinitions>
 
                         <TextBlock Grid.Column="0"
-                                   Text="Understand your digital habits. Take control of your time."
+                                   Text="Understand your time. Take control of your day."
                                    FontSize="{StaticResource FontSizeCaption}"
                                    Foreground="{DynamicResource MutedTextBrush}"
                                    VerticalAlignment="Center"
@@ -337,18 +312,18 @@
                                     Orientation="Horizontal"
                                     VerticalAlignment="Center"
                                     WindowChrome.IsHitTestVisibleInChrome="True">
-                            <Border Background="{DynamicResource CardElevatedBrush}"
+                            <Border Background="{DynamicResource CardBackgroundBrush}"
                                     BorderBrush="{DynamicResource CardBorderBrush}"
                                     BorderThickness="1"
-                                    CornerRadius="12"
+                                    CornerRadius="6"
                                     Padding="10,4"
                                     Margin="0,0,8,0"
                                     VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="7" Height="7"
+                                    <Ellipse Width="6" Height="6"
                                              Fill="{Binding TrackingState, Converter={StaticResource TrackingToBrush}}"
                                              VerticalAlignment="Center"
-                                             Margin="0,0,6,0"/>
+                                             Margin="0,0,7,0"/>
                                     <TextBlock Text="{Binding TrackingStatusLabel}"
                                                FontSize="{StaticResource FontSizeCaption}"
                                                Foreground="{DynamicResource SecondaryTextBrush}"
@@ -419,10 +394,10 @@
                     <TextBlock Text="{Binding GoalEditorFormatted}"
                                FontFamily="{StaticResource DisplayFontFamily}"
                                FontSize="{StaticResource FontSizeHero}"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource PrimaryAccentBrush}"
+                               FontWeight="Light"
+                               Foreground="{DynamicResource PrimaryAccentTextBrush}"
                                HorizontalAlignment="Center"
-                               Margin="0,0,0,12"/>
+                               Margin="0,0,0,14"/>
 
                     <Slider Style="{StaticResource ModernSliderStyle}"
                             Minimum="60"
@@ -459,19 +434,20 @@
                     Padding="28">
                 <StackPanel HorizontalAlignment="Center">
                     <Border Background="{DynamicResource SecondaryAccentSoftBrush}"
+                            BorderBrush="{DynamicResource SecondaryAccentBrush}"
+                            BorderThickness="1"
                             CornerRadius="{StaticResource PillCornerRadius}"
-                            Padding="12,4"
+                            Padding="10,4"
                             HorizontalAlignment="Center"
-                            Margin="0,0,0,12">
+                            Margin="0,0,0,14">
                         <TextBlock Text="MINDFUL BREAK"
-                                   FontSize="{StaticResource FontSizeCaption}"
-                                   FontWeight="SemiBold"
+                                   Style="{StaticResource EyebrowLabelStyle}"
                                    Foreground="{DynamicResource SecondaryAccentTextBrush}"/>
                     </Border>
                     <TextBlock Text="Step away from your screen"
                                FontFamily="{StaticResource DisplayFontFamily}"
                                FontSize="{StaticResource FontSizeTitle}"
-                               FontWeight="SemiBold"
+                               FontWeight="Medium"
                                HorizontalAlignment="Center"/>
                     <TextBlock Text="Relax your eyes and posture. Active tracking is paused during your break."
                                FontSize="{StaticResource FontSizeBody}"
@@ -484,10 +460,10 @@
                     <TextBlock Text="{Binding BreakCountdownText}"
                                FontFamily="{StaticResource DisplayFontFamily}"
                                FontSize="42"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource SecondaryAccentTextBrush}"
+                               FontWeight="Light"
+                               Foreground="{DynamicResource PrimaryTextBrush}"
                                HorizontalAlignment="Center"
-                               Margin="0,0,0,20"/>
+                               Margin="0,0,0,22"/>
 
                     <Button Style="{StaticResource PrimaryButtonStyle}"
                             Content="End Break &amp; Resume Tracking"
@@ -504,7 +480,7 @@
                 Margin="0,0,24,24"
                 Width="380"
                 Style="{StaticResource HeroSurfaceCardStyle}"
-                BorderBrush="{DynamicResource PrimaryAccentBrush}"
+                BorderBrush="{DynamicResource SecondaryBorderBrush}"
                 Visibility="{Binding IsBreakToastOpen, Converter={StaticResource BoolToVis}}">
             <StackPanel>
                 <TextBlock Text="{Binding BreakToastTitle}"
@@ -549,22 +525,30 @@
                     Padding="24">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
+                        <Image Source="pack://application:,,,/MindTrack;component/Assets/Branding/tyme-logo-dark.png"
+                               Height="92"
+                               HorizontalAlignment="Left"
+                               Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"
+                               Margin="0,0,0,14"
+                               AutomationProperties.Name="TYME official halftone logo"/>
+
                         <Border Background="{DynamicResource PrimaryAccentSoftBrush}"
                                 CornerRadius="{StaticResource PillCornerRadius}"
                                 Padding="10,4"
                                 HorizontalAlignment="Left"
-                                Margin="0,0,0,10">
-                            <TextBlock Text="WELCOME TO MINDTRACK"
-                                       FontSize="{StaticResource FontSizeCaption}"
-                                       FontWeight="SemiBold"
+                                Margin="0,0,0,12">
+                            <TextBlock Text="WELCOME TO TYME"
+                                       Style="{StaticResource EyebrowLabelStyle}"
                                        Foreground="{DynamicResource PrimaryAccentTextBrush}"/>
                         </Border>
 
-                        <TextBlock Text="Private digital wellbeing"
+                        <TextBlock Text="Your digital wellbeing companion for Windows"
                                    FontFamily="{StaticResource DisplayFontFamily}"
-                                   FontSize="{StaticResource FontSizeTitle}"
-                                   FontWeight="SemiBold"/>
-                        <TextBlock Text="Review what MindTrack measures before local tracking begins."
+                                   FontSize="24"
+                                   FontWeight="Light"
+                                   TextWrapping="Wrap"/>
+                        <TextBlock Text="Review what TYME measures before local tracking begins."
                                    FontSize="{StaticResource FontSizeBody}"
                                    Foreground="{DynamicResource SecondaryTextBrush}"
                                    TextWrapping="Wrap"
@@ -602,7 +586,7 @@
                                            Margin="0,0,0,8"/>
                                 <TextBlock Text="{Binding OnboardingDatabasePath, StringFormat='Location: {0}'}"
                                            FontSize="{StaticResource FontSizeCaption}"
-                                           Foreground="{DynamicResource MutedTextBrush}"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
                                            TextWrapping="Wrap"
                                            TextTrimming="None"/>
                             </StackPanel>
@@ -687,7 +671,7 @@
                             <Button Style="{StaticResource PrimaryButtonStyle}"
                                     Content="Get Started"
                                     Command="{Binding AcceptOnboardingCommand}"
-                                    AutomationProperties.Name="Confirm and Start MindTrack"/>
+                                    AutomationProperties.Name="Confirm and Start TYME"/>
                         </WrapPanel>
                     </StackPanel>
                 </ScrollViewer>

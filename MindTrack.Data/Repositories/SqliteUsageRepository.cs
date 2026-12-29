@@ -11,7 +11,7 @@ namespace MindTrack.Data.Repositories;
 public sealed class SqliteUsageRepository : IUsageRepository
 {
     private readonly SqliteConnectionFactory _connectionFactory;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock;
 
     public string? RecoveryNotice { get; private set; }
     public string? DatabaseDirectory => Path.GetDirectoryName(_connectionFactory.DatabasePath);
@@ -19,6 +19,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
     public SqliteUsageRepository(SqliteConnectionFactory connectionFactory)
     {
         _connectionFactory = connectionFactory;
+        _writeLock = connectionFactory.DatabaseWriteGate;
     }
 
     public async Task InitializeAsync(CancellationToken ct = default)
@@ -44,6 +45,13 @@ public sealed class SqliteUsageRepository : IUsageRepository
             {
                 await _connectionFactory.ConfigureDatabaseWalAsync(ct).ConfigureAwait(false);
                 await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
+                if (!recoveredAlready &&
+                    File.Exists(dbPath) &&
+                    new FileInfo(dbPath).Length > 0 &&
+                    await DatabaseMigrator.HasPendingMigrationsAsync(conn, ct).ConfigureAwait(false))
+                {
+                    await TryCreatePreMigrationBackupAsync(conn, ct).ConfigureAwait(false);
+                }
                 await DatabaseMigrator.MigrateAsync(conn, ct).ConfigureAwait(false);
             }
             catch (SqliteException ex) when (!recoveredAlready && ex.SqliteErrorCode is 11 or 26)
@@ -73,6 +81,11 @@ public sealed class SqliteUsageRepository : IUsageRepository
             };
             await using var checkConn = new SqliteConnection(checkBuilder.ToString());
             await checkConn.OpenAsync(ct).ConfigureAwait(false);
+            await using (var busyCmd = checkConn.CreateCommand())
+            {
+                busyCmd.CommandText = "PRAGMA busy_timeout = 5000;";
+                await busyCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
             await using var cmd = checkConn.CreateCommand();
             cmd.CommandText = "PRAGMA quick_check(1);";
             var result = (await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))?.ToString();
@@ -97,9 +110,10 @@ public sealed class SqliteUsageRepository : IUsageRepository
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         var preservedPath = Path.Combine(dir, $"{baseName}.corrupt.{stamp}{ext}");
 
-        MoveIfExists(dbPath, preservedPath);
-        MoveIfExists(dbPath + "-wal", preservedPath + "-wal");
-        MoveIfExists(dbPath + "-shm", preservedPath + "-shm");
+        MoveIfExists(dbPath, preservedPath, required: true);
+        MoveIfExists(dbPath + "-wal", preservedPath + "-wal", required: false);
+        MoveIfExists(dbPath + "-shm", preservedPath + "-shm", required: false);
+        MoveIfExists(dbPath + "-journal", preservedPath + "-journal", required: false);
 
         string? restoredBackupName = null;
         if (Directory.Exists(_connectionFactory.BackupDirectory))
@@ -116,7 +130,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
 
                 if (await IsSqliteFileHealthyAsync(candidate.FullName, ct).ConfigureAwait(false))
                 {
-                    File.Copy(candidate.FullName, dbPath, overwrite: true);
+                    File.Copy(candidate.FullName, dbPath, overwrite: false);
                     restoredBackupName = candidate.Name;
                     break;
                 }
@@ -124,13 +138,65 @@ public sealed class SqliteUsageRepository : IUsageRepository
         }
 
         RecoveryNotice = restoredBackupName is not null
-            ? $"MindTrack detected database corruption ({reason}). The damaged file was preserved as '{Path.GetFileName(preservedPath)}' and usage history was restored from backup '{restoredBackupName}'."
-            : $"MindTrack detected database corruption ({reason}). The damaged file was preserved as '{Path.GetFileName(preservedPath)}' and a fresh database was initialized because no valid backup was available.";
+            ? $"TYME detected database corruption ({reason}). The damaged file was preserved as '{Path.GetFileName(preservedPath)}' and usage history was restored from backup '{restoredBackupName}'."
+            : $"TYME detected database corruption ({reason}). The damaged file was preserved as '{Path.GetFileName(preservedPath)}' and a fresh database was initialized because no valid backup was available.";
 
         MindTrackLogger.Error("Database", "CorruptionRecovery", RecoveryNotice);
     }
 
-    private static void MoveIfExists(string sourcePath, string destPath)
+    private async Task TryCreatePreMigrationBackupAsync(SqliteConnection openSourceConn, CancellationToken ct)
+    {
+        try
+        {
+            Directory.CreateDirectory(_connectionFactory.BackupDirectory);
+            var preMigratePath = Path.Combine(
+                _connectionFactory.BackupDirectory,
+                $"mindtrack-pre-restore-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}.db");
+            var tempPath = $"{preMigratePath}.tmp";
+
+            try
+            {
+                var destBuilder = new SqliteConnectionStringBuilder
+                {
+                    DataSource = tempPath,
+                    Mode = SqliteOpenMode.ReadWriteCreate,
+                    Pooling = false
+                };
+                await using (var destConn = new SqliteConnection(destBuilder.ToString()))
+                {
+                    await destConn.OpenAsync(ct).ConfigureAwait(false);
+                    await SqliteConnectionFactory.ConfigureBackupDestinationAsync(destConn, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    openSourceConn.BackupDatabase(destConn);
+                }
+
+                if (await IsSqliteFileHealthyAsync(tempPath, ct).ConfigureAwait(false))
+                {
+                    File.Move(tempPath, preMigratePath, overwrite: true);
+                    DeleteSidecarsBestEffort(tempPath);
+                    PruneOldBackups(_connectionFactory.BackupDirectory, "mindtrack-pre-restore-*.db", keepCount: 5);
+                }
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); } catch { /* ignore */ }
+                }
+                DeleteSidecarsBestEffort(tempPath);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            MindTrackLogger.Warning("Database", "PreMigrationBackup", "Could not create automatic pre-migration safety backup.", ex);
+        }
+    }
+
+    private static void MoveIfExists(string sourcePath, string destPath, bool required)
     {
         if (!File.Exists(sourcePath))
             return;
@@ -142,6 +208,8 @@ public sealed class SqliteUsageRepository : IUsageRepository
         catch (Exception ex)
         {
             MindTrackLogger.Warning("Database", "CorruptionRecovery", $"Failed to move '{Path.GetFileName(sourcePath)}' during recovery.", ex);
+            if (required)
+                throw new IOException($"Cannot quarantine damaged database file '{Path.GetFileName(sourcePath)}' while in use.", ex);
         }
     }
 
@@ -158,6 +226,12 @@ public sealed class SqliteUsageRepository : IUsageRepository
             };
             await using var conn = new SqliteConnection(builder.ToString());
             await conn.OpenAsync(ct).ConfigureAwait(false);
+            await using (var busyCmd = conn.CreateCommand())
+            {
+                busyCmd.CommandText = "PRAGMA busy_timeout = 5000;";
+                await busyCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = "PRAGMA quick_check(1);";
             var res = (await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))?.ToString();
@@ -172,7 +246,13 @@ public sealed class SqliteUsageRepository : IUsageRepository
                   AND name IN ('Applications', 'UsageSessions', 'SchemaMigrations');
                 """;
             var tableCount = Convert.ToInt32(await schemaCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
-            return tableCount == 3;
+            if (tableCount != 3)
+                return false;
+
+            await using var versionCmd = conn.CreateCommand();
+            versionCmd.CommandText = "SELECT COALESCE(MAX(Version), 0) FROM SchemaMigrations;";
+            var maxVer = Convert.ToInt32(await versionCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+            return maxVer > 0 && maxVer <= DatabaseMigrator.MaxSupportedSchemaVersion;
         }
         catch
         {
@@ -180,53 +260,156 @@ public sealed class SqliteUsageRepository : IUsageRepository
         }
     }
 
+    public Task<AppRecord> UpsertApplicationAsync(
+        string executableName,
+        string displayName,
+        string? executablePath,
+        AppCategory defaultCategory,
+        DateTimeOffset seenUtc,
+        CancellationToken ct = default) =>
+        UpsertApplicationAsync(
+            executableName,
+            displayName,
+            executablePath,
+            defaultCategory,
+            seenUtc,
+            packageFamilyName: null,
+            ct);
+
     public async Task<AppRecord> UpsertApplicationAsync(
         string executableName,
         string displayName,
         string? executablePath,
         AppCategory defaultCategory,
         DateTimeOffset seenUtc,
+        string? packageFamilyName,
         CancellationToken ct = default)
     {
-        var normalizedExe = executableName.Trim().ToLowerInvariant();
-        var seenIso = seenUtc.ToUniversalTime().ToString("O");
+        var normalizedPath = AppIdentityHelper.NormalizeExecutablePath(executablePath);
+        var normalizedExe = AppIdentityHelper.NormalizeExecutableName(executableName, normalizedPath);
+        var normalizedPfn = AppIdentityHelper.NormalizePackageFamilyName(packageFamilyName);
+        var identityKey = AppIdentityHelper.ComputeIdentityKey(normalizedExe, normalizedPath, normalizedPfn);
+        var nameFallbackKey = $"name:{normalizedExe}";
+        var normalizedDisplay = string.IsNullOrWhiteSpace(displayName)
+            ? AppCategorizer.ResolveFriendlyName(normalizedExe, null)
+            : displayName.Trim();
+        var seenIso = seenUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO Applications (
-                    ExecutableName, DisplayName, ExecutablePath, Category,
-                    IsCategoryUserAssigned, IsExcluded, FirstSeenUtc, LastSeenUtc
-                )
-                VALUES ($exe, $display, $path, $cat, 0, 0, $seen, $seen)
-                ON CONFLICT(ExecutableName) DO UPDATE SET
-                    DisplayName = CASE
-                        WHEN length(trim(Applications.DisplayName)) = 0 THEN excluded.DisplayName
-                        ELSE Applications.DisplayName
-                    END,
-                    ExecutablePath = COALESCE(excluded.ExecutablePath, Applications.ExecutablePath),
-                    Category = CASE
-                        WHEN Applications.IsCategoryUserAssigned = 1 THEN Applications.Category
-                        ELSE excluded.Category
-                    END,
-                    LastSeenUtc = excluded.LastSeenUtc
-                RETURNING Id, ExecutableName, DisplayName, ExecutablePath, Category,
-                          IsCategoryUserAssigned, IsExcluded, FirstSeenUtc, LastSeenUtc;
-                """;
-            cmd.Parameters.AddWithValue("$exe", normalizedExe);
-            cmd.Parameters.AddWithValue("$display", displayName);
-            cmd.Parameters.AddWithValue("$path", (object?)executablePath ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$cat", (int)defaultCategory);
-            cmd.Parameters.AddWithValue("$seen", seenIso);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
+            try
+            {
+                // Promote a sole unpathed legacy/elevated row only when no pathed installation exists yet for this executable.
+                if (!string.IsNullOrEmpty(normalizedPath) && string.IsNullOrEmpty(normalizedPfn))
+                {
+                    await using var exactCheckCmd = conn.CreateCommand();
+                    exactCheckCmd.Transaction = transaction;
+                    exactCheckCmd.CommandText = "SELECT Id FROM Applications WHERE IdentityKey = $identityKey LIMIT 1;";
+                    exactCheckCmd.Parameters.AddWithValue("$identityKey", identityKey);
+                    var exactId = await exactCheckCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
 
-            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-                throw new InvalidOperationException($"Failed to upsert application '{normalizedExe}'.");
+                    if (exactId is null || exactId == DBNull.Value)
+                    {
+                        await using var promoteCmd = conn.CreateCommand();
+                        promoteCmd.Transaction = transaction;
+                        promoteCmd.CommandText = """
+                            UPDATE Applications
+                            SET DisplayName = CASE
+                                    WHEN length(trim(DisplayName)) = 0
+                                         OR DisplayName = 'Unknown Application' THEN $display
+                                    ELSE DisplayName
+                                END,
+                                ExecutablePath = $path,
+                                IdentityKey = $identityKey,
+                                Category = CASE
+                                    WHEN IsCategoryUserAssigned = 1 THEN Category
+                                    ELSE $cat
+                                END,
+                                LastSeenUtc = CASE
+                                    WHEN $seen > LastSeenUtc THEN $seen
+                                    ELSE LastSeenUtc
+                                END
+                            WHERE IdentityKey = $fallbackKey
+                              AND ExecutablePath IS NULL
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM Applications a2
+                                  WHERE a2.ExecutableName = $exe AND a2.ExecutablePath IS NOT NULL
+                              )
+                            RETURNING Id, ExecutableName, DisplayName, ExecutablePath, IdentityKey, Category,
+                                      IsCategoryUserAssigned, IsExcluded, FirstSeenUtc, LastSeenUtc;
+                            """;
+                        promoteCmd.Parameters.AddWithValue("$display", normalizedDisplay);
+                        promoteCmd.Parameters.AddWithValue("$path", normalizedPath);
+                        promoteCmd.Parameters.AddWithValue("$identityKey", identityKey);
+                        promoteCmd.Parameters.AddWithValue("$cat", (int)defaultCategory);
+                        promoteCmd.Parameters.AddWithValue("$seen", seenIso);
+                        promoteCmd.Parameters.AddWithValue("$fallbackKey", nameFallbackKey);
+                        promoteCmd.Parameters.AddWithValue("$exe", normalizedExe);
 
-            return ReadAppRecord(reader);
+                        await using var promoteReader = await promoteCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        if (await promoteReader.ReadAsync(ct).ConfigureAwait(false))
+                        {
+                            var promoted = ReadAppRecord(promoteReader);
+                            await promoteReader.CloseAsync().ConfigureAwait(false);
+                            await transaction.CommitAsync(ct).ConfigureAwait(false);
+                            return promoted;
+                        }
+                    }
+                }
+
+                await using var cmd = conn.CreateCommand();
+                cmd.Transaction = transaction;
+                cmd.CommandText = """
+                    INSERT INTO Applications (
+                        ExecutableName, DisplayName, ExecutablePath, IdentityKey, Category,
+                        IsCategoryUserAssigned, IsExcluded, FirstSeenUtc, LastSeenUtc
+                    )
+                    VALUES ($exe, $display, $path, $identityKey, $cat, 0, 0, $seen, $seen)
+                    ON CONFLICT(IdentityKey) DO UPDATE SET
+                        DisplayName = CASE
+                            WHEN length(trim(Applications.DisplayName)) = 0
+                                 OR Applications.DisplayName = 'Unknown Application' THEN excluded.DisplayName
+                            ELSE Applications.DisplayName
+                        END,
+                        ExecutablePath = COALESCE(excluded.ExecutablePath, Applications.ExecutablePath),
+                        Category = CASE
+                            WHEN Applications.IsCategoryUserAssigned = 1 THEN Applications.Category
+                            ELSE excluded.Category
+                        END,
+                        LastSeenUtc = CASE
+                            WHEN excluded.LastSeenUtc > Applications.LastSeenUtc THEN excluded.LastSeenUtc
+                            ELSE Applications.LastSeenUtc
+                        END
+                    RETURNING Id, ExecutableName, DisplayName, ExecutablePath, IdentityKey, Category,
+                              IsCategoryUserAssigned, IsExcluded, FirstSeenUtc, LastSeenUtc;
+                    """;
+                cmd.Parameters.AddWithValue("$exe", normalizedExe);
+                cmd.Parameters.AddWithValue("$display", normalizedDisplay);
+                cmd.Parameters.AddWithValue("$path", (object?)normalizedPath ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$identityKey", identityKey);
+                cmd.Parameters.AddWithValue("$cat", (int)defaultCategory);
+                cmd.Parameters.AddWithValue("$seen", seenIso);
+
+                AppRecord result;
+                await using (var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+                {
+                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                        throw new InvalidOperationException($"Failed to upsert application '{normalizedExe}' ({identityKey}).");
+
+                    result = ReadAppRecord(reader);
+                }
+
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
+                return result;
+            }
+            catch
+            {
+                await transaction.RollbackAsync(ct).ConfigureAwait(false);
+                throw;
+            }
         }
         finally
         {
@@ -285,7 +468,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, ExecutableName, DisplayName, ExecutablePath, Category,
+            SELECT Id, ExecutableName, DisplayName, ExecutablePath, IdentityKey, Category,
                    IsCategoryUserAssigned, IsExcluded, FirstSeenUtc, LastSeenUtc
             FROM Applications
             ORDER BY LastSeenUtc DESC;
@@ -310,7 +493,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
 
             try
             {
@@ -519,6 +702,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
             WHERE d.AppId = $appId
               AND d.LocalDate >= $fromDate
               AND d.LocalDate <= $toDate
+              AND a.IsExcluded = 0
             ORDER BY d.LocalDate ASC;
             """;
         cmd.Parameters.AddWithValue("$appId", appId);
@@ -695,19 +879,43 @@ public sealed class SqliteUsageRepository : IUsageRepository
             cursor = cursor.AddDays(-1);
         }
 
-        return new FocusSummarySnapshot(completed, totalSeconds, streak, 5400);
+        var focusGoalMinutes = 90;
+        await using (var goalCmd = conn.CreateCommand())
+        {
+            goalCmd.CommandText = "SELECT Value FROM UserSettings WHERE Key = $key LIMIT 1;";
+            goalCmd.Parameters.AddWithValue("$key", nameof(UserSettings.DailyFocusGoalMinutes));
+            var goalObj = await goalCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            if (goalObj is string goalStr &&
+                int.TryParse(goalStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedGoal))
+            {
+                focusGoalMinutes = Math.Clamp(parsedGoal, 5, 720);
+            }
+        }
+
+        return new FocusSummarySnapshot(completed, totalSeconds, streak, focusGoalMinutes * 60L);
     }
 
     public async Task<string> CreateDatabaseBackupAsync(string destinationDirectory, CancellationToken ct = default)
     {
         Directory.CreateDirectory(destinationDirectory);
-        var fileName = $"mindtrack-backup-{DateTime.Now:yyyyMMdd-HHmmss}.db";
-        var destPath = Path.Combine(destinationDirectory, fileName);
-        var tempPath = Path.Combine(destinationDirectory, $".{fileName}.{Guid.NewGuid():N}.tmp");
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
 
+        string destPath;
+        string fileName;
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            fileName = $"mindtrack-backup-{stamp}.db";
+            destPath = Path.Combine(destinationDirectory, fileName);
+            var suffix = 2;
+            while (File.Exists(destPath))
+            {
+                fileName = $"mindtrack-backup-{stamp}-{suffix}.db";
+                destPath = Path.Combine(destinationDirectory, fileName);
+                suffix++;
+            }
+
+            var tempPath = Path.Combine(destinationDirectory, $".{fileName}.{Guid.NewGuid():N}.tmp");
             try
             {
                 await using (var sourceConn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false))
@@ -720,6 +928,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     };
                     await using var destConn = new SqliteConnection(destBuilder.ToString());
                     await destConn.OpenAsync(ct).ConfigureAwait(false);
+                    await SqliteConnectionFactory.ConfigureBackupDestinationAsync(destConn, ct).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
                     sourceConn.BackupDatabase(destConn);
                 }
@@ -729,7 +938,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                     throw new InvalidDataException("Generated SQLite backup failed integrity verification.");
                 }
 
-                File.Move(tempPath, destPath, overwrite: true);
+                File.Move(tempPath, destPath, overwrite: false);
                 DeleteSidecarsBestEffort(tempPath);
             }
             catch
@@ -752,10 +961,55 @@ public sealed class SqliteUsageRepository : IUsageRepository
             _writeLock.Release();
         }
 
-        PruneOldBackups(destinationDirectory, "mindtrack-backup-*.db", keepCount: 7);
+        PruneDailyBackupsKeepingDistinctDays(destinationDirectory, keepDistinctDays: 7, maxTotalFiles: 14);
         PruneOldBackups(destinationDirectory, "mindtrack-pre-restore-*.db", keepCount: 5);
 
         return destPath;
+    }
+
+    private static void DeleteSidecarsStrict(string baseDbPath)
+    {
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+        {
+            var sidecar = baseDbPath + suffix;
+            if (!File.Exists(sidecar))
+                continue;
+
+            File.Delete(sidecar);
+        }
+    }
+
+    private static void PruneDailyBackupsKeepingDistinctDays(string directory, int keepDistinctDays, int maxTotalFiles)
+    {
+        if (!Directory.Exists(directory))
+            return;
+
+        var ordered = new DirectoryInfo(directory)
+            .GetFiles("mindtrack-backup-*.db")
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .ThenByDescending(f => f.Name, StringComparer.Ordinal)
+            .ToList();
+
+        var distinctDates = new HashSet<string>(StringComparer.Ordinal);
+        var kept = 0;
+
+        foreach (var file in ordered)
+        {
+            var datePrefix = file.Name.Length >= "mindtrack-backup-yyyyMMdd".Length
+                ? file.Name.Substring("mindtrack-backup-".Length, 8)
+                : file.LastWriteTime.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+
+            var keepForDay = distinctDates.Count < keepDistinctDays || distinctDates.Contains(datePrefix);
+            if (keepForDay && kept < maxTotalFiles)
+            {
+                distinctDates.Add(datePrefix);
+                kept++;
+                continue;
+            }
+
+            try { file.Delete(); }
+            catch (Exception ex) { MindTrackLogger.Warning("Database", "BackupRetention", $"Failed pruning old backup '{file.Name}'.", ex); }
+        }
     }
 
     private static void DeleteSidecarsBestEffort(string baseDbPath)
@@ -820,7 +1074,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
             try
             {
                 async Task<int> ExecDeleteAsync(string sql, string paramName, string paramValue)
@@ -916,7 +1170,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
         try
         {
             await using var conn = await _connectionFactory.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var transaction = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var transaction = SqliteConnectionFactory.BeginImmediateTransaction(conn);
             try
             {
                 await using var cmd = conn.CreateCommand();
@@ -1046,6 +1300,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
             Directory.CreateDirectory(_connectionFactory.BackupDirectory);
 
             // 1. Always preserve a pre-restore backup of the current live database before altering anything.
+            string? createdPreRestorePath = null;
             if (File.Exists(dbPath))
             {
                 var preRestoreName = $"mindtrack-pre-restore-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}.db";
@@ -1066,15 +1321,23 @@ public sealed class SqliteUsageRepository : IUsageRepository
                             };
                             await using var destConn = new SqliteConnection(destBuilder.ToString());
                             await destConn.OpenAsync(ct).ConfigureAwait(false);
+                            await SqliteConnectionFactory.ConfigureBackupDestinationAsync(destConn, ct).ConfigureAwait(false);
                             ct.ThrowIfCancellationRequested();
                             sourceConn.BackupDatabase(destConn);
                         }
                         File.Move(preStagePath, preRestorePath, overwrite: true);
                         DeleteSidecarsBestEffort(preStagePath);
+                        createdPreRestorePath = preRestorePath;
                     }
                     else
                     {
                         File.Copy(dbPath, preRestorePath, overwrite: true);
+                        foreach (var suffix in new[] { "-wal", "-shm" })
+                        {
+                            if (File.Exists(dbPath + suffix))
+                                File.Copy(dbPath + suffix, preRestorePath + suffix, overwrite: true);
+                        }
+                        createdPreRestorePath = preRestorePath;
                     }
                 }
                 catch
@@ -1093,7 +1356,13 @@ public sealed class SqliteUsageRepository : IUsageRepository
             {
                 File.Copy(backupFilePath, stagedPath, overwrite: true);
                 if (!await IsSqliteFileHealthyAsync(stagedPath, ct).ConfigureAwait(false))
+                {
+                    if (createdPreRestorePath is not null && File.Exists(createdPreRestorePath))
+                    {
+                        try { File.Delete(createdPreRestorePath); DeleteSidecarsBestEffort(createdPreRestorePath); } catch { /* ignore */ }
+                    }
                     return false;
+                }
 
                 if (File.Exists(dbPath))
                 {
@@ -1113,7 +1382,7 @@ public sealed class SqliteUsageRepository : IUsageRepository
                 SqliteConnection.ClearAllPools();
 
                 DeleteSidecarsBestEffort(stagedPath);
-                DeleteSidecarsBestEffort(dbPath);
+                DeleteSidecarsStrict(dbPath);
 
                 var replacedExisting = File.Exists(dbPath);
                 if (replacedExisting)
@@ -1191,10 +1460,11 @@ public sealed class SqliteUsageRepository : IUsageRepository
         ExecutableName = reader.GetString(1),
         DisplayName = reader.GetString(2),
         ExecutablePath = reader.IsDBNull(3) ? null : reader.GetString(3),
-        Category = (AppCategory)reader.GetInt32(4),
-        IsCategoryUserAssigned = reader.GetInt32(5) == 1,
-        IsExcluded = reader.GetInt32(6) == 1,
-        FirstSeenUtc = DateTimeOffset.Parse(reader.GetString(7), CultureInfo.InvariantCulture),
-        LastSeenUtc = DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture)
+        IdentityKey = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+        Category = (AppCategory)reader.GetInt32(5),
+        IsCategoryUserAssigned = reader.GetInt32(6) == 1,
+        IsExcluded = reader.GetInt32(7) == 1,
+        FirstSeenUtc = DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture),
+        LastSeenUtc = DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture)
     };
 }

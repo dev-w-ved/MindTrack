@@ -14,6 +14,15 @@ public interface IUsageRepository
         AppCategory defaultCategory,
         DateTimeOffset seenUtc,
         CancellationToken ct = default);
+    Task<AppRecord> UpsertApplicationAsync(
+        string executableName,
+        string displayName,
+        string? executablePath,
+        AppCategory defaultCategory,
+        DateTimeOffset seenUtc,
+        string? packageFamilyName,
+        CancellationToken ct = default) =>
+        UpsertApplicationAsync(executableName, displayName, executablePath, defaultCategory, seenUtc, ct);
     Task UpdateApplicationCategoryAsync(long appId, AppCategory category, bool userAssigned, CancellationToken ct = default);
     Task UpdateApplicationExclusionAsync(long appId, bool isExcluded, CancellationToken ct = default);
     Task<IReadOnlyList<AppRecord>> GetAllApplicationsAsync(CancellationToken ct = default);
@@ -49,6 +58,7 @@ public interface ISettingsRepository
     Task<UserSettings> GetSettingsAsync(CancellationToken ct = default);
     Task SaveSettingsAsync(UserSettings settings, CancellationToken ct = default);
     Task ResetAllAsync(CancellationToken ct = default);
+    Task ResetAllAsync(UserSettings seedSettings, CancellationToken ct = default) => ResetAllAsync(ct);
 }
 
 public interface ISettingsService
@@ -68,9 +78,11 @@ public interface IUsageTracker : IAsyncDisposable
     bool IsOnBreak => false;
     DateTimeOffset? BreakEndsAtUtc => null;
     FlushResult LastFlushResult => new(FlushStatus.Empty, 0, 0, null);
+    PersistenceHealthStatus PersistenceHealth => new(true, false, false, 0, 0, null);
     event EventHandler<TrackingState>? TrackingStateChanged;
     event EventHandler<ForegroundAppInfo?>? CurrentAppChanged;
     event EventHandler? UsageDataFlushed;
+    event EventHandler<PersistenceHealthStatus>? PersistenceHealthChanged { add { } remove { } }
 
     Task StartAsync(CancellationToken ct = default);
     Task StopAsync(CancellationToken ct = default);

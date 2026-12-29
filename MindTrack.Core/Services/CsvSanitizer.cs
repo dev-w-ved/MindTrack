@@ -21,7 +21,7 @@ public static class CsvSanitizer
         if (value.Length == 0)
             return false;
 
-        if (value[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+        if (value[0] is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n')
             return true;
 
         var trimmed = value.TrimStart();
