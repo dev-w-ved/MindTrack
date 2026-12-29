@@ -13,14 +13,19 @@ TestResults/
 *.coverage
 *.coveragexml
 publish/
+BenchmarkDotNet.Artifacts/
+packages/
 
-# SQLite local runtime files
+# SQLite and local runtime recovery files
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.corrupt.*
+recovery/
+pending-sessions*.json
 
 # Build & tool artifacts
 .dotnet_tmp/
@@ -47,11 +52,21 @@ Desktop.ini
 .idea/
 *.DotSettings.user
 *.tmp
+*.temp
 *.bak
 *.old
+*.orig
+*.rej
+*.swp
+*.swo
 *.cache
 
-# Local development configuration and secrets
+# Local development configuration, keys, and signing credentials
 appsettings.Development.json
 appsettings.*.local.json
 *.secrets.json
+*.pfx
+*.p12
+*.snk
+*.key
+ipc-secret.key
