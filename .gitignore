@@ -30,8 +30,16 @@ pending-sessions*.json
 # Build & tool artifacts
 .dotnet_tmp/
 *.log
+*.binlog
+*.tsbuildinfo
+*.sarif
 *.nupkg
 *.snupkg
+.vite/
+node_modules/
+dist/
+.env
+.env.*.local
 
 # Installer outputs
 Installer/Output/

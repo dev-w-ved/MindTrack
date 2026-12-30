@@ -6,7 +6,7 @@ TYME's WPF interface implements an Obsidian monochromatic surface hierarchy with
 
 ## 1. Color Tokens
 
-Defined consistently across [DarkTheme.xaml](file:///d:/Screentime/MindTrack.App/Themes/DarkTheme.xaml) and [LightTheme.xaml](file:///d:/Screentime/MindTrack.App/Themes/LightTheme.xaml), switched via [ThemeService.cs](file:///d:/Screentime/MindTrack.App/Services/ThemeService.cs).
+Defined consistently across [DarkTheme.xaml](../MindTrack.App/Themes/DarkTheme.xaml) and [LightTheme.xaml](../MindTrack.App/Themes/LightTheme.xaml), switched via [ThemeService.cs](../MindTrack.App/Services/ThemeService.cs).
 
 | Role | Resource Key | Obsidian Dark (Primary) | Warm Stone Light |
 | :--- | :--- | :--- | :--- |
@@ -31,7 +31,7 @@ Defined consistently across [DarkTheme.xaml](file:///d:/Screentime/MindTrack.App
 
 ## 2. Typography, Spacing & Corner Radii
 
-Configured in [Styles.xaml](file:///d:/Screentime/MindTrack.App/Resources/Styles.xaml):
+Configured in [Styles.xaml](../MindTrack.App/Resources/Styles.xaml):
 - **Type Scale**: `12` (`FontSizeCaption`), `14` (`FontSizeBody`), `16` (`FontSizeSubhead`), `20` (`FontSizeTitle`), `28` (`FontSizeHero`) using `Segoe UI Variable Text` and `Segoe UI Variable Display`.
 - **Corner Radii**: `StandardCornerRadius = 12` (cards and modals), `CompactCornerRadius = 8` (buttons, inputs, sidebar items, list rows), `PillCornerRadius = 10` (status pills and badges).
 - **Borders & Elevation**: Uses flat monochromatic surfaces with crisp `1px` borders (`#242424` / `#303030` Dark, `#EAEAEA` / `#DEDEDE` Light) and zero drop shadows or GPU blur effects.
@@ -39,9 +39,9 @@ Configured in [Styles.xaml](file:///d:/Screentime/MindTrack.App/Resources/Styles
 ## 3. Shared Styles, Reusable Controls & Motion
 
 - **Shared Controls (`MindTrack.App/Controls/`)**:
-  - [PageHeaderBar.xaml](file:///d:/Screentime/MindTrack.App/Controls/PageHeaderBar.xaml)
-  - [StateFeedbackBar.xaml](file:///d:/Screentime/MindTrack.App/Controls/StateFeedbackBar.xaml)
-- **Motion ([MotionBehavior.cs](file:///d:/Screentime/MindTrack.App/Behaviors/MotionBehavior.cs))**:
+  - [PageHeaderBar.xaml](../MindTrack.App/Controls/PageHeaderBar.xaml)
+  - [StateFeedbackBar.xaml](../MindTrack.App/Controls/StateFeedbackBar.xaml)
+- **Motion ([MotionBehavior.cs](../MindTrack.App/Behaviors/MotionBehavior.cs))**:
   - `160ms` cubic-out opacity + subtle vertical ease on explicit navigation view switches (`TargetUpdated` on `CurrentViewModel`), zero overhead during 5-second background telemetry refreshes, and automatically bypassed when Windows reduced motion (`SystemParameters.ClientAreaAnimation == false`) is enabled.
 
 ## 4. Data Visualization (LiveCharts2)
