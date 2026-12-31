@@ -1,0 +1,78 @@
+name: Repository Quality
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene-and-links:
+    name: Markdown Links, References & Tracked Hygiene
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Markdown links, solution references, and tracked files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
+          $failures = [System.Collections.Generic.List[string]]::new()
+
+          # 1. Verify no tracked generated build outputs, secrets, or local DB artifacts
+          $forbiddenTracked = git ls-files | Where-Object {
+            $_ -match '(^|/)(bin|obj|node_modules|dist|\.vite|\.vs|TestResults)/|^Installer/Output/|\.tsbuildinfo$|\.db$|\.sqlite$|\.pfx$|\.p12$|\.key$|\.snk$'
+          }
+          foreach ($item in $forbiddenTracked) {
+            $failures.Add("Forbidden generated/sensitive tracked file: $item")
+          }
+
+          # 2. Verify all .csproj paths referenced by MindTrack.sln exist
+          $slnContent = Get-Content (Join-Path $root 'MindTrack.sln') -Raw
+          foreach ($m in [regex]::Matches($slnContent, '"([^"]+\.csproj)"')) {
+            $projRel = $m.Groups[1].Value -replace '\\', '/'
+            $projFull = Join-Path $root $projRel
+            if (-not (Test-Path -LiteralPath $projFull -PathType Leaf)) {
+              $failures.Add("Missing project referenced in MindTrack.sln: $projRel")
+            }
+          }
+
+          # 3. Verify Markdown files have no local file:/// links or broken relative links
+          $mdFiles = Get-ChildItem -Path $root -Recurse -File -Filter '*.md' | Where-Object {
+            $_.FullName -notmatch '(/|\\)(bin|obj|node_modules|dist|Output|\.git)(/|\\)'
+          }
+          $checkedLinks = 0
+          foreach ($md in $mdFiles) {
+            $raw = Get-Content -LiteralPath $md.FullName -Raw
+            if ($raw -match 'file:///') {
+              $failures.Add("Found local file:/// URI in $($md.FullName.Substring($root.Length + 1))")
+            }
+            foreach ($m in [regex]::Matches($raw, '\[[^\]]*\]\(([^)]+)\)')) {
+              $target = $m.Groups[1].Value.Trim()
+              if ($target -match '^(https?://|mailto:|#)') { continue }
+              $pathOnly = ($target -split '#')[0]
+              if ([string]::IsNullOrWhiteSpace($pathOnly)) { continue }
+              $checkedLinks++
+              $resolved = [System.IO.Path]::GetFullPath((Join-Path $md.DirectoryName $pathOnly))
+              if (-not (Test-Path -LiteralPath $resolved)) {
+                $failures.Add("Broken link in $($md.FullName.Substring($root.Length + 1)): $target")
+              }
+            }
+          }
+
+          Write-Host "Checked $($mdFiles.Count) Markdown files and $checkedLinks internal links."
+          if ($failures.Count -gt 0) {
+            $failures | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
