@@ -15,6 +15,7 @@ export function assetUrl(path: string): string {
 
 export const LINKS = {
   githubRepo: REPO_URL,
+  discussions: `${REPO_URL}/discussions`,
   releasePage: `${REPO_URL}/releases/tag/${RELEASE_TAG}`,
   allReleases: `${REPO_URL}/releases`,
   portableZip: `${RELEASE_DOWNLOAD_BASE}/${ZIP_FILENAME}`,

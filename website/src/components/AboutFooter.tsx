@@ -177,6 +177,17 @@ export function AboutFooter() {
                 </li>
                 <li>
                   <a
+                    href={LINKS.discussions}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 hover:underline"
+                  >
+                    <span>Community (Discussions)</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                </li>
+                <li>
+                  <a
                     href={LINKS.releasePage}
                     target="_blank"
                     rel="noopener noreferrer"

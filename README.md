@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://tyme-website.pages.dev/">Official Website</a> ·
   <a href="https://github.com/dev-w-ved/MindTrack/releases/tag/v0.1.0">Download v0.1.0 Beta</a> ·
+  <a href="https://github.com/dev-w-ved/MindTrack/discussions">Community</a> ·
   <a href="PRIVACY.md">Privacy Policy</a> ·
   <a href="Documentation/README.md">Documentation</a>
 </p>
@@ -166,7 +167,7 @@ dotnet test MindTrack.Tests\MindTrack.Tests.csproj -c Release
 
 ## Contribution Instructions
 
-Contributions and bug reports are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), preserve local-first privacy guarantees and existing upgrade compatibility identifiers (`MindTrack` data paths, `AppId`, `com.mindtrack.bridge`), and verify `MindTrack.Tests` passes cleanly in `Release`.
+Contributions, feedback, and bug reports are welcome. Join the conversation in [GitHub Discussions](https://github.com/dev-w-ved/MindTrack/discussions), review our [Code of Conduct](.github/CODE_OF_CONDUCT.md), and read [CONTRIBUTING.md](CONTRIBUTING.md) before opening pull requests. Please ensure changes respect strict local-first privacy, preserve legacy upgrade identifiers (`MindTrack` data paths, `AppId`, `com.mindtrack.bridge`), and verify `MindTrack.Tests` passes cleanly in `Release`.
 
 ---
 

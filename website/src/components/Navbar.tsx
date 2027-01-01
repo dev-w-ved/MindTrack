@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FocusEvent } from 'react';
-import { Download, Menu, Moon, Sun, X } from 'lucide-react';
+import { Download, ExternalLink, Menu, Moon, Sun, X } from 'lucide-react';
 import { LINKS, assetUrl } from '../data/tymeContent';
 
 interface NavbarProps {
@@ -170,7 +170,7 @@ export function Navbar({ isDark, onToggleTheme, activeSection }: NavbarProps) {
                 key={item.id}
                 href={item.href}
                 aria-current={isActive ? 'location' : undefined}
-                className="rounded-lg px-3 py-1.5 text-sm font-medium transition-colors"
+                className="rounded-lg px-2.5 py-1.5 text-sm font-medium transition-colors"
                 style={{
                   color: isActive ? 'var(--text-main)' : 'var(--text-secondary)',
                   backgroundColor: isActive ? 'var(--bg-elevated)' : 'transparent',
@@ -180,6 +180,16 @@ export function Navbar({ isDark, onToggleTheme, activeSection }: NavbarProps) {
               </a>
             );
           })}
+          <a
+            href={LINKS.discussions}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm font-medium [color:var(--text-secondary)] transition-colors hover:[background-color:var(--bg-elevated)] hover:[color:var(--text-main)]"
+            aria-label="Join TYME Community on GitHub Discussions (opens in new tab)"
+          >
+            <span>Community</span>
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          </a>
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -282,6 +292,16 @@ export function Navbar({ isDark, onToggleTheme, activeSection }: NavbarProps) {
                 {item.label}
               </a>
             ))}
+            <a
+              href={LINKS.discussions}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handleSelectExternalInMobile}
+              className="mt-1 inline-flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium [color:var(--text-main)] transition-colors hover:[background-color:var(--bg-card)]"
+            >
+              <span>Community Discussions</span>
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
             <a
               href={LINKS.githubRepo}
               target="_blank"
